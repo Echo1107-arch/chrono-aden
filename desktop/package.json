@@ -1,0 +1,94 @@
+{
+  "name": "aden-chronometer-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Хронометр Адена — автономное десктоп-приложение для таймеров Lineage 2",
+  "main": "main.cjs",
+  "author": "Aden Chronometer",
+  "license": "MIT",
+  "scripts": {
+    "build:web": "npm --prefix .. run build",
+    "start": "npm run build:web && electron .",
+    "dev": "electron .",
+    "dist:win": "npm run build:web && electron-builder --win",
+    "dist:win:portable": "npm run build:web && electron-builder --win portable",
+    "dist:mac": "npm run build:web && electron-builder --mac",
+    "dist:linux": "npm run build:web && electron-builder --linux"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.aden.chronometer",
+    "productName": "Хронометр Адена",
+    "copyright": "Aden Chronometer",
+    "directories": {
+      "output": "release",
+      "buildResources": "../public"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "package.json",
+      {
+        "from": "../dist",
+        "to": "dist",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../public",
+        "to": "icons",
+        "filter": [
+          "pwa-192x192.png",
+          "pwa-512x512.png"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "../public/pwa-512x512.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Aden-Chronometer-${version}-${arch}-${target}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Хронометр Адена"
+    },
+    "portable": {
+      "artifactName": "Aden-Chronometer-${version}-Portable.exe"
+    },
+    "mac": {
+      "icon": "../public/pwa-512x512.png",
+      "category": "public.app-category.games",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "linux": {
+      "icon": "../public/pwa-512x512.png",
+      "category": "Game",
+      "target": [
+        "AppImage"
+      ]
+    }
+  }
+}

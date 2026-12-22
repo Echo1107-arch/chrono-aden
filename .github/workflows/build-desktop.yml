@@ -1,0 +1,57 @@
+name: Build Desktop App
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            cmd: npm --prefix desktop run dist:win
+            artifact: windows-exe
+            path: desktop/release/*.exe
+          - os: macos-latest
+            cmd: npm --prefix desktop run dist:mac
+            artifact: macos-dmg
+            path: desktop/release/*.dmg
+          - os: ubuntu-latest
+            cmd: npm --prefix desktop run dist:linux
+            artifact: linux-appimage
+            path: desktop/release/*.AppImage
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install web dependencies
+        run: npm install
+
+      - name: Install desktop dependencies
+        run: npm --prefix desktop install
+
+      - name: Build desktop installer
+        run: ${{ matrix.cmd }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Upload built app
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.path }}

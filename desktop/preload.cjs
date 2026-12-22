@@ -1,0 +1,19 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('adenDesktop', {
+  isDesktop: true,
+  getInfo: () => ipcRenderer.invoke('aden:get-info'),
+  openDataFolder: () => ipcRenderer.invoke('aden:open-data-folder'),
+  loadState: () => ipcRenderer.invoke('aden:load-state'),
+  saveState: (rawJson) => ipcRenderer.invoke('aden:save-state', rawJson),
+  listAudioFiles: () => ipcRenderer.invoke('aden:list-audio'),
+  saveAudioFile: (payload) => ipcRenderer.invoke('aden:save-audio', payload),
+  getAudioFile: (id) => ipcRenderer.invoke('aden:get-audio', id),
+  deleteAudioFile: (id) => ipcRenderer.invoke('aden:delete-audio', id),
+  clearAudioFiles: () => ipcRenderer.invoke('aden:clear-audio'),
+  setAlwaysOnTop: (enabled) => ipcRenderer.invoke('aden:set-always-on-top', enabled),
+  setAutoLaunch: (enabled) => ipcRenderer.invoke('aden:set-auto-launch', enabled),
+  setMinimizeToTray: (enabled) => ipcRenderer.invoke('aden:set-minimize-to-tray', enabled),
+  exportPortableFolder: () => ipcRenderer.invoke('aden:export-file-dialog'),
+  importPortableFile: () => ipcRenderer.invoke('aden:import-file-dialog'),
+});
