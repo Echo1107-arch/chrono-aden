@@ -31,6 +31,8 @@
       "main.cjs",
       "preload.cjs",
       "package.json",
+      "!node_modules/**",
+      "!release/**",
       {
         "from": "../dist",
         "to": "dist",
@@ -62,22 +64,23 @@
             "x64"
           ]
         }
-      ],
-      "artifactName": "Aden-Chronometer-${version}-${arch}-${target}.${ext}"
+      ]
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Хронометр Адена"
+      "shortcutName": "Хронометр Адена",
+      "artifactName": "Aden-Chronometer-${version}-${arch}-Setup.${ext}"
     },
     "portable": {
-      "artifactName": "Aden-Chronometer-${version}-Portable.exe"
+      "artifactName": "Aden-Chronometer-${version}-${arch}-Portable.${ext}"
     },
     "mac": {
       "icon": "../public/pwa-512x512.png",
       "category": "public.app-category.games",
+      "artifactName": "Aden-Chronometer-${version}-${arch}.${ext}",
       "target": [
         "dmg",
         "zip"
@@ -86,6 +89,7 @@
     "linux": {
       "icon": "../public/pwa-512x512.png",
       "category": "Game",
+      "artifactName": "Aden-Chronometer-${version}-${arch}.${ext}",
       "target": [
         "AppImage"
       ]
