@@ -206,6 +206,23 @@ export default function App() {
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== id));
     }, 9000);
+
+    const { settings } = dataRef.current;
+    if (
+      (toast.kind === 'lead' || toast.kind === 'expired') &&
+      settings.overlayNotifications &&
+      isDesktopApp() &&
+      window.adenDesktop?.showOverlayToast
+    ) {
+      void window.adenDesktop.showOverlayToast({
+        id,
+        title: toast.title,
+        subtitle: toast.subtitle,
+        kind: toast.kind,
+        durationSec: settings.overlayDurationSec,
+        corner: settings.overlayCorner,
+      });
+    }
   }, []);
 
   const triggerTimerAudio = useCallback(
@@ -1332,10 +1349,15 @@ export default function App() {
           .filter((t) => t.serverId === targetSrvId)
           .map((t) => t.title.toLowerCase()),
       );
+      const targetSrv = prev.servers.find((s) => s.id === targetSrvId);
+      const hiddenSet = new Set(targetSrv?.hiddenTemplateIds ?? []);
+      const scopedTemplates = prev.templates.map((tpl) =>
+        hiddenSet.has(tpl.id) || tpl.hidden ? { ...tpl, hidden: true } : tpl,
+      );
       const candidates = buildArcaneTimersForServer(
         targetSrvId,
         region,
-        prev.templates,
+        scopedTemplates,
         targetCharIds,
         isGlobal,
       );
@@ -1767,6 +1789,26 @@ export default function App() {
               onUploadCustomSound={handleUploadCustomSound}
               onDeleteCustomSound={handleDeleteCustomSound}
               onRequestBrowserNotifications={() => void handleRequestBrowserNotifications()}
+              onTestOverlayNotification={() => {
+                const { settings } = dataRef.current;
+                const payload = {
+                  title: 'Тестовое уведомление',
+                  subtitle: `${activeServer.name} · Отображается ${settings.overlayDurationSec} сек поверх окна L2`,
+                  kind: 'lead' as const,
+                  durationSec: settings.overlayDurationSec,
+                  corner: settings.overlayCorner,
+                };
+                if (isDesktopApp() && window.adenDesktop?.showOverlayToast) {
+                  void window.adenDesktop.showOverlayToast(payload);
+                } else {
+                  pushToast({
+                    timerId: '',
+                    title: payload.title,
+                    subtitle: 'В настольной версии для ПК появится поверх окна L2 без потери фокуса.',
+                    kind: 'lead',
+                  });
+                }
+              }}
             />
           )}
 

@@ -30,4 +30,12 @@ contextBridge.exposeInMainWorld('adenDesktop', {
       ipcRenderer.removeListener('aden:widget-data', listener);
     };
   },
+  showOverlayToast: (payload) => ipcRenderer.invoke('aden:show-overlay-toast', payload),
+  onOverlayToast: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('aden:overlay-toast', listener);
+    return () => {
+      ipcRenderer.removeListener('aden:overlay-toast', listener);
+    };
+  },
 });

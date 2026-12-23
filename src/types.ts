@@ -135,6 +135,8 @@ export interface CustomAudioMeta {
   createdAtMs: number;
 }
 
+export type OverlayCorner = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
+
 export interface AppSettings {
   globalVolume: number; // 0..100
   globalMuted: boolean;
@@ -142,6 +144,9 @@ export interface AppSettings {
   defaultLeadMinutes: number[];
   queueCharacterSounds: boolean;
   browserNotifications: boolean;
+  overlayNotifications: boolean;
+  overlayDurationSec: number; // 3..15
+  overlayCorner: OverlayCorner;
   quietHoursEnabled: boolean;
   quietHoursStart: string; // HH:MM
   quietHoursEnd: string; // HH:MM

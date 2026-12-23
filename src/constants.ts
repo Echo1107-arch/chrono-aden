@@ -676,6 +676,31 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
     description:
       'ArcaneWorld (news/416, 21.12.2026–18.01.2027): ежедневный сброс в 06:30 (GMT+3) — лимит 100 шт. каждого ивент-предмета (снежинка, уголь, ветки, морковь, шарф) и 1 награда со Снежной Альпаки на аккаунт.',
   },
+  {
+    id: 'aw-cc-bosses',
+    title: 'ЦЦ боссы',
+    category: 'boss',
+    defaultDurationSec: 24 * 3600,
+    repeatMode: 'weekly_schedule',
+    repeatIntervalSec: 0,
+    weeklySchedule: {
+      slots: [
+        { weekday: 1, time: '20:10' },
+        { weekday: 2, time: '00:00' },
+        { weekday: 2, time: '20:10' },
+        { weekday: 3, time: '00:00' },
+        { weekday: 3, time: '20:10' },
+        { weekday: 4, time: '00:00' },
+        { weekday: 4, time: '20:10' },
+        { weekday: 5, time: '00:00' },
+      ],
+      timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
+    },
+    leadAlertMinutes: [15, 5, 1],
+    recommendedSound: 'gong',
+    description: 'ЦЦ боссы: Пн–Чт в 20:10 и 24:00 (00:00 Вт–Пт) GMT+3.',
+  },
 ];
 
 export const ITEM_EXPIRATION_TEMPLATES: EventTemplate[] = [

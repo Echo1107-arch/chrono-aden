@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Bell, Play, Trash2, Upload, Volume2, VolumeX } from 'lucide-react';
+import { Bell, Monitor, Play, Trash2, Upload, Volume2, VolumeX } from 'lucide-react';
 import { BUILT_IN_SOUNDS, LEAD_TIME_OPTIONS } from '../constants';
 import { formatFileSize } from '../lib/format';
 import { playSound, playSoundSequence, unlockAudio } from '../lib/soundEngine';
@@ -8,6 +8,7 @@ import type {
   BuiltInSoundId,
   Character,
   CustomAudioMeta,
+  OverlayCorner,
 } from '../types';
 
 interface SoundsViewProps {
@@ -18,6 +19,7 @@ interface SoundsViewProps {
   onUploadCustomSound: (file: File) => Promise<void>;
   onDeleteCustomSound: (id: string) => Promise<void>;
   onRequestBrowserNotifications: () => void;
+  onTestOverlayNotification: () => void;
 }
 
 export function SoundsView({
@@ -28,6 +30,7 @@ export function SoundsView({
   onUploadCustomSound,
   onDeleteCustomSound,
   onRequestBrowserNotifications,
+  onTestOverlayNotification,
 }: SoundsViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadError, setUploadError] = useState('');
@@ -278,6 +281,97 @@ export function SoundsView({
                 </button>
               );
             })}
+          </div>
+        </div>
+      </section>
+
+      {/* In-game Overlay Notifications (above L2 window) */}
+      <section className="bg-[#131820] border border-[#232C3A] rounded-lg p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="max-w-2xl">
+            <h3 className="text-base font-display font-semibold text-[#F1F5F9] flex items-center gap-2">
+              <Monitor className="w-4 h-4 text-[#D4A14A]" />
+              <span>Уведомления поверх окна игры (L2)</span>
+            </h3>
+            <p className="text-xs text-[#8C98AB] mt-1 leading-relaxed">
+              В настольной версии для ПК всплывающая плашка появляется на несколько секунд поверх окна игры, не перехватывает фокус клавиатуры и пропускает клики насквозь. Лучше всего работает в оконном режиме или «без рамки».
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onTestOverlayNotification}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#E6E9EF] rounded-md transition-colors whitespace-nowrap shrink-0"
+          >
+            <Play className="w-3.5 h-3.5 text-[#D4A14A]" />
+            <span>Тест поверх игры</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-[#1E2633]">
+          <label className="flex items-start gap-2.5 text-xs text-[#CBD5E1] cursor-pointer md:pt-2">
+            <input
+              type="checkbox"
+              checked={settings.overlayNotifications}
+              onChange={(e) => onUpdateSettings({ overlayNotifications: e.target.checked })}
+              className="mt-0.5 accent-[#D4A14A]"
+            />
+            <span>
+              Показывать всплывающие уведомления поверх игры при срабатывании таймеров и сроков ПА/бонусов
+            </span>
+          </label>
+
+          <label className="block space-y-1.5">
+            <span className="flex items-center justify-between text-xs font-medium text-[#CBD5E1]">
+              <span>Длительность показа</span>
+              <span className="font-mono tabular-nums text-[#E6B862]">
+                {settings.overlayDurationSec} сек
+              </span>
+            </span>
+            <input
+              type="range"
+              min={3}
+              max={15}
+              step={1}
+              value={settings.overlayDurationSec}
+              onChange={(e) =>
+                onUpdateSettings({ overlayDurationSec: Number(e.target.value) })
+              }
+              className="w-full accent-[#D4A14A]"
+            />
+            <span className="flex justify-between text-[10px] font-mono text-[#6F7E94]">
+              <span>3 с</span>
+              <span>15 с</span>
+            </span>
+          </label>
+
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-[#CBD5E1]">Угол экрана</span>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  { id: 'top-left', label: 'Верх · лево' },
+                  { id: 'top-right', label: 'Верх · право' },
+                  { id: 'bottom-left', label: 'Низ · лево' },
+                  { id: 'bottom-right', label: 'Низ · право' },
+                ] as { id: OverlayCorner; label: string }[]
+              ).map((opt) => {
+                const active = settings.overlayCorner === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onUpdateSettings({ overlayCorner: opt.id })}
+                    className={`px-2 py-1.5 text-[11px] font-medium rounded border transition-colors ${
+                      active
+                        ? 'bg-[#262016] border-[#D4A14A]/70 text-[#E6B862]'
+                        : 'bg-[#0C0F14] border-[#232C3A] text-[#94A3B8] hover:border-[#37455B]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       </section>

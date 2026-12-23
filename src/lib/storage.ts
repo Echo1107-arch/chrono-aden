@@ -31,6 +31,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultLeadMinutes: [60, 15, 5],
   queueCharacterSounds: true,
   browserNotifications: false,
+  overlayNotifications: true,
+  overlayDurationSec: 6,
+  overlayCorner: 'top-right',
   quietHoursEnabled: false,
   quietHoursStart: '01:00',
   quietHoursEnd: '08:00',
@@ -43,15 +46,32 @@ export const DEFAULT_SETTINGS: AppSettings = {
   boostCriticalHours: 1,
 };
 
+export const DEMO_TIMER_IDS = [
+  'aw-snowball-alpaca',
+  'aw-catacombs',
+  'aw-lilith-anakim',
+  'aw-epic-start',
+  'aw-fort-capture-eu',
+  'aw-pvp-zone-open',
+  'aw-cc-bosses',
+] as const;
+
+export const DEMO_VISIBLE_TEMPLATE_IDS = [...DEMO_TIMER_IDS] as const;
+
 export function createStarterData(): AppDataState {
   const now = Date.now();
   const min = 60 * 1000;
   const hour = 60 * min;
   const day = 24 * hour;
 
+  const visibleIdSet = new Set<string>(DEMO_VISIBLE_TEMPLATE_IDS);
+  const hiddenTemplateIds = EVENT_TEMPLATES.filter((t) => !visibleIdSet.has(t.id)).map(
+    (t) => t.id,
+  );
+
   const srvMain: ServerProfile = {
     id: 'srv_arcaneworld_eu',
-    name: 'ArcaneWorld EU',
+    name: 'ArcaneWorld GoD EU',
     region: 'GoD Europe',
     chronicle: 'main',
     bonusDefinitions: [{ ...DEFAULT_KING_RUNE_BONUS }],
@@ -60,22 +80,8 @@ export function createStarterData(): AppDataState {
     defaultTimezone: 'utc+3',
     websiteUrl: 'https://arcaneworld.net',
     notes: 'Основной сервер с ивентами по GMT+3',
-    hiddenTemplateIds: [],
+    hiddenTemplateIds,
     createdAtMs: now - 3 * day,
-  };
-
-  const srvAlt: ServerProfile = {
-    id: 'srv_elcardia',
-    name: 'Elcardia',
-    region: 'Твин / Essence',
-    chronicle: 'essence',
-    bonusDefinitions: [],
-    colorHex: '#38B28B',
-    defaultLoginUrl: DEFAULT_LOGIN_URL,
-    defaultTimezone: 'utc+3',
-    notes: 'Пример Essence-сервера только с премиум аккаунтом',
-    hiddenTemplateIds: [],
-    createdAtMs: now - 2 * day,
   };
 
   const valkyrie: Character = {
@@ -120,142 +126,55 @@ export function createStarterData(): AppDataState {
     createdAtMs: now - 2 * day,
   };
 
-  const eiri: Character = {
-    id: 'char_eiri',
-    serverId: srvAlt.id,
-    name: 'Эйри',
-    server: srvAlt.name,
-    charClass: 'Сильф (Sylph)',
-    level: 82,
-    colorHex: '#38B28B',
-    crest: 'archer',
-    soundPreset: 'harp',
-    volume: 70,
-    muted: false,
-    premiumAccount: { active: true, expiresAtMs: now + 2 * day + 12 * hour },
-    kingRune: { active: false, expiresAtMs: null },
-    customBoosts: {},
-    notes: 'Твин для сборов и ежедневных заданий',
-    createdAtMs: now - day,
-  };
+  const timerIdSet = new Set<string>(DEMO_TIMER_IDS);
+  const awOrder = new Map<string, number>(
+    DEMO_TIMER_IDS.map((id, idx) => [id, idx]),
+  );
 
-  const awIds = [
-    'aw-epic-zone-open',
-    'aw-boss-orfen-ramona',
-    'aw-boss-chaos-aq',
-    'aw-boss-baium',
-    'aw-pvp-ctp',
-    'aw-pvp-clash',
-    'aw-pvp-throne',
-    'aw-fort-capture-eu',
-    'aw-catacombs',
-    'aw-lilith-anakim',
-    'aw-snowball-alpaca',
-  ];
-
-  const awTimers: TimerItem[] = ARCANEWORLD_EVENT_TEMPLATES.filter((t) =>
-    awIds.includes(t.id),
-  ).map((tpl) => {
-    const nextMs =
-      getNextWeeklyOccurrenceMs(
-        tpl.weeklySchedule,
-        now,
-        srvMain.defaultTimezone,
-      ) ?? now + tpl.defaultDurationSec * 1000;
-    return {
-      id: `tmr_${tpl.id}`,
-      serverId: srvMain.id,
-      title: tpl.title,
-      category: tpl.category,
-      scope: 'global',
-      characterIds: [],
-      targetTimeMs: nextMs,
-      durationSec: Math.max(60, Math.round((nextMs - now) / 1000)),
-      repeatMode: tpl.repeatMode,
-      repeatIntervalSec: tpl.repeatIntervalSec,
-      weeklySchedule: tpl.weeklySchedule
-        ? {
-            slots: [...tpl.weeklySchedule.slots],
-            timezoneMode: 'server',
-            sourceTimezone: tpl.weeklySchedule.sourceTimezone ?? 'utc+3',
-          }
-        : undefined,
-      leadAlertMinutes: [...tpl.leadAlertMinutes],
-      soundPreset: tpl.recommendedSound,
-      alertEnabled: true,
-      status: 'active',
-      pausedRemainingSec: 0,
-      notes: tpl.description,
-      createdAtMs: now - hour,
-    };
-  });
-
-  const timers: TimerItem[] = [
-    {
-      id: 'tmr_agathion',
-      serverId: srvMain.id,
-      title: 'Браслет Агатиона (временный)',
-      category: 'item',
-      scope: 'single',
-      characterIds: [valkyrie.id],
-      targetTimeMs: now + 4 * min + 35 * 1000,
-      durationSec: 2 * 3600,
-      repeatMode: 'none',
-      repeatIntervalSec: 0,
-      leadAlertMinutes: [15, 5, 1],
-      soundPreset: 'alarm',
-      alertEnabled: true,
-      status: 'active',
-      pausedRemainingSec: 0,
-      notes: 'Успеть продлить или снять перед сменой локации',
-      createdAtMs: now - 115 * min,
-    },
-    {
-      id: 'tmr_rune7d',
-      serverId: srvMain.id,
-      title: 'Руна Опыта / SP (7 дн.)',
-      category: 'item',
-      scope: 'single',
-      characterIds: [lumen.id],
-      targetTimeMs: now + 2 * day + 14 * hour,
-      durationSec: 7 * 86400,
-      repeatMode: 'none',
-      repeatIntervalSec: 0,
-      leadAlertMinutes: [1440, 180, 60],
-      soundPreset: 'inherit',
-      alertEnabled: true,
-      status: 'active',
-      pausedRemainingSec: 0,
-      notes: 'Проверить остаток на персонаже',
-      createdAtMs: now - 4 * day,
-    },
-    {
-      id: 'tmr_eiri_daily',
-      serverId: srvAlt.id,
-      title: 'Ежедневный сброс заданий',
-      category: 'daily',
-      scope: 'global',
-      characterIds: [],
-      targetTimeMs: now + 6 * hour,
-      durationSec: 86400,
-      repeatMode: 'daily',
-      repeatIntervalSec: 86400,
-      leadAlertMinutes: [60, 15],
-      soundPreset: 'chime',
-      alertEnabled: true,
-      status: 'active',
-      pausedRemainingSec: 0,
-      notes: 'Сброс лимитов и ежедневных квестов на Elcardia',
-      createdAtMs: now - 2 * hour,
-    },
-    ...awTimers,
-  ];
+  const timers: TimerItem[] = ARCANEWORLD_EVENT_TEMPLATES.filter((t) =>
+    timerIdSet.has(t.id),
+  )
+    .sort((a, b) => (awOrder.get(a.id) ?? 99) - (awOrder.get(b.id) ?? 99))
+    .map((tpl) => {
+      const nextMs =
+        getNextWeeklyOccurrenceMs(
+          tpl.weeklySchedule,
+          now,
+          srvMain.defaultTimezone,
+        ) ?? now + tpl.defaultDurationSec * 1000;
+      return {
+        id: `tmr_${tpl.id}`,
+        serverId: srvMain.id,
+        title: tpl.title,
+        category: tpl.category,
+        scope: 'global',
+        characterIds: [],
+        targetTimeMs: nextMs,
+        durationSec: Math.max(60, Math.round((nextMs - now) / 1000)),
+        repeatMode: tpl.repeatMode,
+        repeatIntervalSec: tpl.repeatIntervalSec,
+        weeklySchedule: tpl.weeklySchedule
+          ? {
+              slots: [...tpl.weeklySchedule.slots],
+              timezoneMode: 'server',
+              sourceTimezone: tpl.weeklySchedule.sourceTimezone ?? 'utc+3',
+            }
+          : undefined,
+        leadAlertMinutes: [...tpl.leadAlertMinutes],
+        soundPreset: tpl.recommendedSound,
+        alertEnabled: true,
+        status: 'active',
+        pausedRemainingSec: 0,
+        notes: tpl.description,
+        createdAtMs: now - hour,
+      };
+    });
 
   return {
     version: CURRENT_DATA_VERSION,
-    servers: [srvMain, srvAlt],
+    servers: [srvMain],
     activeServerId: srvMain.id,
-    characters: [valkyrie, lumen, eiri],
+    characters: [valkyrie, lumen],
     timers,
     templates: cloneDefaultTemplates(),
     settings: { ...DEFAULT_SETTINGS },
@@ -282,14 +201,15 @@ export function cloneDefaultTemplates(): EventTemplate[] {
 
 export function createEmptyData(): AppDataState {
   const defaultServer: ServerProfile = {
-    id: 'srv_default',
-    name: 'Основной сервер',
-    region: '',
+    id: 'srv_arcaneworld_eu',
+    name: 'ArcaneWorld GoD EU',
+    region: 'GoD Europe',
     chronicle: 'main',
     bonusDefinitions: [{ ...DEFAULT_KING_RUNE_BONUS }],
     colorHex: '#D4A14A',
     defaultLoginUrl: DEFAULT_LOGIN_URL,
-    defaultTimezone: DEFAULT_SETTINGS.serverTimezone,
+    defaultTimezone: 'utc+3',
+    websiteUrl: 'https://arcaneworld.net',
     hiddenTemplateIds: [],
     createdAtMs: Date.now(),
   };
@@ -383,6 +303,22 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
         ? raw.settings.queueCharacterSounds
         : DEFAULT_SETTINGS.queueCharacterSounds,
     browserNotifications: Boolean(raw.settings?.browserNotifications),
+    overlayNotifications:
+      typeof raw.settings?.overlayNotifications === 'boolean'
+        ? raw.settings.overlayNotifications
+        : DEFAULT_SETTINGS.overlayNotifications,
+    overlayDurationSec:
+      typeof raw.settings?.overlayDurationSec === 'number' &&
+      Number.isFinite(raw.settings.overlayDurationSec)
+        ? Math.max(3, Math.min(15, Math.round(raw.settings.overlayDurationSec)))
+        : DEFAULT_SETTINGS.overlayDurationSec,
+    overlayCorner:
+      raw.settings?.overlayCorner === 'top-left' ||
+      raw.settings?.overlayCorner === 'bottom-right' ||
+      raw.settings?.overlayCorner === 'bottom-left' ||
+      raw.settings?.overlayCorner === 'top-right'
+        ? raw.settings.overlayCorner
+        : DEFAULT_SETTINGS.overlayCorner,
     quietHoursEnabled: Boolean(raw.settings?.quietHoursEnabled),
     quietHoursStart:
       typeof raw.settings?.quietHoursStart === 'string'

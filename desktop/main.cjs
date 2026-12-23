@@ -7,6 +7,7 @@ const {
   nativeImage,
   protocol,
   safeStorage,
+  screen,
   shell,
   Tray,
 } = require('electron');
@@ -53,6 +54,10 @@ protocol.registerSchemesAsPrivileged([
 
 let mainWindow = null;
 let widgetWindow = null;
+let overlayWindow = null;
+let overlayHideTimer = null;
+let overlayReady = false;
+let pendingOverlayPayloads = [];
 let tray = null;
 let isQuitting = false;
 let minimizeToTray = true;
@@ -527,6 +532,135 @@ function toggleWidgetWindow(forceShow) {
   return false;
 }
 
+const OVERLAY_WIDTH = 360;
+const OVERLAY_HEIGHT = 260;
+const OVERLAY_MARGIN = 18;
+
+function positionOverlayWindow(win, corner) {
+  const { workArea } = screen.getPrimaryDisplay();
+  const isLeft = corner === 'top-left' || corner === 'bottom-left';
+  const isBottom = corner === 'bottom-left' || corner === 'bottom-right';
+  const x = isLeft
+    ? workArea.x + OVERLAY_MARGIN
+    : workArea.x + workArea.width - OVERLAY_WIDTH - OVERLAY_MARGIN;
+  const y = isBottom
+    ? workArea.y + workArea.height - OVERLAY_HEIGHT - OVERLAY_MARGIN
+    : workArea.y + OVERLAY_MARGIN;
+  win.setBounds({
+    x: Math.round(x),
+    y: Math.round(y),
+    width: OVERLAY_WIDTH,
+    height: OVERLAY_HEIGHT,
+  });
+}
+
+function createOverlayWindow(corner) {
+  overlayReady = false;
+  overlayWindow = new BrowserWindow({
+    width: OVERLAY_WIDTH,
+    height: OVERLAY_HEIGHT,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    alwaysOnTop: true,
+    focusable: false,
+    skipTaskbar: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    hasShadow: false,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  overlayWindow.setIgnoreMouseEvents(true, { forward: false });
+  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+  overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  positionOverlayWindow(overlayWindow, corner);
+  overlayWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
+  overlayWindow.webContents.on('did-finish-load', () => {
+    overlayReady = true;
+    const queue = pendingOverlayPayloads;
+    pendingOverlayPayloads = [];
+    if (!overlayWindow || overlayWindow.isDestroyed()) return;
+    for (const item of queue) {
+      overlayWindow.webContents.send('aden:overlay-toast', item);
+    }
+    if (queue.length > 0) {
+      overlayWindow.showInactive();
+    }
+  });
+
+  overlayWindow.on('closed', () => {
+    overlayWindow = null;
+    overlayReady = false;
+    pendingOverlayPayloads = [];
+    if (overlayHideTimer) {
+      clearTimeout(overlayHideTimer);
+      overlayHideTimer = null;
+    }
+  });
+
+  void overlayWindow.loadURL(`${APP_SCHEME}://${APP_HOST}/?overlay=1`);
+}
+
+function showOverlayNotification(rawPayload) {
+  if (!rawPayload || typeof rawPayload !== 'object') return false;
+  const corner =
+    rawPayload.corner === 'top-left' ||
+    rawPayload.corner === 'bottom-right' ||
+    rawPayload.corner === 'bottom-left'
+      ? rawPayload.corner
+      : 'top-right';
+  const durationSec =
+    typeof rawPayload.durationSec === 'number' && Number.isFinite(rawPayload.durationSec)
+      ? Math.max(3, Math.min(15, Math.round(rawPayload.durationSec)))
+      : 6;
+  const cleanPayload = {
+    id: `ov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    title: String(rawPayload.title || 'Уведомление').slice(0, 120),
+    subtitle: String(rawPayload.subtitle || '').slice(0, 220),
+    kind:
+      rawPayload.kind === 'expired' || rawPayload.kind === 'info'
+        ? rawPayload.kind
+        : 'lead',
+    durationSec,
+    corner,
+  };
+
+  if (!overlayWindow || overlayWindow.isDestroyed()) {
+    pendingOverlayPayloads.push(cleanPayload);
+    createOverlayWindow(corner);
+  } else {
+    positionOverlayWindow(overlayWindow, corner);
+    if (overlayReady) {
+      overlayWindow.webContents.send('aden:overlay-toast', cleanPayload);
+      overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+      overlayWindow.showInactive();
+    } else {
+      pendingOverlayPayloads.push(cleanPayload);
+    }
+  }
+
+  if (overlayHideTimer) clearTimeout(overlayHideTimer);
+  overlayHideTimer = setTimeout(() => {
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.hide();
+    }
+    overlayHideTimer = null;
+  }, (durationSec + 0.5) * 1000);
+
+  return true;
+}
+
 function registerIpcHandlers() {
   ipcMain.handle('aden:get-info', () => {
     const login = app.getLoginItemSettings();
@@ -578,6 +712,10 @@ function registerIpcHandlers() {
 
   ipcMain.handle('aden:is-widget-open', () => {
     return Boolean(widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible());
+  });
+
+  ipcMain.handle('aden:show-overlay-toast', (_event, payload) => {
+    return showOverlayNotification(payload);
   });
 
   ipcMain.handle('aden:list-audio', () => {

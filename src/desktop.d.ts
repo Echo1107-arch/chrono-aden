@@ -37,6 +37,15 @@ export interface DesktopActionResult {
   error?: string;
 }
 
+export interface DesktopOverlayPayload {
+  id?: string;
+  title: string;
+  subtitle: string;
+  kind: 'lead' | 'expired' | 'info';
+  durationSec: number;
+  corner: 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
+}
+
 export interface AdenDesktopBridge {
   isDesktop: boolean;
   getInfo: () => Promise<DesktopInfo>;
@@ -61,6 +70,8 @@ export interface AdenDesktopBridge {
   toggleWidget?: (show?: boolean) => Promise<boolean>;
   isWidgetOpen?: () => Promise<boolean>;
   onWidgetDataUpdated?: (callback: (rawJson: string) => void) => () => void;
+  showOverlayToast?: (payload: DesktopOverlayPayload) => Promise<boolean>;
+  onOverlayToast?: (callback: (payload: DesktopOverlayPayload) => void) => () => void;
 }
 
 declare global {
