@@ -6,6 +6,7 @@ const {
   Menu,
   nativeImage,
   protocol,
+  safeStorage,
   shell,
   Tray,
 } = require('electron');
@@ -55,6 +56,7 @@ let tray = null;
 let isQuitting = false;
 let minimizeToTray = true;
 let alwaysOnTop = false;
+const cabinetWindows = new Map();
 
 function resolveDistDir() {
   const packagedDist = path.join(__dirname, 'dist');
@@ -101,6 +103,7 @@ const STATE_FILE = path.join(DATA_DIR, 'aden-data.json');
 const AUDIO_DIR = path.join(DATA_DIR, 'audio');
 const AUDIO_META_FILE = path.join(AUDIO_DIR, 'index.json');
 const PREFS_FILE = path.join(DATA_DIR, 'desktop-prefs.json');
+const CREDS_FILE = path.join(DATA_DIR, 'credentials.enc.json');
 
 function ensureDataDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -154,6 +157,146 @@ function writeAudioMetaIndex(list) {
 function getSafeAudioFilePath(id) {
   if (typeof id !== 'string' || !SAFE_ID_RE.test(id)) return null;
   return path.join(AUDIO_DIR, `${id}.bin`);
+}
+
+function isBlockedHostname(hostname) {
+  const host = String(hostname || '').toLowerCase().trim();
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.localhost')
+  ) {
+    return true;
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+    if (
+      a === 127 ||
+      a === 10 ||
+      a === 0 ||
+      (a === 169 && b === 254) ||
+      (a === 192 && b === 168) ||
+      (a === 172 && b >= 16 && b <= 31)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateCabinetUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 500) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (isBlockedHostname(parsed.hostname)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function readEncryptedCredsMap() {
+  try {
+    if (!fs.existsSync(CREDS_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(CREDS_FILE, 'utf-8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeEncryptedCredsMap(map) {
+  ensureDataDirs();
+  atomicWrite(CREDS_FILE, JSON.stringify(map, null, 2));
+}
+
+function decryptPassword(base64Str) {
+  if (!safeStorage.isEncryptionAvailable() || typeof base64Str !== 'string' || !base64Str) {
+    return null;
+  }
+  try {
+    return safeStorage.decryptString(Buffer.from(base64Str, 'base64'));
+  } catch {
+    return null;
+  }
+}
+
+function buildAutofillScript(email, password, autoSubmit) {
+  const safeEmail = JSON.stringify(email);
+  const safePassword = JSON.stringify(password);
+  const safeSubmit = JSON.stringify(Boolean(autoSubmit));
+  return `(() => {
+    const emailVal = ${safeEmail};
+    const passVal = ${safePassword};
+    const shouldSubmit = ${safeSubmit};
+
+    function isVisible(el) {
+      if (!el || el.disabled) return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    }
+
+    function setNativeValue(el, value) {
+      const proto = Object.getPrototypeOf(el);
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+        || Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (setter) setter.call(el, value);
+      else el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    function hasCaptchaWidget(form) {
+      const scope = form || document;
+      return Boolean(
+        scope.querySelector(
+          'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], iframe[src*="cloudflare"], .g-recaptcha, .h-captcha, .cf-turnstile'
+        )
+      );
+    }
+
+    function tryFill(attempt) {
+      const passInputs = Array.from(document.querySelectorAll('input[type="password"]')).filter(isVisible);
+      const passInput = passInputs[0];
+      if (!passInput) {
+        if (attempt < 15) setTimeout(() => tryFill(attempt + 1), 350);
+        return false;
+      }
+
+      const form = passInput.closest('form') || document;
+      const emailCandidates = Array.from(
+        form.querySelectorAll('input[type="email"], input[name*="mail" i], input[name*="login" i], input[name*="user" i], input[type="text"], input:not([type])')
+      ).filter((el) => el !== passInput && el.type !== 'hidden' && el.type !== 'checkbox' && el.type !== 'radio' && isVisible(el));
+
+      const emailInput = emailCandidates[0];
+      if (emailInput && emailVal) {
+        emailInput.focus();
+        setNativeValue(emailInput, emailVal);
+      }
+      if (passVal) {
+        passInput.focus();
+        setNativeValue(passInput, passVal);
+      }
+
+      if (shouldSubmit && !hasCaptchaWidget(form) && form && form !== document) {
+        const submitBtn = form.querySelector('button[type="submit"], input[type="submit"], button:not([type])');
+        setTimeout(() => {
+          if (submitBtn && !submitBtn.disabled) submitBtn.click();
+          else if (typeof form.requestSubmit === 'function') form.requestSubmit();
+        }, 250);
+      }
+      return true;
+    }
+
+    tryFill(0);
+  })();`;
 }
 
 function registerAppProtocol() {
@@ -466,6 +609,224 @@ function registerIpcHandlers() {
       return fs.readFileSync(filePaths[0], 'utf-8');
     } catch {
       return null;
+    }
+  });
+
+  // === Encrypted Character Cabinet Credentials (OS safeStorage) ===
+  ipcMain.handle('aden:list-credential-ids', () => {
+    const map = readEncryptedCredsMap();
+    return Object.keys(map).filter((id) => SAFE_ID_RE.test(id));
+  });
+
+  ipcMain.handle('aden:get-credentials-meta', (_event, charId) => {
+    if (typeof charId !== 'string' || !SAFE_ID_RE.test(charId)) {
+      return {
+        hasCredentials: false,
+        url: '',
+        email: '',
+        autoSubmit: false,
+        encryptionAvailable: safeStorage.isEncryptionAvailable(),
+      };
+    }
+    const map = readEncryptedCredsMap();
+    const entry = map[charId];
+    if (!entry || typeof entry !== 'object') {
+      return {
+        hasCredentials: false,
+        url: '',
+        email: '',
+        autoSubmit: false,
+        encryptionAvailable: safeStorage.isEncryptionAvailable(),
+      };
+    }
+    return {
+      hasCredentials: Boolean(entry.passwordEnc),
+      url: typeof entry.url === 'string' ? entry.url : '',
+      email: typeof entry.email === 'string' ? entry.email : '',
+      autoSubmit: Boolean(entry.autoSubmit),
+      encryptionAvailable: safeStorage.isEncryptionAvailable(),
+    };
+  });
+
+  ipcMain.handle('aden:save-credentials', (_event, payload) => {
+    if (!payload || typeof payload !== 'object') {
+      return { ok: false, error: 'Некорректные данные.' };
+    }
+    const { charId, url, email, password, autoSubmit } = payload;
+    if (typeof charId !== 'string' || !SAFE_ID_RE.test(charId)) {
+      return { ok: false, error: 'Некорректный идентификатор персонажа.' };
+    }
+    if (!safeStorage.isEncryptionAvailable()) {
+      return {
+        ok: false,
+        error: 'Системное шифрование ОС недоступно. Сохранение пароля отменено.',
+      };
+    }
+    const parsedUrl = validateCabinetUrl(url);
+    if (!parsedUrl) {
+      return {
+        ok: false,
+        error: 'Укажите корректный http(s)-адрес страницы входа (например, https://arcaneworld.net/login).',
+      };
+    }
+    const cleanEmail = typeof email === 'string' ? email.trim().slice(0, 160) : '';
+    if (!cleanEmail) {
+      return { ok: false, error: 'Введите почту или логин.' };
+    }
+
+    const map = readEncryptedCredsMap();
+    const existing = map[charId];
+    let passwordEnc = existing && typeof existing.passwordEnc === 'string' ? existing.passwordEnc : '';
+
+    if (typeof password === 'string' && password.length > 0) {
+      if (password.length > 256) {
+        return { ok: false, error: 'Пароль слишком длинный.' };
+      }
+      passwordEnc = safeStorage.encryptString(password).toString('base64');
+    }
+
+    if (!passwordEnc) {
+      return { ok: false, error: 'Введите пароль для первого сохранения.' };
+    }
+
+    map[charId] = {
+      url: parsedUrl.toString(),
+      email: cleanEmail,
+      passwordEnc,
+      autoSubmit: Boolean(autoSubmit),
+      updatedAtMs: Date.now(),
+    };
+    try {
+      writeEncryptedCredsMap(map);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Не удалось записать зашифрованные данные.' };
+    }
+  });
+
+  ipcMain.handle('aden:delete-credentials', (_event, charId) => {
+    if (typeof charId !== 'string' || !SAFE_ID_RE.test(charId)) return false;
+    const map = readEncryptedCredsMap();
+    if (!(charId in map)) return true;
+    delete map[charId];
+    try {
+      writeEncryptedCredsMap(map);
+      const existingWin = cabinetWindows.get(charId);
+      if (existingWin && !existingWin.isDestroyed()) existingWin.close();
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  ipcMain.handle('aden:open-cabinet', async (_event, payload) => {
+    const charId = typeof payload === 'string' ? payload : payload?.charId;
+    const charName = typeof payload === 'object' && typeof payload?.charName === 'string'
+      ? payload.charName.slice(0, 40)
+      : 'Персонаж';
+    if (typeof charId !== 'string' || !SAFE_ID_RE.test(charId)) {
+      return { ok: false, error: 'Некорректный идентификатор персонажа.' };
+    }
+
+    const map = readEncryptedCredsMap();
+    const entry = map[charId];
+    if (!entry || typeof entry !== 'object') {
+      return { ok: false, error: 'Данные входа не настроены в карточке персонажа.' };
+    }
+    const parsedUrl = validateCabinetUrl(entry.url);
+    if (!parsedUrl) {
+      return { ok: false, error: 'Недопустимый адрес страницы входа.' };
+    }
+    const password = decryptPassword(entry.passwordEnc);
+    if (password === null) {
+      return { ok: false, error: 'Не удалось расшифровать пароль. Сохраните его заново.' };
+    }
+
+    // If an isolated window is already open for this character, bring it to front
+    const prevWin = cabinetWindows.get(charId);
+    if (prevWin && !prevWin.isDestroyed()) {
+      prevWin.show();
+      if (prevWin.isMinimized()) prevWin.restore();
+      prevWin.focus();
+      return { ok: true };
+    }
+
+    // Ephemeral in-memory partition (no "persist:" prefix) = true incognito session per character
+    const partitionName = `temp-cabinet-${charId}-${Date.now()}`;
+    const iconPath = resolveIconPath();
+    const targetOrigin = parsedUrl.origin;
+    let autofillDone = false;
+
+    const cabWin = new BrowserWindow({
+      width: 1120,
+      height: 760,
+      minWidth: 720,
+      minHeight: 520,
+      backgroundColor: '#0C0F14',
+      title: `Кабинет — ${charName} (изолированная сессия)`,
+      autoHideMenuBar: true,
+      icon: iconPath || undefined,
+      webPreferences: {
+        partition: partitionName,
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        // No preload script attached to external websites!
+      },
+    });
+
+    cabinetWindows.set(charId, cabWin);
+
+    // Block unsafe popup schemes; allow http(s) popups safely inside the same isolated window
+    cabWin.webContents.setWindowOpenHandler(({ url }) => {
+      const popupUrl = validateCabinetUrl(url);
+      if (popupUrl) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            width: 900,
+            height: 680,
+            autoHideMenuBar: true,
+            webPreferences: {
+              partition: partitionName,
+              nodeIntegration: false,
+              contextIsolation: true,
+              sandbox: true,
+            },
+          },
+        };
+      }
+      return { action: 'deny' };
+    });
+
+    cabWin.webContents.on('did-finish-load', () => {
+      if (autofillDone) return;
+      try {
+        const currentUrl = new URL(cabWin.webContents.getURL());
+        // Strictly inject credentials only on the exact origin configured by the user
+        if (currentUrl.origin !== targetOrigin) return;
+        autofillDone = true;
+        const script = buildAutofillScript(
+          String(entry.email || ''),
+          password,
+          Boolean(entry.autoSubmit),
+        );
+        void cabWin.webContents.executeJavaScript(script, true).catch(() => {});
+      } catch {
+        // Ignore navigation/URL errors
+      }
+    });
+
+    cabWin.on('closed', () => {
+      cabinetWindows.delete(charId);
+    });
+
+    try {
+      await cabWin.loadURL(parsedUrl.toString());
+      return { ok: true };
+    } catch {
+      if (!cabWin.isDestroyed()) cabWin.close();
+      return { ok: false, error: 'Не удалось загрузить страницу личного кабинета.' };
     }
   });
 }

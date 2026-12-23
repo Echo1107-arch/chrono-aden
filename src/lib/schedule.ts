@@ -78,6 +78,13 @@ export function isTimezoneDifferentFromLocal(tzKey: string | undefined): boolean
   return offset !== getLocalUtcOffsetMinutes();
 }
 
+export function areTimezonesDifferent(
+  tzA: string | undefined,
+  tzB: string | undefined,
+): boolean {
+  return getEffectiveOffsetMinutes(tzA) !== getEffectiveOffsetMinutes(tzB);
+}
+
 export function parseTimeHHMM(time: string): { hour: number; minute: number } | null {
   const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(time.trim());
   if (!match) return null;
@@ -193,14 +200,39 @@ export function formatClockInTz(epochMs: number, tzKey: string | undefined): str
   return `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}:${String(p.second).padStart(2, '0')}`;
 }
 
+export function formatDateTimeInTz(epochMs: number, tzKey: string | undefined): string {
+  const offset = getTimezoneOffsetMinutes(tzKey);
+  const p = getZonedParts(epochMs, offset);
+  const months = [
+    'янв',
+    'фев',
+    'мар',
+    'апр',
+    'мая',
+    'июн',
+    'июл',
+    'авг',
+    'сен',
+    'окт',
+    'ноя',
+    'дек',
+  ];
+  const dd = String(p.day).padStart(2, '0');
+  const hh = String(p.hour).padStart(2, '0');
+  const mm = String(p.minute).padStart(2, '0');
+  return `${dd} ${months[p.month0]}., ${hh}:${mm}`;
+}
+
 export function resolveScheduleEffectiveTz(
   schedule: WeeklySchedule | undefined,
   defaultTzKey?: string,
 ): string {
-  if (!schedule) return defaultTzKey || 'local';
+  if (!schedule) return defaultTzKey || 'utc+3';
   if (schedule.timezoneMode === 'local') return 'local';
-  if (schedule.timezoneMode === 'server') return defaultTzKey || 'local';
-  return schedule.timezoneMode || defaultTzKey || 'local';
+  if (typeof schedule.sourceTimezone === 'string' && schedule.sourceTimezone) {
+    return schedule.sourceTimezone;
+  }
+  return defaultTzKey || 'utc+3';
 }
 
 export function getNextWeeklyOccurrenceMs(

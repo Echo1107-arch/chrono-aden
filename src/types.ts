@@ -37,11 +37,17 @@ export interface WeeklySlot {
 export interface WeeklySchedule {
   slots: WeeklySlot[];
   timezoneMode: 'server' | 'local';
+  sourceTimezone?: string; // Anchored TZ key (e.g. 'utc+3', 'utc+2', 'local') so global dropdown changes never shift existing timers
 }
 
 export type TimerStatus = 'active' | 'paused' | 'completed';
 
 export type CrestKey = 'warrior' | 'mage' | 'archer' | 'monogram';
+
+export interface CharacterBoostStatus {
+  active: boolean;
+  expiresAtMs: number | null;
+}
 
 export interface Character {
   id: string;
@@ -54,6 +60,8 @@ export interface Character {
   soundPreset: CharacterSoundSetting;
   volume: number; // 0..100
   muted: boolean;
+  premiumAccount?: CharacterBoostStatus;
+  kingRune?: CharacterBoostStatus;
   notes: string;
   createdAtMs: number;
 }
@@ -109,7 +117,8 @@ export interface AppSettings {
   quietHoursEnd: string; // HH:MM
   repeatExpiredAlert: boolean;
   alertRepeatSec: number;
-  serverTimezone: string; // 'local' | 'utc+3' | etc.
+  serverTimezone: string; // Default server TZ when creating new events (e.g. 'utc+3')
+  displayTimezone: string; // User's own chosen display TZ ('local' | 'utc+2' | 'utc+3' | etc.)
 }
 
 export interface AppDataState {

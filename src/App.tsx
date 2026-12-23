@@ -41,6 +41,7 @@ import {
   getLocalTimezoneLabel,
   getNextWeeklyOccurrenceMs,
   getTimezoneLabel,
+  getTimezoneShortLabel,
   isTimezoneDifferentFromLocal,
   SERVER_TIMEZONES,
 } from './lib/schedule';
@@ -71,7 +72,7 @@ import type {
   TimerItem,
 } from './types';
 import { CalendarView } from './views/CalendarView';
-import { CharactersView } from './views/CharactersView';
+import { type CharacterBoostKind, CharactersView } from './views/CharactersView';
 import { DataBackupView } from './views/DataBackupView';
 import { OverviewView } from './views/OverviewView';
 import { SoundsView } from './views/SoundsView';
@@ -112,6 +113,7 @@ export default function App() {
 
   const [charModalOpen, setCharModalOpen] = useState(false);
   const [editingCharacter, setEditingCharacter] = useState<Character | null>(null);
+  const [credentialCharIds, setCredentialCharIds] = useState<Set<string>>(() => new Set());
 
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<EventTemplate | null>(null);
@@ -155,6 +157,20 @@ export default function App() {
   useEffect(() => {
     void listCustomSounds().then(setCustomSounds);
   }, []);
+
+  const refreshCredentialIds = useCallback(async () => {
+    if (!isDesktopApp() || !window.adenDesktop?.listCredentialIds) return;
+    try {
+      const ids = await window.adenDesktop.listCredentialIds();
+      setCredentialCharIds(new Set(ids));
+    } catch {
+      // ignore IPC errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshCredentialIds();
+  }, [refreshCredentialIds]);
 
   // Unlock Web Audio on first user interaction
   useEffect(() => {
@@ -381,8 +397,109 @@ export default function App() {
         }
       }
 
+      // Evaluate character boost alerts (Premium Account & King's Runes)
+      const boostSoundsToTrigger: Character[] = [];
+      const boostDefs: { key: CharacterBoostKind; label: string }[] = [
+        { key: 'premiumAccount', label: 'Премиум аккаунт' },
+        { key: 'kingRune', label: 'Руны королей' },
+      ];
+      for (const ch of current.characters) {
+        const chSoundLabel = resolveSoundLabel(ch.soundPreset, customSoundsRef.current);
+        for (const def of boostDefs) {
+          const boost = ch[def.key];
+          if (!boost?.active || boost.expiresAtMs === null) continue;
+          const remainingMs = boost.expiresAtMs - now;
+
+          // Lead alerts: 24h and 1h before expiration
+          for (const leadMin of [1440, 60]) {
+            const thresholdMs = leadMin * 60 * 1000;
+            const fireKey = `boost:${ch.id}:${def.key}:${boost.expiresAtMs}:lead_${leadMin}`;
+            if (
+              remainingMs <= thresholdMs &&
+              remainingMs > Math.max(0, thresholdMs - 15000) &&
+              !current.firedAlerts[fireKey]
+            ) {
+              newFired[fireKey] = now;
+              boostSoundsToTrigger.push(ch);
+              const title = `${def.label} — ${ch.name}`;
+              const subtitle = `Истекает через ${formatLeadMinutes(leadMin)}`;
+              pushToast({ timerId: '', title, subtitle, kind: 'lead' });
+              newLogs.push({
+                id: createId('log'),
+                timerId: '',
+                timerTitle: def.label,
+                characterNames: ch.name,
+                alertType: 'lead',
+                leadMinutes: leadMin,
+                soundLabel: chSoundLabel,
+                triggeredAtMs: now,
+              });
+              if (
+                current.settings.browserNotifications &&
+                typeof Notification !== 'undefined' &&
+                Notification.permission === 'granted'
+              ) {
+                try {
+                  new Notification(title, { body: subtitle });
+                } catch {
+                  // Ignore notification API errors
+                }
+              }
+            }
+          }
+
+          // Expired alert
+          if (remainingMs <= 0) {
+            const expiredKey = `boost:${ch.id}:${def.key}:${boost.expiresAtMs}:expired`;
+            if (!current.firedAlerts[expiredKey]) {
+              newFired[expiredKey] = now;
+              boostSoundsToTrigger.push(ch);
+              const title = `${def.label} — ${ch.name}`;
+              const subtitle = 'Срок действия истёк';
+              pushToast({ timerId: '', title, subtitle, kind: 'expired' });
+              newLogs.push({
+                id: createId('log'),
+                timerId: '',
+                timerTitle: def.label,
+                characterNames: ch.name,
+                alertType: 'expired',
+                leadMinutes: 0,
+                soundLabel: chSoundLabel,
+                triggeredAtMs: now,
+              });
+              if (
+                current.settings.browserNotifications &&
+                typeof Notification !== 'undefined' &&
+                Notification.permission === 'granted'
+              ) {
+                try {
+                  new Notification(title, { body: subtitle });
+                } catch {
+                  // Ignore notification API errors
+                }
+              }
+            }
+          }
+        }
+      }
+
       if (soundsToTrigger.length > 0) {
         void triggerTimerAudio(soundsToTrigger[0], false);
+      } else if (
+        boostSoundsToTrigger.length > 0 &&
+        !current.settings.globalMuted &&
+        !isWithinQuietHours(
+          current.settings.quietHoursEnabled,
+          current.settings.quietHoursStart,
+          current.settings.quietHoursEnd,
+          now,
+        )
+      ) {
+        const ch = boostSoundsToTrigger[0];
+        if (!ch.muted) {
+          const vol = Math.round((ch.volume / 100) * current.settings.globalVolume);
+          void playSound(ch.soundPreset, vol, current.settings.defaultSound);
+        }
       }
 
       if (
@@ -586,6 +703,48 @@ export default function App() {
         characterIds: t.characterIds.filter((id) => id !== charId),
       })),
     }));
+    if (isDesktopApp() && window.adenDesktop?.deleteCredentials) {
+      void window.adenDesktop.deleteCredentials(charId);
+      setCredentialCharIds((prev) => {
+        if (!prev.has(charId)) return prev;
+        const next = new Set(prev);
+        next.delete(charId);
+        return next;
+      });
+    }
+  };
+
+  const handleOpenCabinet = async (ch: Character) => {
+    if (!isDesktopApp() || !window.adenDesktop?.openCabinetWindow) {
+      pushToast({
+        timerId: '',
+        title: 'Доступно в настольной версии',
+        subtitle: 'Изолированное окно входа работает только в приложении для ПК.',
+        kind: 'info',
+      });
+      return;
+    }
+    try {
+      const res = await window.adenDesktop.openCabinetWindow({
+        charId: ch.id,
+        charName: ch.name,
+      });
+      if (!res.ok) {
+        pushToast({
+          timerId: '',
+          title: 'Не удалось открыть кабинет',
+          subtitle: res.error || 'Проверьте настройки входа в профиле персонажа.',
+          kind: 'expired',
+        });
+      }
+    } catch {
+      pushToast({
+        timerId: '',
+        title: 'Ошибка открытия окна',
+        subtitle: 'Не удалось запустить изолированное окно входа.',
+        kind: 'expired',
+      });
+    }
   };
 
   const handleToggleCharacterMute = (charId: string) => {
@@ -606,42 +765,54 @@ export default function App() {
     }));
   };
 
+  const handleExtendCharacterBoost = (
+    charId: string,
+    kind: CharacterBoostKind,
+    durationMs: number,
+    mode: 'add' | 'set' = 'add',
+  ) => {
+    const now = Date.now();
+    setData((prev) => ({
+      ...prev,
+      characters: prev.characters.map((c) => {
+        if (c.id !== charId) return c;
+        const current = c[kind];
+        const baseMs =
+          mode === 'add' && current?.active && current.expiresAtMs && current.expiresAtMs > now
+            ? current.expiresAtMs
+            : now;
+        return {
+          ...c,
+          [kind]: {
+            active: true,
+            expiresAtMs: baseMs + durationMs,
+          },
+        };
+      }),
+    }));
+  };
+
+  const handleClearCharacterBoost = (charId: string, kind: CharacterBoostKind) => {
+    setData((prev) => ({
+      ...prev,
+      characters: prev.characters.map((c) =>
+        c.id === charId
+          ? {
+              ...c,
+              [kind]: { active: false, expiresAtMs: null },
+            }
+          : c,
+      ),
+    }));
+  };
+
   const handleUpdateSettings = (patch: Partial<AppSettings>) => {
-    setData((prev) => {
-      const nextSettings = { ...prev.settings, ...patch };
-      const tzChanged =
-        patch.serverTimezone !== undefined &&
-        patch.serverTimezone !== prev.settings.serverTimezone;
-      const now = Date.now();
-      return {
-        ...prev,
-        settings: nextSettings,
-        timers: tzChanged
-          ? prev.timers.map((t) => {
-              if (
-                t.status === 'active' &&
-                t.weeklySchedule &&
-                t.weeklySchedule.timezoneMode === 'server' &&
-                t.weeklySchedule.slots.length > 0
-              ) {
-                const nextMs = getNextWeeklyOccurrenceMs(
-                  t.weeklySchedule,
-                  now,
-                  nextSettings.serverTimezone,
-                );
-                if (nextMs !== null) {
-                  return {
-                    ...t,
-                    targetTimeMs: nextMs,
-                    durationSec: Math.max(60, Math.round((nextMs - now) / 1000)),
-                  };
-                }
-              }
-              return t;
-            })
-          : prev.timers,
-      };
-    });
+    // Changing settings.serverTimezone ONLY sets the default server timezone for newly created events;
+    // already-created timers keep their anchored sourceTimezone and exact targetTimeMs without shifting!
+    setData((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, ...patch },
+    }));
   };
 
   const handleUploadCustomSound = async (file: File) => {
@@ -717,6 +888,10 @@ export default function App() {
         ? {
             slots: [...tpl.weeklySchedule.slots],
             timezoneMode: tpl.weeklySchedule.timezoneMode,
+            sourceTimezone:
+              tpl.weeklySchedule.timezoneMode === 'local'
+                ? 'local'
+                : (tpl.weeklySchedule.sourceTimezone ?? data.settings.serverTimezone),
           }
         : undefined,
       leadAlertMinutes: [...tpl.leadAlertMinutes],
@@ -747,6 +922,10 @@ export default function App() {
         ? {
             slots: [...tpl.weeklySchedule.slots],
             timezoneMode: tpl.weeklySchedule.timezoneMode,
+            sourceTimezone:
+              tpl.weeklySchedule.timezoneMode === 'local'
+                ? 'local'
+                : (tpl.weeklySchedule.sourceTimezone ?? data.settings.serverTimezone),
           }
         : undefined,
       leadAlertMinutes: [...tpl.leadAlertMinutes],
@@ -784,6 +963,9 @@ export default function App() {
         ? {
             slots: source.weeklySchedule.slots.map((s) => ({ ...s })),
             timezoneMode: source.weeklySchedule.timezoneMode,
+            ...(source.weeklySchedule.sourceTimezone
+              ? { sourceTimezone: source.weeklySchedule.sourceTimezone }
+              : {}),
           }
         : undefined,
       hidden: undefined,
@@ -864,6 +1046,9 @@ export default function App() {
             ? {
                 slots: tpl.weeklySchedule.slots.map((s) => ({ ...s })),
                 timezoneMode: tpl.weeklySchedule.timezoneMode,
+                ...(tpl.weeklySchedule.sourceTimezone
+                  ? { sourceTimezone: tpl.weeklySchedule.sourceTimezone }
+                  : {}),
               }
             : undefined,
         }),
@@ -909,8 +1094,18 @@ export default function App() {
 
       for (const tpl of selectedTemplates) {
         if (existingTitles.has(tpl.title.toLowerCase())) continue;
+        const scheduleWithTz = tpl.weeklySchedule
+          ? {
+              slots: [...tpl.weeklySchedule.slots],
+              timezoneMode: tpl.weeklySchedule.timezoneMode,
+              sourceTimezone:
+                tpl.weeklySchedule.timezoneMode === 'local'
+                  ? 'local'
+                  : (tpl.weeklySchedule.sourceTimezone ?? 'utc+3'),
+            }
+          : undefined;
         const nextMs =
-          getNextWeeklyOccurrenceMs(tpl.weeklySchedule, now, 'utc+3') ??
+          getNextWeeklyOccurrenceMs(scheduleWithTz, now, 'utc+3') ??
           now + tpl.defaultDurationSec * 1000;
         newTimers.push({
           id: createId('tmr'),
@@ -922,12 +1117,7 @@ export default function App() {
           durationSec: Math.max(60, Math.round((nextMs - now) / 1000)),
           repeatMode: tpl.repeatMode,
           repeatIntervalSec: tpl.repeatIntervalSec,
-          weeklySchedule: tpl.weeklySchedule
-            ? {
-                slots: [...tpl.weeklySchedule.slots],
-                timezoneMode: 'server',
-              }
-            : undefined,
+          weeklySchedule: scheduleWithTz,
           leadAlertMinutes: [...tpl.leadAlertMinutes],
           soundPreset: tpl.recommendedSound,
           alertEnabled: true,
@@ -939,45 +1129,12 @@ export default function App() {
       }
 
       addedCount = newTimers.length;
+      if (newTimers.length === 0) return prev;
 
-      // Keep the user's selected timezone (do NOT silently force GMT+3 over local UTC+02:00)
-      const activeTz = prev.settings.serverTimezone;
-      const updatedExisting = prev.timers.map((t) => {
-        if (
-          t.status === 'active' &&
-          t.weeklySchedule &&
-          t.weeklySchedule.timezoneMode === 'server' &&
-          t.weeklySchedule.slots.length > 0
-        ) {
-          const nextMs = getNextWeeklyOccurrenceMs(t.weeklySchedule, now, activeTz);
-          if (nextMs !== null) {
-            return {
-              ...t,
-              targetTimeMs: nextMs,
-              durationSec: Math.max(60, Math.round((nextMs - now) / 1000)),
-            };
-          }
-        }
-        return t;
-      });
-
-      const computedNewTimers = newTimers.map((t) => {
-        if (t.weeklySchedule && t.weeklySchedule.slots.length > 0) {
-          const nextMs = getNextWeeklyOccurrenceMs(t.weeklySchedule, now, activeTz);
-          if (nextMs !== null) {
-            return {
-              ...t,
-              targetTimeMs: nextMs,
-              durationSec: Math.max(60, Math.round((nextMs - now) / 1000)),
-            };
-          }
-        }
-        return t;
-      });
-
+      // Never recalculate or shift existing timers when importing ArcaneWorld pack
       return {
         ...prev,
-        timers: [...computedNewTimers, ...updatedExisting],
+        timers: [...newTimers, ...prev.timers],
       };
     });
 
@@ -986,8 +1143,8 @@ export default function App() {
       title: `ArcaneWorld GoD ${region === 'eu' ? 'Europe' : 'Brazil'}`,
       subtitle:
         addedCount > 0
-          ? `Добавлено событий: ${addedCount}. Пояс расчёта: ${getTimezoneLabel(dataRef.current.settings.serverTimezone)}.`
-          : `Все события уже добавлены. Пояс расчёта: ${getTimezoneLabel(dataRef.current.settings.serverTimezone)}.`,
+          ? `Добавлено событий: ${addedCount} (по расписанию сервера ${getTimezoneLabel('utc+3')}).`
+          : 'Все события уже добавлены. Существующие таймеры не изменены.',
       kind: 'info',
     });
   };
@@ -1090,14 +1247,18 @@ export default function App() {
           )}
           <div className="space-y-2 text-xs text-[#7E8B9E]">
             <div>
-              <label className="block text-[11px] text-[#7E8B9E] mb-1">
-                Часовой пояс расчёта
+              <label
+                className="block text-[11px] text-[#7E8B9E] mb-1"
+                title="В каком часовом поясе показывать расписание и время событий. Таймеры и пояс сервера внутри событий не меняются."
+              >
+                Мой часовой пояс
               </label>
               <select
-                value={data.settings.serverTimezone}
+                value={data.settings.displayTimezone}
                 onChange={(e) =>
-                  handleUpdateSettings({ serverTimezone: e.target.value })
+                  handleUpdateSettings({ displayTimezone: e.target.value })
                 }
+                title="Отображение времени всех событий в выбранном поясе (обратный отсчёт не сдвигается)"
                 className="w-full px-2 py-1.5 text-[11px] bg-[#0C0F14] border border-[#283344] rounded text-[#E6E9EF] focus:outline-none focus:border-[#D4A14A]"
               >
                 {SERVER_TIMEZONES.map((tz) => (
@@ -1110,16 +1271,16 @@ export default function App() {
               </select>
             </div>
             <div className="flex items-center justify-between">
-              <span>ПК ({getLocalTimezoneLabel()})</span>
-              <span className="font-mono tabular-nums text-[#CBD5E1]">
-                {formatClockRu(nowMs)}
+              <span>Мой пояс ({getTimezoneShortLabel(data.settings.displayTimezone)})</span>
+              <span className="font-mono tabular-nums text-[#E6B862]">
+                {formatClockInTz(nowMs, data.settings.displayTimezone)}
               </span>
             </div>
-            {isTimezoneDifferentFromLocal(data.settings.serverTimezone) && (
+            {isTimezoneDifferentFromLocal(data.settings.displayTimezone) && (
               <div className="flex items-center justify-between">
-                <span>Сервер</span>
-                <span className="font-mono tabular-nums text-[#E6B862]">
-                  {formatClockInTz(nowMs, data.settings.serverTimezone)}
+                <span>ПК ({getLocalTimezoneLabel()})</span>
+                <span className="font-mono tabular-nums text-[#CBD5E1]">
+                  {formatClockRu(nowMs)}
                 </span>
               </div>
             )}
@@ -1190,6 +1351,7 @@ export default function App() {
             <OverviewView
               nowMs={nowMs}
               serverTimezone={data.settings.serverTimezone}
+              displayTimezone={data.settings.displayTimezone}
               characters={data.characters}
               timers={data.timers}
               alertLogs={data.alertLogs}
@@ -1215,7 +1377,8 @@ export default function App() {
               timers={data.timers}
               characters={data.characters}
               serverTimezone={data.settings.serverTimezone}
-              onChangeServerTimezone={(tz) => handleUpdateSettings({ serverTimezone: tz })}
+              displayTimezone={data.settings.displayTimezone}
+              onChangeDisplayTimezone={(tz) => handleUpdateSettings({ displayTimezone: tz })}
               onEditTimer={openEditTimer}
               onAddForDay={(weekday) =>
                 openNewTimer({
@@ -1224,6 +1387,7 @@ export default function App() {
                   weeklySchedule: {
                     slots: [{ weekday, time: '20:00' }],
                     timezoneMode: 'server',
+                    sourceTimezone: data.settings.serverTimezone,
                   },
                 })
               }
@@ -1236,6 +1400,7 @@ export default function App() {
             <TimersView
               nowMs={nowMs}
               serverTimezone={data.settings.serverTimezone}
+              displayTimezone={data.settings.displayTimezone}
               timers={data.timers}
               characters={data.characters}
               customSounds={customSounds}
@@ -1251,6 +1416,8 @@ export default function App() {
 
           {activeView === 'characters' && (
             <CharactersView
+              nowMs={nowMs}
+              displayTimezone={data.settings.displayTimezone}
               characters={data.characters}
               timers={data.timers}
               customSounds={customSounds}
@@ -1268,6 +1435,10 @@ export default function App() {
                 void playSound(ch.soundPreset, ch.volume, data.settings.defaultSound)
               }
               onVolumeChange={handleCharacterVolumeChange}
+              onExtendBoost={handleExtendCharacterBoost}
+              onClearBoost={handleClearCharacterBoost}
+              credentialCharIds={credentialCharIds}
+              onOpenCabinet={(ch) => void handleOpenCabinet(ch)}
             />
           )}
 
@@ -1288,6 +1459,7 @@ export default function App() {
               templates={data.templates}
               characters={data.characters}
               serverTimezone={data.settings.serverTimezone}
+              displayTimezone={data.settings.displayTimezone}
               onQuickAddTemplate={handleQuickAddTemplate}
               onCustomizeTemplate={handleCustomizeTemplate}
               onCreateTemplate={() => {
@@ -1356,8 +1528,10 @@ export default function App() {
         open={charModalOpen}
         editingCharacter={editingCharacter}
         customSounds={customSounds}
+        displayTimezone={data.settings.displayTimezone}
         onClose={() => setCharModalOpen(false)}
         onSave={handleSaveCharacter}
+        onCredentialsChanged={() => void refreshCredentialIds()}
       />
 
       <TemplateModal

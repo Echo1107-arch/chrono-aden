@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   Pause,
   Play,
@@ -13,12 +14,18 @@ import {
   formatDateTimeRu,
   formatLeadMinutes,
   getAssignedCharacters,
+  getBoostUrgency,
   getRemainingMs,
   getTimerProgressPct,
   getTimerUrgency,
   resolveSoundLabel,
 } from '../lib/format';
-import { formatWeeklyScheduleSummary } from '../lib/schedule';
+import {
+  areTimezonesDifferent,
+  formatWeeklyScheduleSummary,
+  getTimezoneShortLabel,
+  resolveScheduleEffectiveTz,
+} from '../lib/schedule';
 import { CharacterEmblem } from '../components/CharacterEmblem';
 import type {
   AlertLogEntry,
@@ -30,6 +37,7 @@ import type {
 interface OverviewViewProps {
   nowMs: number;
   serverTimezone: string;
+  displayTimezone: string;
   characters: Character[];
   timers: TimerItem[];
   alertLogs: AlertLogEntry[];
@@ -54,9 +62,35 @@ const URGENCY_META = {
   paused: { label: 'Пауза', text: 'text-[#94A3B8]', bar: 'bg-[#475569]' },
 };
 
+type CharacterSortMode = 'default' | 'pa' | 'rune';
+
+const CHAR_SORT_STORAGE_KEY = 'aden_overview_char_sort_v1';
+
+function loadCharSortMode(): CharacterSortMode {
+  if (typeof window === 'undefined') return 'default';
+  try {
+    const val = window.localStorage.getItem(CHAR_SORT_STORAGE_KEY);
+    if (val === 'pa' || val === 'rune' || val === 'default') {
+      return val;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'default';
+}
+
+function getBoostSortKey(
+  boost: Character['premiumAccount'],
+): number {
+  if (!boost?.active) return Number.POSITIVE_INFINITY;
+  if (boost.expiresAtMs === null) return Number.MAX_SAFE_INTEGER;
+  return boost.expiresAtMs;
+}
+
 export function OverviewView({
   nowMs,
   serverTimezone,
+  displayTimezone,
   characters,
   timers,
   alertLogs,
@@ -72,6 +106,17 @@ export function OverviewView({
   onGoToView,
   onClearLogs,
 }: OverviewViewProps) {
+  const [charSortMode, setCharSortMode] = useState<CharacterSortMode>(() => loadCharSortMode());
+
+  const handleChangeCharSort = (mode: CharacterSortMode) => {
+    setCharSortMode(mode);
+    try {
+      window.localStorage.setItem(CHAR_SORT_STORAGE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const activeTimers = timers.filter((t) => t.status === 'active');
   const urgentCount = activeTimers.filter((t) => {
     const rem = getRemainingMs(t, nowMs);
@@ -79,6 +124,38 @@ export function OverviewView({
   }).length;
   const expiredCount = activeTimers.filter((t) => getRemainingMs(t, nowMs) <= 0).length;
   const activeCharCount = characters.filter((c) => !c.muted).length;
+  const expiringRunes = characters
+    .map((c) => getBoostUrgency(c.kingRune, nowMs))
+    .filter((u) => u === 'warning' || u === 'urgent' || u === 'critical');
+  const expiringPa = characters
+    .map((c) => getBoostUrgency(c.premiumAccount, nowMs))
+    .filter((u) => u === 'warning' || u === 'urgent' || u === 'critical');
+  const expiringBoosts = [...expiringPa, ...expiringRunes];
+  const expiringBoostsCount = expiringBoosts.length;
+  const expiringBoostsColor = expiringBoosts.includes('critical')
+    ? 'text-[#F87171]'
+    : expiringBoosts.includes('urgent')
+      ? 'text-[#FB923C]'
+      : expiringBoosts.includes('warning')
+        ? 'text-[#FBBF24]'
+        : 'text-[#F1F5F9]';
+
+  const sortedCharacters = [...characters].sort((a, b) => {
+    const keyA =
+      charSortMode === 'pa'
+        ? getBoostSortKey(a.premiumAccount)
+        : charSortMode === 'rune'
+          ? getBoostSortKey(a.kingRune)
+          : Math.min(getBoostSortKey(a.premiumAccount), getBoostSortKey(a.kingRune));
+    const keyB =
+      charSortMode === 'pa'
+        ? getBoostSortKey(b.premiumAccount)
+        : charSortMode === 'rune'
+          ? getBoostSortKey(b.kingRune)
+          : Math.min(getBoostSortKey(b.premiumAccount), getBoostSortKey(b.kingRune));
+    if (keyA !== keyB) return keyA - keyB;
+    return a.name.localeCompare(b.name, 'ru');
+  });
 
   const sortedUpcoming = [...timers]
     .sort((a, b) => {
@@ -129,8 +206,8 @@ export function OverviewView({
         </div>
       </div>
 
-      {/* 4-column Flat KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 border border-[#232C3A] rounded-lg bg-[#131820] divide-y lg:divide-y-0 lg:divide-x divide-[#232C3A]">
+      {/* 5-column Flat KPI Strip */}
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 border border-[#232C3A] rounded-lg bg-[#131820] divide-y xl:divide-y-0 xl:divide-x divide-[#232C3A]">
         <div className="px-5 py-4">
           <p className="text-xs text-[#8C98AB]">Активных таймеров</p>
           <p className="text-2xl font-mono font-semibold tabular-nums text-[#F1F5F9] mt-1">
@@ -148,6 +225,17 @@ export function OverviewView({
           <p className={`text-2xl font-mono font-semibold tabular-nums mt-1 ${expiredCount > 0 ? 'text-[#F87171]' : 'text-[#F1F5F9]'}`}>
             {expiredCount}
           </p>
+        </div>
+        <div className="px-5 py-4">
+          <p className="text-xs text-[#8C98AB]">ПА и руны (до 3 дн.)</p>
+          <p className={`text-2xl font-mono font-semibold tabular-nums mt-1 ${expiringBoostsColor}`}>
+            {expiringBoostsCount}
+          </p>
+          {expiringBoostsCount > 0 && (
+            <p className="text-[11px] font-mono tabular-nums text-[#7E8B9E] mt-0.5">
+              ПА: {expiringPa.length} · Руны: {expiringRunes.length}
+            </p>
+          )}
         </div>
         <div className="px-5 py-4">
           <p className="text-xs text-[#8C98AB]">Персонажей со звуком</p>
@@ -225,9 +313,17 @@ export function OverviewView({
                               {formatWeeklyScheduleSummary(
                                 timer.weeklySchedule,
                                 serverTimezone,
-                                'local',
+                                displayTimezone,
                               )}
                             </span>
+                            {areTimezonesDifferent(
+                              resolveScheduleEffectiveTz(timer.weeklySchedule, serverTimezone),
+                              displayTimezone,
+                            ) && (
+                              <span className="text-[#6F7E94]">
+                                {' '}({getTimezoneShortLabel(resolveScheduleEffectiveTz(timer.weeklySchedule, serverTimezone))})
+                              </span>
+                            )}
                           </>
                         )}
                       </p>
@@ -316,17 +412,31 @@ export function OverviewView({
       {/* Bottom Split: Characters Summary & Recent Alert Logs */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         <section className="bg-[#131820] border border-[#232C3A] rounded-lg">
-          <div className="px-5 py-3.5 border-b border-[#232C3A] flex items-center justify-between gap-4">
+          <div className="px-5 py-3.5 border-b border-[#232C3A] flex flex-wrap items-center justify-between gap-3">
             <h3 className="text-sm font-display font-semibold text-[#F1F5F9]">
               Персонажи на контроле
             </h3>
-            <button
-              type="button"
-              onClick={() => onGoToView('characters')}
-              className="text-xs font-medium text-[#D4A14A] hover:text-[#E6B862] transition-colors whitespace-nowrap shrink-0"
-            >
-              Управление
-            </button>
+            <div className="flex items-center gap-3 shrink-0">
+              {characters.length > 1 && (
+                <select
+                  value={charSortMode}
+                  onChange={(e) => handleChangeCharSort(e.target.value as CharacterSortMode)}
+                  className="px-2 py-1 text-[11px] bg-[#0C0F14] border border-[#283344] rounded text-[#CBD5E1] focus:outline-none focus:border-[#D4A14A]"
+                  aria-label="Сортировка персонажей"
+                >
+                  <option value="default">По умолчанию</option>
+                  <option value="pa">По сроку ПА</option>
+                  <option value="rune">По сроку рун</option>
+                </select>
+              )}
+              <button
+                type="button"
+                onClick={() => onGoToView('characters')}
+                className="text-xs font-medium text-[#D4A14A] hover:text-[#E6B862] transition-colors whitespace-nowrap shrink-0"
+              >
+                Управление
+              </button>
+            </div>
           </div>
           {characters.length === 0 ? (
             <div className="px-5 py-6 text-xs text-[#8C98AB]">
@@ -334,12 +444,33 @@ export function OverviewView({
             </div>
           ) : (
             <div className="divide-y divide-[#1E2633]">
-              {characters.map((ch) => {
+              {sortedCharacters.map((ch) => {
                 const count = timers.filter(
                   (t) =>
                     t.status === 'active' &&
                     (t.scope === 'global' || t.characterIds.includes(ch.id)),
                 ).length;
+                const boostColor = {
+                  active: 'text-[#34D399]',
+                  warning: 'text-[#FBBF24]',
+                  urgent: 'text-[#FB923C]',
+                  critical: 'text-[#F87171]',
+                  expired: 'text-[#F87171]',
+                  none: 'text-[#64748B]',
+                };
+                const paUrg = getBoostUrgency(ch.premiumAccount, nowMs);
+                const runeUrg = getBoostUrgency(ch.kingRune, nowMs);
+                const paText = !ch.premiumAccount?.active
+                  ? 'нет'
+                  : ch.premiumAccount.expiresAtMs === null
+                    ? 'есть'
+                    : formatCountdown(ch.premiumAccount.expiresAtMs - nowMs);
+                const runeText = !ch.kingRune?.active
+                  ? 'нет'
+                  : ch.kingRune.expiresAtMs === null
+                    ? 'есть'
+                    : formatCountdown(ch.kingRune.expiresAtMs - nowMs);
+
                 return (
                   <div
                     key={ch.id}
@@ -353,6 +484,13 @@ export function OverviewView({
                         </p>
                         <p className="text-xs text-[#8C98AB] truncate">
                           {ch.charClass || 'Класс'} · {ch.server || 'Сервер'} · Таймеров: {count}
+                        </p>
+                        <p className="text-[11px] font-mono tabular-nums mt-0.5 truncate">
+                          <span className="text-[#7E8B9E]">ПА: </span>
+                          <span className={boostColor[paUrg]}>{paText}</span>
+                          <span className="text-[#4B5563]"> · </span>
+                          <span className="text-[#7E8B9E]">Руны: </span>
+                          <span className={boostColor[runeUrg]}>{runeText}</span>
                         </p>
                       </div>
                     </div>

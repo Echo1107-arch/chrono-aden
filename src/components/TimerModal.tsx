@@ -9,16 +9,17 @@ import {
 } from '../constants';
 import { createId, formatDateTimeLocal } from '../lib/format';
 import {
+  areTimezonesDifferent,
   buildSlotsFromDaysAndTimes,
   formatOccurrenceShortRu,
   formatWeekdayShort,
   getNextWeeklyOccurrenceMs,
-  getTimezoneLabel,
+  getLocalTimezoneLabel,
   getTimezoneShortLabel,
   getUpcomingWeeklyOccurrences,
-  isTimezoneDifferentFromLocal,
   normalizeTimeHHMM,
   normalizeWeeklySlots,
+  SERVER_TIMEZONES,
   WEEKDAYS_MON_FIRST,
 } from '../lib/schedule';
 import { playSound } from '../lib/soundEngine';
@@ -74,7 +75,7 @@ export function TimerModal({
 
   // Weekly schedule state
   const [weeklySlots, setWeeklySlots] = useState<WeeklySlot[]>([]);
-  const [weeklyTzMode, setWeeklyTzMode] = useState<'server' | 'local'>('server');
+  const [weeklySourceTz, setWeeklySourceTz] = useState<string>(settings.serverTimezone);
   const [builderDays, setBuilderDays] = useState<number[]>([1, 3, 5]);
   const [builderTime, setBuilderTime] = useState('20:00');
 
@@ -111,19 +112,23 @@ export function TimerModal({
         setTimeMode('weekly');
         const cleaned = normalizeWeeklySlots(source.weeklySchedule.slots);
         setWeeklySlots(cleaned);
-        setWeeklyTzMode(source.weeklySchedule.timezoneMode ?? 'server');
+        setWeeklySourceTz(
+          source.weeklySchedule.timezoneMode === 'local'
+            ? 'local'
+            : (source.weeklySchedule.sourceTimezone ?? settings.serverTimezone),
+        );
         setBuilderDays(Array.from(new Set(cleaned.map((s) => s.weekday))));
         setBuilderTime(cleaned[0]?.time ?? '20:00');
       } else if (editingTimer) {
         setTimeMode('exact');
         setWeeklySlots([]);
-        setWeeklyTzMode('server');
+        setWeeklySourceTz(settings.serverTimezone);
         setBuilderDays([1, 3, 5]);
         setBuilderTime('20:00');
       } else {
         setTimeMode('duration');
         setWeeklySlots([]);
-        setWeeklyTzMode('server');
+        setWeeklySourceTz(settings.serverTimezone);
         setBuilderDays([1, 3, 5]);
         setBuilderTime('20:00');
       }
@@ -168,7 +173,7 @@ export function TimerModal({
       setSeconds(0);
       setExactDateTime(formatDateTimeLocal(Date.now() + 3600 * 1000));
       setWeeklySlots(buildSlotsFromDaysAndTimes([1, 3, 5], ['20:00']));
-      setWeeklyTzMode('server');
+      setWeeklySourceTz(settings.serverTimezone);
       setBuilderDays([1, 3, 5]);
       setBuilderTime('20:00');
       setRepeatMode('weekly_schedule');
@@ -178,22 +183,22 @@ export function TimerModal({
       setAlertEnabled(true);
       setNotes('');
     }
-  }, [open, editingTimer, initialDraft, characters, settings.defaultLeadMinutes]);
+  }, [open, editingTimer, initialDraft, characters, settings.defaultLeadMinutes, settings.serverTimezone]);
 
   const previewOccurrences = useMemo(() => {
     if (timeMode !== 'weekly' || weeklySlots.length === 0) return [];
+    const tzMode = weeklySourceTz === 'local' ? 'local' : 'server';
     return getUpcomingWeeklyOccurrences(
-      { slots: weeklySlots, timezoneMode: weeklyTzMode },
+      { slots: weeklySlots, timezoneMode: tzMode, sourceTimezone: weeklySourceTz },
       3,
       Date.now(),
-      settings.serverTimezone,
+      weeklySourceTz,
     );
-  }, [timeMode, weeklySlots, weeklyTzMode, settings.serverTimezone]);
+  }, [timeMode, weeklySlots, weeklySourceTz]);
 
   if (!open) return null;
 
-  const effectiveTzKey =
-    weeklyTzMode === 'local' ? 'local' : settings.serverTimezone;
+  const effectiveTzKey = weeklySourceTz;
 
   const applyDurationPreset = (totalSec: number) => {
     setTimeMode('duration');
@@ -300,12 +305,13 @@ export function TimerModal({
       const cleaned = normalizeWeeklySlots(weeklySlots);
       finalWeeklySchedule = {
         slots: cleaned,
-        timezoneMode: weeklyTzMode,
+        timezoneMode: weeklySourceTz === 'local' ? 'local' : 'server',
+        sourceTimezone: weeklySourceTz,
       };
       const nextMs = getNextWeeklyOccurrenceMs(
         finalWeeklySchedule,
         now,
-        settings.serverTimezone,
+        weeklySourceTz,
       );
       if (nextMs === null) {
         setError('Не удалось вычислить ближайший запуск по расписанию.');
@@ -668,18 +674,19 @@ export function TimerModal({
                       Настроенные запуски ({weeklySlots.length})
                     </span>
                     <div className="flex items-center gap-2 text-xs">
-                      <span className="text-[#7E8B9E]">Часовой пояс:</span>
+                      <span className="text-[#7E8B9E]">Пояс сервера:</span>
                       <select
-                        value={weeklyTzMode}
-                        onChange={(e) =>
-                          setWeeklyTzMode(e.target.value as 'server' | 'local')
-                        }
+                        value={weeklySourceTz}
+                        onChange={(e) => setWeeklySourceTz(e.target.value)}
                         className="px-2 py-1 text-xs bg-[#131820] border border-[#283344] rounded text-[#E6E9EF] focus:outline-none focus:border-[#D4A14A]"
                       >
-                        <option value="server">
-                          Сервер ({getTimezoneLabel(settings.serverTimezone)})
-                        </option>
-                        <option value="local">Локальное время ПК</option>
+                        {SERVER_TIMEZONES.map((tz) => (
+                          <option key={tz.value} value={tz.value}>
+                            {tz.value === 'local'
+                              ? `Локальное ПК (${getLocalTimezoneLabel()})`
+                              : tz.label}
+                          </option>
+                        ))}
                       </select>
                     </div>
                   </div>
@@ -715,14 +722,14 @@ export function TimerModal({
                   {previewOccurrences.length > 0 && (
                     <div className="pt-2 text-xs text-[#8C98AB] space-y-1">
                       <div>
-                        <span>Ближайшие запуски ({getTimezoneShortLabel('local')} — ваш ПК): </span>
+                        <span>Ближайшие запуски ({getTimezoneShortLabel(settings.displayTimezone)} — мой пояс): </span>
                         <span className="text-[#CBD5E1] font-mono tabular-nums">
                           {previewOccurrences
-                            .map((ms) => formatOccurrenceShortRu(ms, 'local'))
+                            .map((ms) => formatOccurrenceShortRu(ms, settings.displayTimezone))
                             .join(' · ')}
                         </span>
                       </div>
-                      {isTimezoneDifferentFromLocal(effectiveTzKey) && (
+                      {areTimezonesDifferent(effectiveTzKey, settings.displayTimezone) && (
                         <div>
                           <span>По времени сервера ({getTimezoneShortLabel(effectiveTzKey)}): </span>
                           <span className="text-[#E6B862] font-mono tabular-nums">

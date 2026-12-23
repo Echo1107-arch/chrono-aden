@@ -12,14 +12,19 @@ import {
 import { CATEGORY_LABELS, CATEGORY_PLURAL_LABELS } from '../constants';
 import {
   formatCountdown,
-  formatDateTimeRu,
   formatLeadMinutes,
   getAssignedCharacters,
   getRemainingMs,
   getTimerUrgency,
   resolveSoundLabel,
 } from '../lib/format';
-import { formatWeeklyScheduleSummary } from '../lib/schedule';
+import {
+  areTimezonesDifferent,
+  formatDateTimeInTz,
+  formatWeeklyScheduleSummary,
+  getTimezoneShortLabel,
+  resolveScheduleEffectiveTz,
+} from '../lib/schedule';
 import type {
   Character,
   CustomAudioMeta,
@@ -30,6 +35,7 @@ import type {
 interface TimersViewProps {
   nowMs: number;
   serverTimezone: string;
+  displayTimezone: string;
   timers: TimerItem[];
   characters: Character[];
   customSounds: CustomAudioMeta[];
@@ -53,6 +59,7 @@ const URGENCY_LABELS = {
 export function TimersView({
   nowMs,
   serverTimezone,
+  displayTimezone,
   timers,
   characters,
   customSounds,
@@ -312,9 +319,17 @@ export function TimersView({
                                 {formatWeeklyScheduleSummary(
                                   timer.weeklySchedule,
                                   serverTimezone,
-                                  'local',
+                                  displayTimezone,
                                 )}
                               </span>
+                              {areTimezonesDifferent(
+                                resolveScheduleEffectiveTz(timer.weeklySchedule, serverTimezone),
+                                displayTimezone,
+                              ) && (
+                                <span className="text-[#6F7E94]">
+                                  {' '}({getTimezoneShortLabel(resolveScheduleEffectiveTz(timer.weeklySchedule, serverTimezone))})
+                                </span>
+                              )}
                             </>
                           )}
                           {timer.notes && !timer.weeklySchedule ? ` · ${timer.notes}` : ''}
@@ -332,7 +347,9 @@ export function TimersView({
                           {formatCountdown(remMs)}
                         </div>
                         <div className="text-[11px] font-mono tabular-nums text-[#6F7E94]">
-                          {timer.status === 'paused' ? 'Остановлен' : formatDateTimeRu(timer.targetTimeMs)}
+                          {timer.status === 'paused'
+                            ? 'Остановлен'
+                            : formatDateTimeInTz(timer.targetTimeMs, displayTimezone)}
                         </div>
                       </td>
                       <td className="py-3 px-3 text-xs text-[#8C98AB] hidden md:table-cell whitespace-nowrap">

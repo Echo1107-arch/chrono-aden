@@ -2,13 +2,13 @@ import { CalendarPlus, Plus, Volume2 } from 'lucide-react';
 import { CATEGORY_LABELS } from '../constants';
 import { formatCountdown, getAssignedCharacters } from '../lib/format';
 import {
+  areTimezonesDifferent,
   convertWeeklySlot,
   formatClockInTz,
   getLocalTimezoneLabel,
   getTimezoneOffsetMinutes,
   getTimezoneShortLabel,
   getZonedParts,
-  isTimezoneDifferentFromLocal,
   resolveScheduleEffectiveTz,
   SERVER_TIMEZONES,
   WEEKDAYS_MON_FIRST,
@@ -20,7 +20,8 @@ interface CalendarViewProps {
   timers: TimerItem[];
   characters: Character[];
   serverTimezone: string;
-  onChangeServerTimezone: (tz: string) => void;
+  displayTimezone: string;
+  onChangeDisplayTimezone: (tz: string) => void;
   onEditTimer: (timer: TimerItem) => void;
   onAddForDay: (weekday: number) => void;
   onTestSound: (timer: TimerItem) => void;
@@ -34,6 +35,7 @@ interface DayEntry {
   sourceTzShort: string;
   showSourceHint: boolean;
   isNextRun: boolean;
+  isNextToday: boolean;
 }
 
 export function CalendarView({
@@ -41,15 +43,20 @@ export function CalendarView({
   timers,
   characters,
   serverTimezone,
-  onChangeServerTimezone,
+  displayTimezone,
+  onChangeDisplayTimezone,
   onEditTimer,
   onAddForDay,
   onTestSound,
   onLoadArcaneWorldPack,
 }: CalendarViewProps) {
   const localTzLabel = getLocalTimezoneLabel();
-  const localNowParts = getZonedParts(nowMs, null);
-  const diffFromLocal = isTimezoneDifferentFromLocal(serverTimezone);
+  const displayTzShort = getTimezoneShortLabel(displayTimezone);
+  const displayNowParts = getZonedParts(
+    nowMs,
+    getTimezoneOffsetMinutes(displayTimezone),
+  );
+  const serverDiffFromDisplay = areTimezonesDifferent(serverTimezone, displayTimezone);
   const serverTzShort = getTimezoneShortLabel(serverTimezone);
 
   const scheduledTimers = timers.filter(
@@ -75,31 +82,37 @@ export function CalendarView({
       timer.weeklySchedule,
       serverTimezone,
     );
-    const showSourceHint = isTimezoneDifferentFromLocal(sourceTz);
+    const showSourceHint = areTimezonesDifferent(sourceTz, displayTimezone);
     const sourceTzShort = getTimezoneShortLabel(sourceTz);
 
-    const nextLocalParts = getZonedParts(
+    const nextDisplayParts = getZonedParts(
       timer.targetTimeMs,
-      getTimezoneOffsetMinutes('local'),
+      getTimezoneOffsetMinutes(displayTimezone),
     );
-    const nextLocalHHMM = `${String(nextLocalParts.hour).padStart(2, '0')}:${String(
-      nextLocalParts.minute,
+    const nextDisplayHHMM = `${String(nextDisplayParts.hour).padStart(2, '0')}:${String(
+      nextDisplayParts.minute,
     ).padStart(2, '0')}`;
+    const nextIsToday =
+      nextDisplayParts.year === displayNowParts.year &&
+      nextDisplayParts.month0 === displayNowParts.month0 &&
+      nextDisplayParts.day === displayNowParts.day;
 
     for (const slot of slots) {
-      const localSlot = convertWeeklySlot(slot, sourceTz, 'local');
-      const list = byWeekday.get(localSlot.weekday);
+      const convertedSlot = convertWeeklySlot(slot, sourceTz, displayTimezone);
+      const list = byWeekday.get(convertedSlot.weekday);
       if (!list) continue;
+      const isNextRun =
+        timer.status === 'active' &&
+        nextDisplayParts.weekday === convertedSlot.weekday &&
+        nextDisplayHHMM === convertedSlot.time;
       list.push({
         timer,
-        displayTime: localSlot.time,
+        displayTime: convertedSlot.time,
         sourceTime: slot.time,
         sourceTzShort,
         showSourceHint,
-        isNextRun:
-          timer.status === 'active' &&
-          nextLocalParts.weekday === localSlot.weekday &&
-          nextLocalHHMM === localSlot.time,
+        isNextRun,
+        isNextToday: isNextRun && nextIsToday,
       });
     }
   }
@@ -117,22 +130,20 @@ export function CalendarView({
             Расписание событий по дням недели
           </h2>
           <p className="text-xs text-[#8C98AB] mt-0.5">
-            {diffFromLocal
-              ? `Карточки пересчитаны в ваше время ПК (${localTzLabel}) из часового пояса ${serverTzShort}.`
-              : `Расчёт и отображение идут по вашему часовому поясу ПК (${localTzLabel}).`}
+            Время всех событий переведено в ваш выбранный пояс ({displayTzShort}). Пояс сервера указывается внутри каждого события — смена вашего пояса не сдвигает таймеры.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 shrink-0">
           <div className="text-right">
             <span className="block text-[11px] text-[#7E8B9E]">
-              Ваш ПК ({localTzLabel})
+              Мой пояс ({displayTzShort})
             </span>
             <span className="font-mono text-sm font-semibold tabular-nums text-[#F1F5F9]">
-              {formatClockInTz(nowMs, 'local')}
+              {formatClockInTz(nowMs, displayTimezone)}
             </span>
           </div>
-          {diffFromLocal && (
+          {serverDiffFromDisplay && (
             <div className="text-right pl-3 border-l border-[#232C3A]">
               <span className="block text-[11px] text-[#7E8B9E]">
                 Сервер ({serverTzShort})
@@ -143,10 +154,11 @@ export function CalendarView({
             </div>
           )}
           <select
-            value={serverTimezone}
-            onChange={(e) => onChangeServerTimezone(e.target.value)}
+            value={displayTimezone}
+            onChange={(e) => onChangeDisplayTimezone(e.target.value)}
             className="px-3 py-2 text-xs bg-[#0C0F14] border border-[#283344] rounded-md text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
-            aria-label="Часовой пояс расчёта событий"
+            aria-label="Мой часовой пояс"
+            title="Переводит отображение времени в выбранный пояс (обратный отсчёт не сдвигается)"
           >
             {SERVER_TIMEZONES.map((tz) => (
               <option key={tz.value} value={tz.value}>
@@ -180,7 +192,7 @@ export function CalendarView({
       {/* 7-Column Weekly Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-3">
         {WEEKDAYS_MON_FIRST.map((day) => {
-          const isToday = localNowParts.weekday === day.value;
+          const isToday = displayNowParts.weekday === day.value;
           const entries = byWeekday.get(day.value) ?? [];
 
           return (
@@ -226,6 +238,7 @@ export function CalendarView({
                       sourceTzShort,
                       showSourceHint,
                       isNextRun,
+                      isNextToday,
                     }) => {
                       const assigned = getAssignedCharacters(timer, characters);
                       const remMs = timer.targetTimeMs - nowMs;
@@ -233,7 +246,7 @@ export function CalendarView({
                         <div
                           key={`${timer.id}_${day.value}_${displayTime}_${sourceTime}`}
                           className={`p-2.5 rounded-md border transition-colors ${
-                            isNextRun
+                            isNextToday
                               ? 'bg-[#1C1A15] border-[#D4A14A]/60'
                               : 'bg-[#0C0F14] border-[#202836] hover:border-[#334155]'
                           } ${timer.status === 'paused' ? 'opacity-60' : ''}`}
@@ -241,7 +254,7 @@ export function CalendarView({
                           <div className="flex items-center justify-between gap-1">
                             <span
                               className={`text-xs font-mono font-semibold tabular-nums ${
-                                isNextRun ? 'text-[#E6B862]' : 'text-[#CBD5E1]'
+                                isNextToday ? 'text-[#E6B862]' : 'text-[#CBD5E1]'
                               }`}
                             >
                               {displayTime}
@@ -281,7 +294,11 @@ export function CalendarView({
                           </p>
 
                           {isNextRun && (
-                            <p className="mt-1 text-[11px] font-mono tabular-nums text-[#34D399]">
+                            <p
+                              className={`mt-1 text-[11px] font-mono tabular-nums ${
+                                isNextToday ? 'text-[#34D399]' : 'text-[#6F7E94]'
+                              }`}
+                            >
                               Через {formatCountdown(remMs)}
                             </p>
                           )}

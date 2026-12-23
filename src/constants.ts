@@ -173,6 +173,7 @@ export const L2_CLASSES: string[] = [
  * - https://arcaneworld.biz/news/417 (Epic Bosses, GMT+3)
  * - https://arcaneworld.net/news/420 (Cross-Server PvP Events, GMT+3)
  * - https://arcaneworld.biz/news/413 (GoD Updates: Catacombs, Lilith vs. Anakim, Fort Capture EU/BR, GMT+3)
+ * - https://arcaneworld.net/news/416 (Snowball Showdown New Year Event 2026–2027, GMT+3)
  */
 export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
   // === news/417: Epic Bosses (Mon/Wed evening + Tue/Thu night, GMT+3) ===
@@ -191,6 +192,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 4, time: '01:45' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [15, 5],
     recommendedSound: 'horn',
@@ -211,6 +213,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 4, time: '02:00' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [15, 5, 1],
     recommendedSound: 'gong',
@@ -231,6 +234,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 4, time: '02:10' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [5, 1],
     recommendedSound: 'gong',
@@ -251,6 +255,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 4, time: '02:20' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [5, 1],
     recommendedSound: 'gong',
@@ -271,6 +276,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 4, time: '02:30' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [5, 1],
     recommendedSound: 'gong',
@@ -291,6 +297,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 4, time: '02:40' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [5, 1],
     recommendedSound: 'bell',
@@ -311,6 +318,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 4, time: '02:45' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [5, 1],
     recommendedSound: 'gong',
@@ -331,6 +339,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 4, time: '02:50' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [5, 1],
     recommendedSound: 'gong',
@@ -351,6 +360,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 4, time: '03:00' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [15, 5, 1],
     recommendedSound: 'gong',
@@ -371,6 +381,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 4, time: '03:10' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [5],
     recommendedSound: 'alarm',
@@ -393,6 +404,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 5, time: '02:20' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [15, 5],
     recommendedSound: 'horn',
@@ -413,6 +425,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 5, time: '02:25' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [5, 1],
     recommendedSound: 'pulse',
@@ -433,6 +446,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 5, time: '02:50' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [5, 1],
     recommendedSound: 'pulse',
@@ -453,6 +467,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 5, time: '03:15' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [5, 1],
     recommendedSound: 'horn',
@@ -475,6 +490,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 4, time: '16:00' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [15, 5],
     recommendedSound: 'horn',
@@ -495,6 +511,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
         { weekday: 4, time: '23:00' },
       ],
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [15, 5],
     recommendedSound: 'horn',
@@ -510,6 +527,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
     weeklySchedule: {
       slots: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, time: '19:00' })),
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [15, 5],
     recommendedSound: 'bell',
@@ -525,10 +543,42 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
     weeklySchedule: {
       slots: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, time: '19:45' })),
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [15, 5, 1],
     recommendedSound: 'chime',
     description: 'ArcaneWorld GoD (news/413): начало регистрации на ивент Lilith vs. Anakim в 19:45 (GMT+3).',
+  },
+
+  // === news/416: Snowball Showdown (New Year Event 2026–2027, Dec 21 – Jan 18) ===
+  {
+    id: 'aw-snowball-alpaca',
+    title: 'Snowball Showdown: Снежная Альпака',
+    category: 'event',
+    defaultDurationSec: 3600,
+    repeatMode: 'hourly',
+    repeatIntervalSec: 3600,
+    leadAlertMinutes: [10, 5, 1],
+    recommendedSound: 'crystal',
+    description:
+      'ArcaneWorld (news/416, 21.12.2026–18.01.2027): Снежная Альпака появляется каждый час (уходит через 30 мин). Бить только снежками, мин. урон 0.1%, 1 пак наград на аккаунт в день. Уровни: Main 128+, Essence EU 120+, GoD EU/BR 87+.',
+  },
+  {
+    id: 'aw-snowball-reset',
+    title: 'Snowball Showdown: сброс лимитов',
+    category: 'daily',
+    defaultDurationSec: 24 * 3600,
+    repeatMode: 'weekly_schedule',
+    repeatIntervalSec: 0,
+    weeklySchedule: {
+      slots: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, time: '06:30' })),
+      timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
+    },
+    leadAlertMinutes: [30, 5],
+    recommendedSound: 'chime',
+    description:
+      'ArcaneWorld (news/416, 21.12.2026–18.01.2027): ежедневный сброс в 06:30 (GMT+3) — лимит 100 шт. каждого ивент-предмета (снежинка, уголь, ветки, морковь, шарф) и 1 награда со Снежной Альпаки на аккаунт.',
   },
 ];
 
@@ -587,6 +637,7 @@ export const ITEM_EXPIRATION_TEMPLATES: EventTemplate[] = [
     weeklySchedule: {
       slots: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, time: '06:30' })),
       timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
     },
     leadAlertMinutes: [30, 5],
     recommendedSound: 'chime',

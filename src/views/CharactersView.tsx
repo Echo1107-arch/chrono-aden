@@ -1,9 +1,53 @@
-import { Pencil, Plus, Trash2, Volume2, VolumeX } from 'lucide-react';
+import { useState } from 'react';
+import {
+  Crown,
+  Gem,
+  Grid2x2,
+  KeyRound,
+  LayoutGrid,
+  List,
+  Pencil,
+  Plus,
+  Trash2,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import { CharacterEmblem } from '../components/CharacterEmblem';
-import { resolveSoundLabel } from '../lib/format';
-import type { Character, CustomAudioMeta, TimerItem } from '../types';
+import { formatCountdown, getBoostUrgency, resolveSoundLabel } from '../lib/format';
+import { formatDateTimeInTz } from '../lib/schedule';
+import type {
+  Character,
+  CharacterBoostStatus,
+  CustomAudioMeta,
+  TimerItem,
+} from '../types';
+
+export type CharacterBoostKind = 'premiumAccount' | 'kingRune';
+type CharacterLayoutMode = 'full' | 'compact' | 'list';
+
+const LAYOUT_STORAGE_KEY = 'aden_characters_layout_v1';
+
+const LAYOUT_OPTIONS: { id: CharacterLayoutMode; label: string; icon: typeof LayoutGrid }[] = [
+  { id: 'full', label: 'Карточки', icon: LayoutGrid },
+  { id: 'compact', label: 'Компакт', icon: Grid2x2 },
+  { id: 'list', label: 'Список', icon: List },
+];
+
+function loadLayoutMode(): CharacterLayoutMode {
+  if (typeof window === 'undefined') return 'full';
+  try {
+    const val = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
+    if (val === 'compact' || val === 'list' || val === 'full') return val;
+  } catch {
+    // ignore storage errors
+  }
+  return 'full';
+}
 
 interface CharactersViewProps {
+  nowMs: number;
+  displayTimezone: string;
   characters: Character[];
   timers: TimerItem[];
   customSounds: CustomAudioMeta[];
@@ -13,9 +57,132 @@ interface CharactersViewProps {
   onToggleMute: (charId: string) => void;
   onTestSound: (character: Character) => void;
   onVolumeChange: (charId: string, volume: number) => void;
+  onExtendBoost: (
+    charId: string,
+    kind: CharacterBoostKind,
+    durationMs: number,
+    mode?: 'add' | 'set',
+  ) => void;
+  onClearBoost: (charId: string, kind: CharacterBoostKind) => void;
+  credentialCharIds?: Set<string>;
+  onOpenCabinet?: (character: Character) => void;
+}
+
+const BOOST_COLOR_MAP = {
+  active: 'text-[#34D399]',
+  warning: 'text-[#FBBF24]', // < 3 дней — жёлтый
+  urgent: 'text-[#FB923C]', // < 24 ч — оранжевый
+  critical: 'text-[#F87171]', // < 1 ч — красный
+  expired: 'text-[#F87171]', // истёк — красный
+  none: 'text-[#64748B]',
+};
+
+const BOOST_BORDER_MAP = {
+  active: 'border-[#1E2633]',
+  warning: 'border-[#5C4918]',
+  urgent: 'border-[#6B3A1B]',
+  critical: 'border-[#5B252B]',
+  expired: 'border-[#5B252B]',
+  none: 'border-[#1E2633]',
+};
+
+function BoostStatusRow({
+  label,
+  icon,
+  boost,
+  nowMs,
+  displayTimezone,
+  presets,
+  onExtend,
+  onClear,
+}: {
+  label: string;
+  icon: React.ReactNode;
+  boost: CharacterBoostStatus | undefined;
+  nowMs: number;
+  displayTimezone: string;
+  presets: { label: string; ms: number; title?: string }[];
+  onExtend: (extraMs: number) => void;
+  onClear: () => void;
+}) {
+  const urgency = getBoostUrgency(boost, nowMs);
+  const colorClass = BOOST_COLOR_MAP[urgency];
+  const isActive = Boolean(boost?.active);
+  const expiresAtMs = isActive ? boost?.expiresAtMs ?? null : null;
+
+  return (
+    <div
+      className={`bg-[#0C0F14]/70 border ${BOOST_BORDER_MAP[urgency]} rounded-md px-3 py-2.5 space-y-1.5`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-xs text-[#CBD5E1] min-w-0">
+          {icon}
+          <span className="truncate">{label}</span>
+        </span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {!isActive ? (
+            <span className="text-xs text-[#64748B]">Нет</span>
+          ) : expiresAtMs === null ? (
+            <span className="text-xs font-medium text-[#34D399]">Активен</span>
+          ) : (
+            <span className={`text-xs font-mono font-semibold tabular-nums ${colorClass}`}>
+              {formatCountdown(expiresAtMs - nowMs)}
+            </span>
+          )}
+          {isActive && (
+            <button
+              type="button"
+              onClick={onClear}
+              className="p-0.5 text-[#64748B] hover:text-[#F87171] rounded transition-colors"
+              title="Снять статус"
+              aria-label={`Снять ${label}`}
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-mono tabular-nums text-[#6F7E94] truncate">
+          {!isActive
+            ? 'Не подключён'
+            : expiresAtMs === null
+              ? 'Без срока окончания'
+              : urgency === 'expired'
+                ? `Истёк ${formatDateTimeInTz(expiresAtMs, displayTimezone)}`
+                : `до ${formatDateTimeInTz(expiresAtMs, displayTimezone)}`}
+        </span>
+        <div className="flex items-center gap-1 shrink-0">
+          {presets.map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              onClick={() => onExtend(preset.ms)}
+              className="px-1.5 py-0.5 text-[10px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2A3546] text-[#CBD5E1] hover:text-[#F1F5F9] rounded transition-colors"
+              title={preset.title ?? `Продлить на ${preset.label}`}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function formatBoostShort(
+  boost: CharacterBoostStatus | undefined,
+  nowMs: number,
+): string {
+  if (!boost?.active) return 'Нет';
+  if (boost.expiresAtMs === null) return 'Активен';
+  return formatCountdown(boost.expiresAtMs - nowMs);
 }
 
 export function CharactersView({
+  nowMs,
+  displayTimezone,
   characters,
   timers,
   customSounds,
@@ -25,28 +192,74 @@ export function CharactersView({
   onToggleMute,
   onTestSound,
   onVolumeChange,
+  onExtendBoost,
+  onClearBoost,
+  credentialCharIds,
+  onOpenCabinet,
 }: CharactersViewProps) {
+  const [layoutMode, setLayoutMode] = useState<CharacterLayoutMode>(() => loadLayoutMode());
+
+  const handleChangeLayout = (mode: CharacterLayoutMode) => {
+    setLayoutMode(mode);
+    try {
+      window.localStorage.setItem(LAYOUT_STORAGE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <p className="text-sm text-[#9BA6B8] max-w-2xl">
-          Настройте отдельный звуковой сигнал и громкость для каждого окна или твина. При срабатывании общего таймера можно проигрывать очередь сигналов всех активных персонажей.
+          Управляйте профилями окон, отдельными звуками, а также следите за сроком действия премиум аккаунта и рун королей для каждого персонажа.
         </p>
-        <button
-          type="button"
-          onClick={onAddCharacter}
-          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Добавить персонажа</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {characters.length > 0 && (
+            <div
+              className="inline-flex items-center p-0.5 bg-[#131820] border border-[#232C3A] rounded-md"
+              role="group"
+              aria-label="Вид списка персонажей"
+            >
+              {LAYOUT_OPTIONS.map((opt) => {
+                const Icon = opt.icon;
+                const active = layoutMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleChangeLayout(opt.id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-[#1F2735] text-[#E6B862]'
+                        : 'text-[#8C98AB] hover:text-[#E6E9EF]'
+                    }`}
+                    title={opt.label}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={onAddCharacter}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Добавить персонажа</span>
+          </button>
+        </div>
       </div>
 
       {characters.length === 0 ? (
         <div className="border border-dashed border-[#2A3546] rounded-lg bg-[#131820]/60 p-10 text-center">
           <p className="text-sm text-[#CBD5E1]">Список персонажей пуст.</p>
           <p className="text-xs text-[#8C98AB] mt-1">
-            Создайте профили ваших персонажей для раздельных звуков и фильтрации таймеров.
+            Создайте профили ваших персонажей для раздельных звуков, учёта ПА, рун королей и фильтрации таймеров.
           </p>
           <button
             type="button"
@@ -57,7 +270,7 @@ export function CharactersView({
             <span>Добавить первого персонажа</span>
           </button>
         </div>
-      ) : (
+      ) : layoutMode === 'full' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {characters.map((ch) => {
             const assignedTimers = timers.filter(
@@ -106,6 +319,46 @@ export function CharactersView({
                   </button>
                 </div>
 
+                {/* Premium Account & King's Runes */}
+                <div className="space-y-2">
+                  <BoostStatusRow
+                    label="Премиум аккаунт"
+                    icon={<Crown className="w-3.5 h-3.5 text-[#D4A14A] shrink-0" />}
+                    boost={ch.premiumAccount}
+                    nowMs={nowMs}
+                    displayTimezone={displayTimezone}
+                    presets={[
+                      {
+                        label: '+30д',
+                        ms: 30 * 86400 * 1000,
+                        title: 'Добавить 30 дней к ПА',
+                      },
+                    ]}
+                    onExtend={(extraMs) =>
+                      onExtendBoost(ch.id, 'premiumAccount', extraMs, 'add')
+                    }
+                    onClear={() => onClearBoost(ch.id, 'premiumAccount')}
+                  />
+                  <BoostStatusRow
+                    label="Руны королей"
+                    icon={<Gem className="w-3.5 h-3.5 text-[#5B8DEF] shrink-0" />}
+                    boost={ch.kingRune}
+                    nowMs={nowMs}
+                    displayTimezone={displayTimezone}
+                    presets={[
+                      {
+                        label: '30д',
+                        ms: 30 * 86400 * 1000,
+                        title: 'Заменить срок рун на 30 дней от текущего времени',
+                      },
+                    ]}
+                    onExtend={(extraMs) =>
+                      onExtendBoost(ch.id, 'kingRune', extraMs, 'set')
+                    }
+                    onClear={() => onClearBoost(ch.id, 'kingRune')}
+                  />
+                </div>
+
                 {ch.notes && (
                   <p className="text-xs text-[#9BA6B8] leading-relaxed">{ch.notes}</p>
                 )}
@@ -136,15 +389,29 @@ export function CharactersView({
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#1E2633]">
-                  <button
-                    type="button"
-                    onClick={() => onTestSound(ch)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#E6E9EF] rounded-md transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <Volume2 className="w-3.5 h-3.5 text-[#D4A14A]" />
-                    <span>Тест звука</span>
-                  </button>
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => onTestSound(ch)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#E6E9EF] rounded-md transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Volume2 className="w-3.5 h-3.5 text-[#D4A14A]" />
+                      <span>Тест звука</span>
+                    </button>
+                    {credentialCharIds?.has(ch.id) && onOpenCabinet && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenCabinet(ch)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[#221D12] hover:bg-[#2E2718] border border-[#6E5626] text-[#E6B862] rounded-md transition-colors whitespace-nowrap shrink-0"
+                        title="Открыть личный кабинет в изолированном окне"
+                        aria-label="Открыть личный кабинет"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>Кабинет</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
                       onClick={() => onEditCharacter(ch)}
@@ -166,6 +433,327 @@ export function CharactersView({
                   </div>
                 </div>
               </article>
+            );
+          })}
+        </div>
+      ) : layoutMode === 'compact' ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+          {characters.map((ch) => {
+            const activeCount = timers.filter(
+              (t) =>
+                t.status === 'active' &&
+                (t.scope === 'global' || t.characterIds.includes(ch.id)),
+            ).length;
+            const paUrg = getBoostUrgency(ch.premiumAccount, nowMs);
+            const runeUrg = getBoostUrgency(ch.kingRune, nowMs);
+            const paActive = Boolean(ch.premiumAccount?.active);
+            const runeActive = Boolean(ch.kingRune?.active);
+
+            return (
+              <article
+                key={ch.id}
+                className="bg-[#131820] border border-[#232C3A] rounded-lg p-3.5 flex flex-col gap-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <CharacterEmblem character={ch} size="sm" />
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-display font-semibold text-[#F1F5F9] truncate">
+                        {ch.name}
+                      </h3>
+                      <p className="text-[11px] text-[#7E8B9E] truncate">
+                        {ch.charClass || 'Класс'} · {ch.level}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onToggleMute(ch.id)}
+                    className={`p-1.5 rounded border transition-colors shrink-0 ${
+                      ch.muted
+                        ? 'bg-[#2B171A] border-[#5B252B] text-[#F87171]'
+                        : 'bg-[#172420] border-[#25453A] text-[#34D399]'
+                    }`}
+                    title={ch.muted ? 'Включить звук' : 'Заглушить'}
+                    aria-label={ch.muted ? 'Включить звук' : 'Отключить звук'}
+                  >
+                    {ch.muted ? (
+                      <VolumeX className="w-3.5 h-3.5" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="space-y-1.5 pt-2 border-t border-[#1E2633]">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 text-[#9BA6B8] shrink-0">
+                      <Crown className="w-3 h-3 text-[#D4A14A]" />
+                      <span>ПА</span>
+                    </span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={`font-mono font-semibold tabular-nums text-[11px] truncate ${BOOST_COLOR_MAP[paUrg]}`}
+                        title={
+                          paActive && ch.premiumAccount?.expiresAtMs
+                            ? `до ${formatDateTimeInTz(ch.premiumAccount.expiresAtMs, displayTimezone)}`
+                            : undefined
+                        }
+                      >
+                        {formatBoostShort(ch.premiumAccount, nowMs)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onExtendBoost(ch.id, 'premiumAccount', 30 * 86400 * 1000, 'add')
+                        }
+                        className="px-1 py-0.5 text-[10px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2A3546] text-[#CBD5E1] rounded transition-colors shrink-0"
+                        title="Добавить 30 дней к ПА"
+                      >
+                        +30д
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 text-[#9BA6B8] shrink-0">
+                      <Gem className="w-3 h-3 text-[#5B8DEF]" />
+                      <span>Руны</span>
+                    </span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={`font-mono font-semibold tabular-nums text-[11px] truncate ${BOOST_COLOR_MAP[runeUrg]}`}
+                        title={
+                          runeActive && ch.kingRune?.expiresAtMs
+                            ? `до ${formatDateTimeInTz(ch.kingRune.expiresAtMs, displayTimezone)}`
+                            : undefined
+                        }
+                      >
+                        {formatBoostShort(ch.kingRune, nowMs)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onExtendBoost(ch.id, 'kingRune', 30 * 86400 * 1000, 'set')
+                        }
+                        className="px-1 py-0.5 text-[10px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2A3546] text-[#CBD5E1] rounded transition-colors shrink-0"
+                        title="Заменить срок рун на 30 дней от текущего времени"
+                      >
+                        30д
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1E2633]">
+                  <span className="text-[11px] text-[#6F7E94] font-mono tabular-nums">
+                    Таймеров: {activeCount}
+                  </span>
+                  <div className="flex items-center gap-0.5">
+                    {credentialCharIds?.has(ch.id) && onOpenCabinet && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenCabinet(ch)}
+                        className="p-1 text-[#E6B862] hover:text-[#F3CA7A] hover:bg-[#2A2315] rounded transition-colors"
+                        title="Открыть личный кабинет в изолированном окне"
+                        aria-label="Открыть личный кабинет"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onTestSound(ch)}
+                      className="p-1 text-[#8C98AB] hover:text-[#D4A14A] hover:bg-[#232D3C] rounded transition-colors"
+                      title="Тест звука"
+                      aria-label="Тест звука персонажа"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onEditCharacter(ch)}
+                      className="p-1 text-[#8C98AB] hover:text-[#F1F5F9] hover:bg-[#232D3C] rounded transition-colors"
+                      title="Редактировать"
+                      aria-label="Редактировать персонажа"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteCharacter(ch.id)}
+                      className="p-1 text-[#8C98AB] hover:text-[#F87171] hover:bg-[#2A171B] rounded transition-colors"
+                      title="Удалить"
+                      aria-label="Удалить персонажа"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="bg-[#131820] border border-[#232C3A] rounded-lg overflow-hidden divide-y divide-[#1E2633]">
+          <div className="hidden md:grid md:grid-cols-[minmax(180px,1.4fr)_minmax(150px,1fr)_minmax(150px,1fr)_70px_auto] gap-4 px-4 py-2.5 text-[11px] font-medium text-[#6F7E94] bg-[#0F141B]">
+            <span>Персонаж</span>
+            <span>Премиум аккаунт</span>
+            <span>Руны королей</span>
+            <span className="text-right">Тайм.</span>
+            <span className="text-right w-[138px]">Действия</span>
+          </div>
+          {characters.map((ch) => {
+            const activeCount = timers.filter(
+              (t) =>
+                t.status === 'active' &&
+                (t.scope === 'global' || t.characterIds.includes(ch.id)),
+            ).length;
+            const paUrg = getBoostUrgency(ch.premiumAccount, nowMs);
+            const runeUrg = getBoostUrgency(ch.kingRune, nowMs);
+
+            return (
+              <div
+                key={ch.id}
+                className="flex flex-col md:grid md:grid-cols-[minmax(180px,1.4fr)_minmax(150px,1fr)_minmax(150px,1fr)_70px_auto] md:items-center gap-2.5 md:gap-4 px-4 py-3 hover:bg-[#171E29] transition-colors"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <CharacterEmblem character={ch} size="sm" />
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-medium text-[#F1F5F9] truncate">{ch.name}</h3>
+                    <p className="text-[11px] text-[#7E8B9E] truncate">
+                      {ch.charClass || 'Класс'} · {ch.server || 'Сервер'} · Ур. {ch.level}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between md:justify-start gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 text-[#7E8B9E] md:hidden">
+                    <Crown className="w-3.5 h-3.5 text-[#D4A14A]" />
+                    <span>ПА:</span>
+                  </span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Crown className="w-3.5 h-3.5 text-[#D4A14A] hidden md:block shrink-0" />
+                    <span
+                      className={`font-mono font-semibold tabular-nums truncate ${BOOST_COLOR_MAP[paUrg]}`}
+                      title={
+                        ch.premiumAccount?.active && ch.premiumAccount.expiresAtMs
+                          ? `до ${formatDateTimeInTz(ch.premiumAccount.expiresAtMs, displayTimezone)}`
+                          : undefined
+                      }
+                    >
+                      {formatBoostShort(ch.premiumAccount, nowMs)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onExtendBoost(ch.id, 'premiumAccount', 30 * 86400 * 1000, 'add')
+                      }
+                      className="px-1 py-0.5 text-[10px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2A3546] text-[#CBD5E1] rounded transition-colors shrink-0"
+                      title="Добавить 30 дней к ПА"
+                    >
+                      +30д
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between md:justify-start gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 text-[#7E8B9E] md:hidden">
+                    <Gem className="w-3.5 h-3.5 text-[#5B8DEF]" />
+                    <span>Руны:</span>
+                  </span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Gem className="w-3.5 h-3.5 text-[#5B8DEF] hidden md:block shrink-0" />
+                    <span
+                      className={`font-mono font-semibold tabular-nums truncate ${BOOST_COLOR_MAP[runeUrg]}`}
+                      title={
+                        ch.kingRune?.active && ch.kingRune.expiresAtMs
+                          ? `до ${formatDateTimeInTz(ch.kingRune.expiresAtMs, displayTimezone)}`
+                          : undefined
+                      }
+                    >
+                      {formatBoostShort(ch.kingRune, nowMs)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onExtendBoost(ch.id, 'kingRune', 30 * 86400 * 1000, 'set')
+                      }
+                      className="px-1 py-0.5 text-[10px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2A3546] text-[#CBD5E1] rounded transition-colors shrink-0"
+                      title="Заменить срок рун на 30 дней от текущего времени"
+                    >
+                      30д
+                    </button>
+                  </div>
+                </div>
+
+                <div className="hidden md:block text-right text-xs font-mono tabular-nums text-[#CBD5E1]">
+                  {activeCount}
+                </div>
+
+                <div className="flex items-center justify-between md:justify-end gap-1">
+                  <span className="text-[11px] font-mono tabular-nums text-[#6F7E94] md:hidden">
+                    Таймеров: {activeCount}
+                  </span>
+                  <div className="flex items-center gap-0.5">
+                    {credentialCharIds?.has(ch.id) && onOpenCabinet && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenCabinet(ch)}
+                        className="p-1.5 text-[#E6B862] hover:text-[#F3CA7A] hover:bg-[#2A2315] rounded transition-colors"
+                        title="Открыть личный кабинет в изолированном окне"
+                        aria-label="Открыть личный кабинет"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onToggleMute(ch.id)}
+                      className={`p-1.5 rounded transition-colors ${
+                        ch.muted
+                          ? 'text-[#F87171] hover:bg-[#2B171A]'
+                          : 'text-[#34D399] hover:bg-[#172420]'
+                      }`}
+                      title={ch.muted ? 'Включить звук' : 'Заглушить'}
+                      aria-label={ch.muted ? 'Включить звук' : 'Отключить звук'}
+                    >
+                      {ch.muted ? (
+                        <VolumeX className="w-3.5 h-3.5" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onTestSound(ch)}
+                      className="p-1.5 text-[#8C98AB] hover:text-[#D4A14A] hover:bg-[#232D3C] rounded transition-colors"
+                      title="Тест звука"
+                      aria-label="Тест звука персонажа"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onEditCharacter(ch)}
+                      className="p-1.5 text-[#8C98AB] hover:text-[#F1F5F9] hover:bg-[#232D3C] rounded transition-colors"
+                      title="Редактировать"
+                      aria-label="Редактировать персонажа"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteCharacter(ch.id)}
+                      className="p-1.5 text-[#8C98AB] hover:text-[#F87171] hover:bg-[#2A171B] rounded transition-colors"
+                      title="Удалить"
+                      aria-label="Удалить персонажа"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
             );
           })}
         </div>

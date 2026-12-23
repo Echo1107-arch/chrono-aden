@@ -1,6 +1,7 @@
 import { BUILT_IN_SOUNDS } from '../constants';
 import type {
   Character,
+  CharacterBoostStatus,
   CustomAudioMeta,
   TimerItem,
   TimerSoundSetting,
@@ -105,6 +106,20 @@ export function getTimerUrgency(
   if (remainingMs <= 5 * 60 * 1000) return 'critical';
   if (remainingMs <= 60 * 60 * 1000) return 'warning';
   return 'nominal';
+}
+
+export function getBoostUrgency(
+  boost: CharacterBoostStatus | undefined,
+  nowMs: number,
+): 'none' | 'expired' | 'critical' | 'urgent' | 'warning' | 'active' {
+  if (!boost || !boost.active) return 'none';
+  if (boost.expiresAtMs === null) return 'active';
+  const remainingMs = boost.expiresAtMs - nowMs;
+  if (remainingMs <= 0) return 'expired';
+  if (remainingMs < 60 * 60 * 1000) return 'critical';
+  if (remainingMs < 24 * 60 * 60 * 1000) return 'urgent';
+  if (remainingMs < 3 * 24 * 60 * 60 * 1000) return 'warning';
+  return 'active';
 }
 
 export function getTimerProgressPct(timer: TimerItem, nowMs: number): number {

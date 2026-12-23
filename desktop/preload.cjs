@@ -16,4 +16,9 @@ contextBridge.exposeInMainWorld('adenDesktop', {
   setMinimizeToTray: (enabled) => ipcRenderer.invoke('aden:set-minimize-to-tray', enabled),
   exportPortableFolder: () => ipcRenderer.invoke('aden:export-file-dialog'),
   importPortableFile: () => ipcRenderer.invoke('aden:import-file-dialog'),
+  listCredentialIds: () => ipcRenderer.invoke('aden:list-credential-ids'),
+  getCredentialsMeta: (charId) => ipcRenderer.invoke('aden:get-credentials-meta', charId),
+  saveCredentials: (payload) => ipcRenderer.invoke('aden:save-credentials', payload),
+  deleteCredentials: (charId) => ipcRenderer.invoke('aden:delete-credentials', charId),
+  openCabinetWindow: (payload) => ipcRenderer.invoke('aden:open-cabinet', payload),
 });

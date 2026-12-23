@@ -9,15 +9,16 @@ import {
 } from '../constants';
 import { createId } from '../lib/format';
 import {
+  areTimezonesDifferent,
   buildSlotsFromDaysAndTimes,
   formatOccurrenceShortRu,
   formatWeekdayShort,
-  getTimezoneLabel,
+  getLocalTimezoneLabel,
   getTimezoneShortLabel,
   getUpcomingWeeklyOccurrences,
-  isTimezoneDifferentFromLocal,
   normalizeTimeHHMM,
   normalizeWeeklySlots,
+  SERVER_TIMEZONES,
   WEEKDAYS_MON_FIRST,
 } from '../lib/schedule';
 import { playSound } from '../lib/soundEngine';
@@ -59,7 +60,7 @@ export function TemplateModal({
 
   // Weekly schedule fields
   const [weeklySlots, setWeeklySlots] = useState<WeeklySlot[]>([]);
-  const [weeklyTzMode, setWeeklyTzMode] = useState<'server' | 'local'>('server');
+  const [weeklySourceTz, setWeeklySourceTz] = useState<string>(settings.serverTimezone);
   const [builderDays, setBuilderDays] = useState<number[]>([1, 3, 5]);
   const [builderTime, setBuilderTime] = useState('20:00');
 
@@ -84,13 +85,17 @@ export function TemplateModal({
         setMode('weekly');
         const cleaned = normalizeWeeklySlots(editingTemplate.weeklySchedule.slots);
         setWeeklySlots(cleaned);
-        setWeeklyTzMode(editingTemplate.weeklySchedule.timezoneMode ?? 'server');
+        setWeeklySourceTz(
+          editingTemplate.weeklySchedule.timezoneMode === 'local'
+            ? 'local'
+            : (editingTemplate.weeklySchedule.sourceTimezone ?? settings.serverTimezone),
+        );
         setBuilderDays(Array.from(new Set(cleaned.map((s) => s.weekday))));
         setBuilderTime(cleaned[0]?.time ?? '20:00');
       } else {
         setMode('duration');
         setWeeklySlots([]);
-        setWeeklyTzMode('server');
+        setWeeklySourceTz(settings.serverTimezone);
         setBuilderDays([1, 3, 5]);
         setBuilderTime('20:00');
       }
@@ -121,26 +126,26 @@ export function TemplateModal({
       setRepeatMode('none');
       setCustomRepeatHours(4);
       setWeeklySlots(buildSlotsFromDaysAndTimes([1, 3, 5], ['20:00']));
-      setWeeklyTzMode('server');
+      setWeeklySourceTz(settings.serverTimezone);
       setBuilderDays([1, 3, 5]);
       setBuilderTime('20:00');
       setLeadMinutes([...settings.defaultLeadMinutes]);
       setRecommendedSound(settings.defaultSound);
     }
-  }, [open, editingTemplate, settings.defaultLeadMinutes, settings.defaultSound]);
+  }, [open, editingTemplate, settings.defaultLeadMinutes, settings.defaultSound, settings.serverTimezone]);
 
-  const effectiveTzKey =
-    weeklyTzMode === 'local' ? 'local' : settings.serverTimezone;
+  const effectiveTzKey = weeklySourceTz;
 
   const previewOccurrences = useMemo(() => {
     if (mode !== 'weekly' || weeklySlots.length === 0) return [];
+    const tzMode = weeklySourceTz === 'local' ? 'local' : 'server';
     return getUpcomingWeeklyOccurrences(
-      { slots: weeklySlots, timezoneMode: weeklyTzMode },
+      { slots: weeklySlots, timezoneMode: tzMode, sourceTimezone: weeklySourceTz },
       3,
       Date.now(),
-      settings.serverTimezone,
+      weeklySourceTz,
     );
-  }, [mode, weeklySlots, weeklyTzMode, settings.serverTimezone]);
+  }, [mode, weeklySlots, weeklySourceTz]);
 
   if (!open) return null;
 
@@ -227,7 +232,8 @@ export function TemplateModal({
       }
       weeklySchedule = {
         slots: normalizeWeeklySlots(weeklySlots),
-        timezoneMode: weeklyTzMode,
+        timezoneMode: weeklySourceTz === 'local' ? 'local' : 'server',
+        sourceTimezone: weeklySourceTz,
       };
       defaultDurationSec = 24 * 3600;
       finalRepeatMode = 'weekly_schedule';
@@ -467,18 +473,22 @@ export function TemplateModal({
                     <span className="text-xs text-[#9BA6B8]">
                       Запуски ({weeklySlots.length})
                     </span>
-                    <select
-                      value={weeklyTzMode}
-                      onChange={(e) =>
-                        setWeeklyTzMode(e.target.value as 'server' | 'local')
-                      }
-                      className="px-2 py-1 text-xs bg-[#131820] border border-[#283344] rounded text-[#E6E9EF] focus:outline-none focus:border-[#D4A14A]"
-                    >
-                      <option value="server">
-                        Сервер ({getTimezoneLabel(settings.serverTimezone)})
-                      </option>
-                      <option value="local">Локальное время ПК</option>
-                    </select>
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="text-[#7E8B9E]">Пояс сервера:</span>
+                      <select
+                        value={weeklySourceTz}
+                        onChange={(e) => setWeeklySourceTz(e.target.value)}
+                        className="px-2 py-1 text-xs bg-[#131820] border border-[#283344] rounded text-[#E6E9EF] focus:outline-none focus:border-[#D4A14A]"
+                      >
+                        {SERVER_TIMEZONES.map((tz) => (
+                          <option key={tz.value} value={tz.value}>
+                            {tz.value === 'local'
+                              ? `Локальное ПК (${getLocalTimezoneLabel()})`
+                              : tz.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
 
                   {weeklySlots.length === 0 ? (
@@ -512,14 +522,14 @@ export function TemplateModal({
                   {previewOccurrences.length > 0 && (
                     <div className="pt-1.5 text-xs text-[#8C98AB] space-y-1">
                       <div>
-                        <span>Ближайшие ({getTimezoneShortLabel('local')}): </span>
+                        <span>Ближайшие ({getTimezoneShortLabel(settings.displayTimezone)} — мой пояс): </span>
                         <span className="text-[#CBD5E1] font-mono tabular-nums">
                           {previewOccurrences
-                            .map((ms) => formatOccurrenceShortRu(ms, 'local'))
+                            .map((ms) => formatOccurrenceShortRu(ms, settings.displayTimezone))
                             .join(' · ')}
                         </span>
                       </div>
-                      {isTimezoneDifferentFromLocal(effectiveTzKey) && (
+                      {areTimezonesDifferent(effectiveTzKey, settings.displayTimezone) && (
                         <div>
                           <span>Сервер ({getTimezoneShortLabel(effectiveTzKey)}): </span>
                           <span className="text-[#E6B862] font-mono tabular-nums">

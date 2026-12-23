@@ -26,7 +26,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   quietHoursEnd: '08:00',
   repeatExpiredAlert: false,
   alertRepeatSec: 60,
-  serverTimezone: 'local',
+  serverTimezone: 'utc+3',
+  displayTimezone: 'local',
 };
 
 export function createStarterData(): AppDataState {
@@ -46,6 +47,8 @@ export function createStarterData(): AppDataState {
     soundPreset: 'horn',
     volume: 85,
     muted: false,
+    premiumAccount: { active: true, expiresAtMs: now + 12 * day + 6 * hour },
+    kingRune: { active: true, expiresAtMs: now + 18 * hour + 30 * min },
     notes: 'Основа, танк для осад и эпиков',
     createdAtMs: now - 3 * day,
   };
@@ -61,6 +64,8 @@ export function createStarterData(): AppDataState {
     soundPreset: 'crystal',
     volume: 75,
     muted: false,
+    premiumAccount: { active: true, expiresAtMs: now + 2 * day + 4 * hour },
+    kingRune: { active: true, expiresAtMs: now + 45 * min },
     notes: 'Окно баффа и фарма инстансов',
     createdAtMs: now - 2 * day,
   };
@@ -76,6 +81,8 @@ export function createStarterData(): AppDataState {
     soundPreset: 'harp',
     volume: 70,
     muted: false,
+    premiumAccount: { active: false, expiresAtMs: null },
+    kingRune: { active: false, expiresAtMs: null },
     notes: 'Твин для сборов и ежедневных заданий',
     createdAtMs: now - day,
   };
@@ -91,6 +98,7 @@ export function createStarterData(): AppDataState {
     'aw-fort-capture-eu',
     'aw-catacombs',
     'aw-lilith-anakim',
+    'aw-snowball-alpaca',
   ];
 
   const awTimers: TimerItem[] = ARCANEWORLD_EVENT_TEMPLATES.filter((t) =>
@@ -116,6 +124,7 @@ export function createStarterData(): AppDataState {
         ? {
             slots: [...tpl.weeklySchedule.slots],
             timezoneMode: 'server',
+            sourceTimezone: tpl.weeklySchedule.sourceTimezone ?? 'utc+3',
           }
         : undefined,
       leadAlertMinutes: [...tpl.leadAlertMinutes],
@@ -187,6 +196,9 @@ export function cloneDefaultTemplates(): EventTemplate[] {
       ? {
           slots: tpl.weeklySchedule.slots.map((s) => ({ ...s })),
           timezoneMode: tpl.weeklySchedule.timezoneMode,
+          ...(tpl.weeklySchedule.sourceTimezone
+            ? { sourceTimezone: tpl.weeklySchedule.sourceTimezone }
+            : {}),
         }
       : undefined,
   }));
@@ -299,6 +311,10 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
       typeof raw.settings?.serverTimezone === 'string' && raw.settings.serverTimezone
         ? raw.settings.serverTimezone
         : DEFAULT_SETTINGS.serverTimezone,
+    displayTimezone:
+      typeof raw.settings?.displayTimezone === 'string' && raw.settings.displayTimezone
+        ? raw.settings.displayTimezone
+        : DEFAULT_SETTINGS.displayTimezone,
   };
 
   const characters: Character[] = Array.isArray(raw.characters)
@@ -318,6 +334,28 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
           soundPreset: typeof c.soundPreset === 'string' ? c.soundPreset : 'chime',
           volume: typeof c.volume === 'number' ? Math.max(0, Math.min(100, c.volume)) : 80,
           muted: Boolean(c.muted),
+          premiumAccount:
+            c.premiumAccount && typeof c.premiumAccount === 'object'
+              ? {
+                  active: Boolean(c.premiumAccount.active),
+                  expiresAtMs:
+                    typeof c.premiumAccount.expiresAtMs === 'number' &&
+                    Number.isFinite(c.premiumAccount.expiresAtMs)
+                      ? c.premiumAccount.expiresAtMs
+                      : null,
+                }
+              : { active: false, expiresAtMs: null },
+          kingRune:
+            c.kingRune && typeof c.kingRune === 'object'
+              ? {
+                  active: Boolean(c.kingRune.active),
+                  expiresAtMs:
+                    typeof c.kingRune.expiresAtMs === 'number' &&
+                    Number.isFinite(c.kingRune.expiresAtMs)
+                      ? c.kingRune.expiresAtMs
+                      : null,
+                }
+              : { active: false, expiresAtMs: null },
           notes: typeof c.notes === 'string' ? c.notes.slice(0, 300) : '',
           createdAtMs: typeof c.createdAtMs === 'number' ? c.createdAtMs : Date.now(),
         }))
@@ -333,9 +371,25 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
           if (t.weeklySchedule && Array.isArray(t.weeklySchedule.slots)) {
             const cleaned = normalizeWeeklySlots(t.weeklySchedule.slots);
             if (cleaned.length > 0) {
+              const tzMode = t.weeklySchedule.timezoneMode === 'local' ? 'local' : 'server';
+              const isArcaneOrDaily =
+                (typeof t.id === 'string' &&
+                  (t.id.startsWith('tmr_aw-') || t.id.startsWith('aw-'))) ||
+                (typeof t.notes === 'string' &&
+                  (t.notes.includes('ArcaneWorld') || t.notes.includes('GMT+3')));
+              const sourceTz =
+                tzMode === 'local'
+                  ? 'local'
+                  : typeof t.weeklySchedule.sourceTimezone === 'string' &&
+                      t.weeklySchedule.sourceTimezone
+                    ? t.weeklySchedule.sourceTimezone
+                    : isArcaneOrDaily
+                      ? 'utc+3'
+                      : settings.serverTimezone;
               weeklySchedule = {
                 slots: cleaned,
-                timezoneMode: t.weeklySchedule.timezoneMode === 'local' ? 'local' : 'server',
+                timezoneMode: tzMode,
+                sourceTimezone: sourceTz,
               };
             }
           }
@@ -389,10 +443,25 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
           if (tpl.weeklySchedule && Array.isArray(tpl.weeklySchedule.slots)) {
             const cleaned = normalizeWeeklySlots(tpl.weeklySchedule.slots);
             if (cleaned.length > 0) {
+              const tzMode = tpl.weeklySchedule.timezoneMode === 'local' ? 'local' : 'server';
+              const isArcaneOrDaily =
+                (typeof tpl.id === 'string' &&
+                  (tpl.id.startsWith('aw-') || tpl.id === 'tpl-daily-reset')) ||
+                (typeof tpl.description === 'string' &&
+                  (tpl.description.includes('ArcaneWorld') || tpl.description.includes('GMT+3')));
+              const sourceTz =
+                tzMode === 'local'
+                  ? 'local'
+                  : typeof tpl.weeklySchedule.sourceTimezone === 'string' &&
+                      tpl.weeklySchedule.sourceTimezone
+                    ? tpl.weeklySchedule.sourceTimezone
+                    : isArcaneOrDaily
+                      ? 'utc+3'
+                      : settings.serverTimezone;
               weeklySchedule = {
                 slots: cleaned,
-                timezoneMode:
-                  tpl.weeklySchedule.timezoneMode === 'local' ? 'local' : 'server',
+                timezoneMode: tzMode,
+                sourceTimezone: sourceTz,
               };
             }
           }

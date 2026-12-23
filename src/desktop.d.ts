@@ -16,6 +16,27 @@ export interface DesktopAudioMeta {
   createdAtMs: number;
 }
 
+export interface DesktopCredentialsMeta {
+  hasCredentials: boolean;
+  url: string;
+  email: string;
+  autoSubmit: boolean;
+  encryptionAvailable: boolean;
+}
+
+export interface DesktopSaveCredentialsPayload {
+  charId: string;
+  url: string;
+  email: string;
+  password?: string;
+  autoSubmit: boolean;
+}
+
+export interface DesktopActionResult {
+  ok: boolean;
+  error?: string;
+}
+
 export interface AdenDesktopBridge {
   isDesktop: boolean;
   getInfo: () => Promise<DesktopInfo>;
@@ -32,6 +53,11 @@ export interface AdenDesktopBridge {
   setMinimizeToTray: (enabled: boolean) => Promise<boolean>;
   exportPortableFolder: () => Promise<string | null>;
   importPortableFile: () => Promise<string | null>;
+  listCredentialIds: () => Promise<string[]>;
+  getCredentialsMeta: (charId: string) => Promise<DesktopCredentialsMeta>;
+  saveCredentials: (payload: DesktopSaveCredentialsPayload) => Promise<DesktopActionResult>;
+  deleteCredentials: (charId: string) => Promise<boolean>;
+  openCabinetWindow: (payload: { charId: string; charName?: string }) => Promise<DesktopActionResult>;
 }
 
 declare global {

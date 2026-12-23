@@ -17,13 +17,19 @@ import {
   REPEAT_LABELS,
 } from '../constants';
 import { formatDurationCompact, formatLeadMinutes } from '../lib/format';
-import { formatWeeklyScheduleSummary } from '../lib/schedule';
+import {
+  areTimezonesDifferent,
+  formatWeeklyScheduleSummary,
+  getTimezoneShortLabel,
+  resolveScheduleEffectiveTz,
+} from '../lib/schedule';
 import type { Character, EventTemplate, TimerCategory } from '../types';
 
 interface TemplatesViewProps {
   templates: EventTemplate[];
   characters: Character[];
   serverTimezone: string;
+  displayTimezone: string;
   onQuickAddTemplate: (
     template: EventTemplate,
     targetCharIds: string[],
@@ -52,6 +58,7 @@ export function TemplatesView({
   templates,
   characters,
   serverTimezone,
+  displayTimezone,
   onQuickAddTemplate,
   onCustomizeTemplate,
   onCreateTemplate,
@@ -358,13 +365,23 @@ export function TemplatesView({
                     {CATEGORY_LABELS[tpl.category]}
                     <span aria-hidden="true"> · </span>
                     {tpl.weeklySchedule && tpl.weeklySchedule.slots.length > 0 ? (
-                      <span className="text-[#E6B862]">
-                        {formatWeeklyScheduleSummary(
-                          tpl.weeklySchedule,
-                          serverTimezone,
-                          'local',
+                      <>
+                        <span className="text-[#E6B862]">
+                          {formatWeeklyScheduleSummary(
+                            tpl.weeklySchedule,
+                            serverTimezone,
+                            displayTimezone,
+                          )}
+                        </span>
+                        {areTimezonesDifferent(
+                          resolveScheduleEffectiveTz(tpl.weeklySchedule, serverTimezone),
+                          displayTimezone,
+                        ) && (
+                          <span className="text-[#6F7E94]">
+                            {' '}({getTimezoneShortLabel(resolveScheduleEffectiveTz(tpl.weeklySchedule, serverTimezone))})
+                          </span>
                         )}
-                      </span>
+                      </>
                     ) : (
                       <>
                         <span className="font-mono tabular-nums">
