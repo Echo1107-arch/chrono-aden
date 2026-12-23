@@ -49,8 +49,35 @@ export interface CharacterBoostStatus {
   expiresAtMs: number | null;
 }
 
+export type ServerChronicle = 'main' | 'essence';
+
+export interface ServerBonusDefinition {
+  id: string;
+  label: string;
+  colorHex: string;
+  quickDays: number; // e.g. 30
+  quickMode: 'add' | 'set'; // add to active expiry or replace from now
+  inputMode: 'date' | 'duration'; // datetime-local or days/hours/minutes
+}
+
+export interface ServerProfile {
+  id: string;
+  name: string;
+  region?: string;
+  chronicle?: ServerChronicle;
+  bonusDefinitions?: ServerBonusDefinition[];
+  colorHex: string;
+  defaultLoginUrl: string;
+  defaultTimezone: string;
+  websiteUrl?: string;
+  notes?: string;
+  hiddenTemplateIds?: string[];
+  createdAtMs: number;
+}
+
 export interface Character {
   id: string;
+  serverId?: string;
   name: string;
   server: string;
   charClass: string;
@@ -61,13 +88,15 @@ export interface Character {
   volume: number; // 0..100
   muted: boolean;
   premiumAccount?: CharacterBoostStatus;
-  kingRune?: CharacterBoostStatus;
+  kingRune?: CharacterBoostStatus; // Legacy alias synced with customBoosts['king_rune']
+  customBoosts?: Record<string, CharacterBoostStatus>;
   notes: string;
   createdAtMs: number;
 }
 
 export interface TimerItem {
   id: string;
+  serverId?: string;
   title: string;
   category: TimerCategory;
   scope: TimerScope;
@@ -88,6 +117,7 @@ export interface TimerItem {
 
 export interface AlertLogEntry {
   id: string;
+  serverId?: string;
   timerId: string;
   timerTitle: string;
   characterNames: string;
@@ -119,10 +149,15 @@ export interface AppSettings {
   alertRepeatSec: number;
   serverTimezone: string; // Default server TZ when creating new events (e.g. 'utc+3')
   displayTimezone: string; // User's own chosen display TZ ('local' | 'utc+2' | 'utc+3' | etc.)
+  boostWarningHours: number; // Yellow highlight threshold in hours (default 72)
+  boostUrgentHours: number; // Orange highlight threshold in hours (default 24)
+  boostCriticalHours: number; // Red highlight threshold in hours (default 1)
 }
 
 export interface AppDataState {
   version: number;
+  servers: ServerProfile[];
+  activeServerId: string;
   characters: Character[];
   timers: TimerItem[];
   templates: EventTemplate[];
@@ -136,12 +171,14 @@ export type ActiveView =
   | 'calendar'
   | 'timers'
   | 'characters'
+  | 'servers'
   | 'sounds'
   | 'templates'
   | 'data';
 
 export interface EventTemplate {
   id: string;
+  serverId?: string; // undefined = shared across all servers
   title: string;
   category: TimerCategory;
   defaultDurationSec: number;

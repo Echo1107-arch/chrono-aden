@@ -1,9 +1,18 @@
-import { ARCANEWORLD_EVENT_TEMPLATES, EVENT_TEMPLATES } from '../constants';
+import {
+  ARCANEWORLD_EVENT_TEMPLATES,
+  DEFAULT_KING_RUNE_BONUS,
+  EVENT_TEMPLATES,
+} from '../constants';
 import type {
+  AlertLogEntry,
   AppDataState,
   AppSettings,
   Character,
+  CharacterBoostStatus,
   EventTemplate,
+  ServerBonusDefinition,
+  ServerChronicle,
+  ServerProfile,
   TimerItem,
   WeeklySchedule,
 } from '../types';
@@ -12,7 +21,8 @@ import type { ExportedCustomAudio } from './customAudioDb';
 import { getNextWeeklyOccurrenceMs, normalizeWeeklySlots } from './schedule';
 
 const STORAGE_KEY = 'aden_chronometer_v1';
-export const CURRENT_DATA_VERSION = 1;
+export const CURRENT_DATA_VERSION = 2;
+export const DEFAULT_LOGIN_URL = 'https://arcaneworld.net/login';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   globalVolume: 75,
@@ -28,6 +38,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   alertRepeatSec: 60,
   serverTimezone: 'utc+3',
   displayTimezone: 'local',
+  boostWarningHours: 72,
+  boostUrgentHours: 24,
+  boostCriticalHours: 1,
 };
 
 export function createStarterData(): AppDataState {
@@ -36,11 +49,41 @@ export function createStarterData(): AppDataState {
   const hour = 60 * min;
   const day = 24 * hour;
 
+  const srvMain: ServerProfile = {
+    id: 'srv_arcaneworld_eu',
+    name: 'ArcaneWorld EU',
+    region: 'GoD Europe',
+    chronicle: 'main',
+    bonusDefinitions: [{ ...DEFAULT_KING_RUNE_BONUS }],
+    colorHex: '#D4A14A',
+    defaultLoginUrl: DEFAULT_LOGIN_URL,
+    defaultTimezone: 'utc+3',
+    websiteUrl: 'https://arcaneworld.net',
+    notes: 'Основной сервер с ивентами по GMT+3',
+    hiddenTemplateIds: [],
+    createdAtMs: now - 3 * day,
+  };
+
+  const srvAlt: ServerProfile = {
+    id: 'srv_elcardia',
+    name: 'Elcardia',
+    region: 'Твин / Essence',
+    chronicle: 'essence',
+    bonusDefinitions: [],
+    colorHex: '#38B28B',
+    defaultLoginUrl: DEFAULT_LOGIN_URL,
+    defaultTimezone: 'utc+3',
+    notes: 'Пример Essence-сервера только с премиум аккаунтом',
+    hiddenTemplateIds: [],
+    createdAtMs: now - 2 * day,
+  };
+
   const valkyrie: Character = {
     id: 'char_valkyrie',
+    serverId: srvMain.id,
     name: 'Валькирия',
-    server: 'Cadmus',
-    charClass: 'Рыцарь Феникса',
+    server: srvMain.name,
+    charClass: 'Рыцарь Феникса Сигеля (Sigel Phoenix Knight)',
     level: 85,
     colorHex: '#D4A14A',
     crest: 'warrior',
@@ -49,15 +92,19 @@ export function createStarterData(): AppDataState {
     muted: false,
     premiumAccount: { active: true, expiresAtMs: now + 12 * day + 6 * hour },
     kingRune: { active: true, expiresAtMs: now + 18 * hour + 30 * min },
+    customBoosts: {
+      king_rune: { active: true, expiresAtMs: now + 18 * hour + 30 * min },
+    },
     notes: 'Основа, танк для осад и эпиков',
     createdAtMs: now - 3 * day,
   };
 
   const lumen: Character = {
     id: 'char_lumen',
+    serverId: srvMain.id,
     name: 'Люмен',
-    server: 'Cadmus',
-    charClass: 'Архимаг',
+    server: srvMain.name,
+    charClass: 'Архимаг Фео (Feoh Archmage)',
     level: 84,
     colorHex: '#5B8DEF',
     crest: 'mage',
@@ -66,23 +113,28 @@ export function createStarterData(): AppDataState {
     muted: false,
     premiumAccount: { active: true, expiresAtMs: now + 2 * day + 4 * hour },
     kingRune: { active: true, expiresAtMs: now + 45 * min },
+    customBoosts: {
+      king_rune: { active: true, expiresAtMs: now + 45 * min },
+    },
     notes: 'Окно баффа и фарма инстансов',
     createdAtMs: now - 2 * day,
   };
 
   const eiri: Character = {
     id: 'char_eiri',
+    serverId: srvAlt.id,
     name: 'Эйри',
-    server: 'Elcardia',
-    charClass: 'Снайпер',
+    server: srvAlt.name,
+    charClass: 'Сильф (Sylph)',
     level: 82,
     colorHex: '#38B28B',
     crest: 'archer',
     soundPreset: 'harp',
     volume: 70,
     muted: false,
-    premiumAccount: { active: false, expiresAtMs: null },
+    premiumAccount: { active: true, expiresAtMs: now + 2 * day + 12 * hour },
     kingRune: { active: false, expiresAtMs: null },
+    customBoosts: {},
     notes: 'Твин для сборов и ежедневных заданий',
     createdAtMs: now - day,
   };
@@ -108,10 +160,11 @@ export function createStarterData(): AppDataState {
       getNextWeeklyOccurrenceMs(
         tpl.weeklySchedule,
         now,
-        DEFAULT_SETTINGS.serverTimezone,
+        srvMain.defaultTimezone,
       ) ?? now + tpl.defaultDurationSec * 1000;
     return {
       id: `tmr_${tpl.id}`,
+      serverId: srvMain.id,
       title: tpl.title,
       category: tpl.category,
       scope: 'global',
@@ -140,6 +193,7 @@ export function createStarterData(): AppDataState {
   const timers: TimerItem[] = [
     {
       id: 'tmr_agathion',
+      serverId: srvMain.id,
       title: 'Браслет Агатиона (временный)',
       category: 'item',
       scope: 'single',
@@ -158,10 +212,11 @@ export function createStarterData(): AppDataState {
     },
     {
       id: 'tmr_rune7d',
+      serverId: srvMain.id,
       title: 'Руна Опыта / SP (7 дн.)',
       category: 'item',
-      scope: 'multi',
-      characterIds: [lumen.id, eiri.id],
+      scope: 'single',
+      characterIds: [lumen.id],
       targetTimeMs: now + 2 * day + 14 * hour,
       durationSec: 7 * 86400,
       repeatMode: 'none',
@@ -171,14 +226,35 @@ export function createStarterData(): AppDataState {
       alertEnabled: true,
       status: 'active',
       pausedRemainingSec: 0,
-      notes: 'Проверить остаток на обоих персонажах',
+      notes: 'Проверить остаток на персонаже',
       createdAtMs: now - 4 * day,
+    },
+    {
+      id: 'tmr_eiri_daily',
+      serverId: srvAlt.id,
+      title: 'Ежедневный сброс заданий',
+      category: 'daily',
+      scope: 'global',
+      characterIds: [],
+      targetTimeMs: now + 6 * hour,
+      durationSec: 86400,
+      repeatMode: 'daily',
+      repeatIntervalSec: 86400,
+      leadAlertMinutes: [60, 15],
+      soundPreset: 'chime',
+      alertEnabled: true,
+      status: 'active',
+      pausedRemainingSec: 0,
+      notes: 'Сброс лимитов и ежедневных квестов на Elcardia',
+      createdAtMs: now - 2 * hour,
     },
     ...awTimers,
   ];
 
   return {
     version: CURRENT_DATA_VERSION,
+    servers: [srvMain, srvAlt],
+    activeServerId: srvMain.id,
     characters: [valkyrie, lumen, eiri],
     timers,
     templates: cloneDefaultTemplates(),
@@ -205,8 +281,22 @@ export function cloneDefaultTemplates(): EventTemplate[] {
 }
 
 export function createEmptyData(): AppDataState {
+  const defaultServer: ServerProfile = {
+    id: 'srv_default',
+    name: 'Основной сервер',
+    region: '',
+    chronicle: 'main',
+    bonusDefinitions: [{ ...DEFAULT_KING_RUNE_BONUS }],
+    colorHex: '#D4A14A',
+    defaultLoginUrl: DEFAULT_LOGIN_URL,
+    defaultTimezone: DEFAULT_SETTINGS.serverTimezone,
+    hiddenTemplateIds: [],
+    createdAtMs: Date.now(),
+  };
   return {
     version: CURRENT_DATA_VERSION,
+    servers: [defaultServer],
+    activeServerId: defaultServer.id,
     characters: [],
     timers: [],
     templates: cloneDefaultTemplates(),
@@ -315,37 +405,118 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
       typeof raw.settings?.displayTimezone === 'string' && raw.settings.displayTimezone
         ? raw.settings.displayTimezone
         : DEFAULT_SETTINGS.displayTimezone,
+    boostWarningHours:
+      typeof raw.settings?.boostWarningHours === 'number' && raw.settings.boostWarningHours > 0
+        ? Math.min(720, raw.settings.boostWarningHours)
+        : DEFAULT_SETTINGS.boostWarningHours,
+    boostUrgentHours:
+      typeof raw.settings?.boostUrgentHours === 'number' && raw.settings.boostUrgentHours > 0
+        ? Math.min(720, raw.settings.boostUrgentHours)
+        : DEFAULT_SETTINGS.boostUrgentHours,
+    boostCriticalHours:
+      typeof raw.settings?.boostCriticalHours === 'number' && raw.settings.boostCriticalHours > 0
+        ? Math.min(168, raw.settings.boostCriticalHours)
+        : DEFAULT_SETTINGS.boostCriticalHours,
   };
+
+  const sanitizeBonusDefs = (rawDefs: unknown): ServerBonusDefinition[] => {
+    if (rawDefs === undefined) return [{ ...DEFAULT_KING_RUNE_BONUS }];
+    if (!Array.isArray(rawDefs)) return [];
+    return rawDefs
+      .filter((b): b is ServerBonusDefinition =>
+        Boolean(b && typeof b === 'object' && typeof b.label === 'string' && b.label.trim()),
+      )
+      .slice(0, 8)
+      .map((b) => ({
+        id: typeof b.id === 'string' && b.id.trim() ? b.id.trim().slice(0, 40) : createId('bns'),
+        label: b.label.trim().slice(0, 36),
+        colorHex:
+          typeof b.colorHex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(b.colorHex)
+            ? b.colorHex
+            : '#5B8DEF',
+        quickDays:
+          typeof b.quickDays === 'number' && Number.isFinite(b.quickDays)
+            ? Math.max(1, Math.min(365, Math.round(b.quickDays)))
+            : 30,
+        quickMode: b.quickMode === 'add' ? 'add' : 'set',
+        inputMode: b.inputMode === 'date' ? 'date' : 'duration',
+      }));
+  };
+
+  const rawServers = Array.isArray(raw.servers) ? raw.servers : [];
+  let servers: ServerProfile[] = rawServers
+    .filter((s): s is ServerProfile => Boolean(s && typeof s.name === 'string' && s.name.trim()))
+    .map((s) => {
+      const chronicle: ServerChronicle = s.chronicle === 'essence' ? 'essence' : 'main';
+      return {
+        id: typeof s.id === 'string' && s.id.trim() ? s.id.trim() : createId('srv'),
+        name: s.name.trim().slice(0, 40),
+        region: typeof s.region === 'string' ? s.region.trim().slice(0, 40) : '',
+        chronicle,
+        bonusDefinitions: sanitizeBonusDefs(s.bonusDefinitions),
+        colorHex:
+          typeof s.colorHex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(s.colorHex)
+            ? s.colorHex
+            : '#D4A14A',
+        defaultLoginUrl:
+          typeof s.defaultLoginUrl === 'string' && s.defaultLoginUrl.trim()
+            ? s.defaultLoginUrl.trim().slice(0, 300)
+            : DEFAULT_LOGIN_URL,
+        defaultTimezone:
+          typeof s.defaultTimezone === 'string' && s.defaultTimezone.trim()
+            ? s.defaultTimezone.trim()
+            : settings.serverTimezone,
+        websiteUrl:
+          typeof s.websiteUrl === 'string' && s.websiteUrl.trim()
+            ? s.websiteUrl.trim().slice(0, 300)
+            : undefined,
+        notes: typeof s.notes === 'string' ? s.notes.slice(0, 300) : '',
+        hiddenTemplateIds: Array.isArray(s.hiddenTemplateIds)
+          ? s.hiddenTemplateIds.filter((id): id is string => typeof id === 'string')
+          : [],
+        createdAtMs: typeof s.createdAtMs === 'number' ? s.createdAtMs : Date.now(),
+      };
+    });
+
+  if (servers.length === 0) {
+    // Seamless migration for legacy v1 data without server profiles:
+    // keep all existing characters & timers linked together inside one default server
+    const firstLegacyServerName = Array.isArray(raw.characters)
+      ? raw.characters.find((c) => c && typeof c.server === 'string' && c.server.trim())?.server?.trim()
+      : undefined;
+    servers = [
+      {
+        id: 'srv_default',
+        name: (firstLegacyServerName || 'Основной сервер').slice(0, 40),
+        region: '',
+        chronicle: 'main',
+        bonusDefinitions: [{ ...DEFAULT_KING_RUNE_BONUS }],
+        colorHex: '#D4A14A',
+        defaultLoginUrl: DEFAULT_LOGIN_URL,
+        defaultTimezone: settings.serverTimezone,
+        hiddenTemplateIds: [],
+        createdAtMs: Date.now(),
+      },
+    ];
+  }
+
+  const serverMap = new Map(servers.map((s) => [s.id, s]));
+  const fallbackServerId = servers[0].id;
+  const activeServerId =
+    typeof raw.activeServerId === 'string' && serverMap.has(raw.activeServerId)
+      ? raw.activeServerId
+      : fallbackServerId;
 
   const characters: Character[] = Array.isArray(raw.characters)
     ? raw.characters
         .filter((c): c is Character => Boolean(c && typeof c.name === 'string'))
-        .map((c) => ({
-          id: typeof c.id === 'string' && c.id ? c.id : createId('char'),
-          name: c.name.trim().slice(0, 40),
-          server: typeof c.server === 'string' ? c.server.trim().slice(0, 40) : '',
-          charClass: typeof c.charClass === 'string' ? c.charClass.trim().slice(0, 40) : '',
-          level: typeof c.level === 'number' ? Math.max(1, Math.min(140, Math.round(c.level))) : 80,
-          colorHex:
-            typeof c.colorHex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(c.colorHex)
-              ? c.colorHex
-              : '#D4A14A',
-          crest: c.crest === 'warrior' || c.crest === 'mage' || c.crest === 'archer' ? c.crest : 'monogram',
-          soundPreset: typeof c.soundPreset === 'string' ? c.soundPreset : 'chime',
-          volume: typeof c.volume === 'number' ? Math.max(0, Math.min(100, c.volume)) : 80,
-          muted: Boolean(c.muted),
-          premiumAccount:
-            c.premiumAccount && typeof c.premiumAccount === 'object'
-              ? {
-                  active: Boolean(c.premiumAccount.active),
-                  expiresAtMs:
-                    typeof c.premiumAccount.expiresAtMs === 'number' &&
-                    Number.isFinite(c.premiumAccount.expiresAtMs)
-                      ? c.premiumAccount.expiresAtMs
-                      : null,
-                }
-              : { active: false, expiresAtMs: null },
-          kingRune:
+        .map((c) => {
+          const resolvedServerId =
+            typeof c.serverId === 'string' && serverMap.has(c.serverId)
+              ? c.serverId
+              : fallbackServerId;
+          const srv = serverMap.get(resolvedServerId);
+          const sanitizedKingRune: CharacterBoostStatus =
             c.kingRune && typeof c.kingRune === 'object'
               ? {
                   active: Boolean(c.kingRune.active),
@@ -355,10 +526,58 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
                       ? c.kingRune.expiresAtMs
                       : null,
                 }
-              : { active: false, expiresAtMs: null },
-          notes: typeof c.notes === 'string' ? c.notes.slice(0, 300) : '',
-          createdAtMs: typeof c.createdAtMs === 'number' ? c.createdAtMs : Date.now(),
-        }))
+              : { active: false, expiresAtMs: null };
+          const customBoosts: Record<string, CharacterBoostStatus> = {};
+          if (c.customBoosts && typeof c.customBoosts === 'object') {
+            for (const [key, val] of Object.entries(c.customBoosts)) {
+              if (!key || !val || typeof val !== 'object') continue;
+              customBoosts[key] = {
+                active: Boolean(val.active),
+                expiresAtMs:
+                  typeof val.expiresAtMs === 'number' && Number.isFinite(val.expiresAtMs)
+                    ? val.expiresAtMs
+                    : null,
+              };
+            }
+          }
+          if (!customBoosts.king_rune && sanitizedKingRune.active) {
+            customBoosts.king_rune = { ...sanitizedKingRune };
+          }
+          return {
+            id: typeof c.id === 'string' && c.id ? c.id : createId('char'),
+            serverId: resolvedServerId,
+            name: c.name.trim().slice(0, 40),
+            server:
+              typeof c.server === 'string' && c.server.trim()
+                ? c.server.trim().slice(0, 40)
+                : (srv?.name ?? ''),
+            charClass: typeof c.charClass === 'string' ? c.charClass.trim().slice(0, 80) : '',
+            level: typeof c.level === 'number' ? Math.max(1, Math.min(140, Math.round(c.level))) : 80,
+            colorHex:
+              typeof c.colorHex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(c.colorHex)
+                ? c.colorHex
+                : '#D4A14A',
+            crest: c.crest === 'warrior' || c.crest === 'mage' || c.crest === 'archer' ? c.crest : 'monogram',
+            soundPreset: typeof c.soundPreset === 'string' ? c.soundPreset : 'chime',
+            volume: typeof c.volume === 'number' ? Math.max(0, Math.min(100, c.volume)) : 80,
+            muted: Boolean(c.muted),
+            premiumAccount:
+              c.premiumAccount && typeof c.premiumAccount === 'object'
+                ? {
+                    active: Boolean(c.premiumAccount.active),
+                    expiresAtMs:
+                      typeof c.premiumAccount.expiresAtMs === 'number' &&
+                      Number.isFinite(c.premiumAccount.expiresAtMs)
+                        ? c.premiumAccount.expiresAtMs
+                        : null,
+                  }
+                : { active: false, expiresAtMs: null },
+            kingRune: sanitizedKingRune,
+            customBoosts,
+            notes: typeof c.notes === 'string' ? c.notes.slice(0, 300) : '',
+            createdAtMs: typeof c.createdAtMs === 'number' ? c.createdAtMs : Date.now(),
+          };
+        })
     : [];
 
   const validCharIds = new Set(characters.map((c) => c.id));
@@ -407,8 +626,13 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
                 ) ?? baseTarget)
               : baseTarget;
 
+          const resolvedTimerServerId =
+            typeof t.serverId === 'string' && serverMap.has(t.serverId)
+              ? t.serverId
+              : fallbackServerId;
           return {
             id: typeof t.id === 'string' && t.id ? t.id : createId('tmr'),
+            serverId: resolvedTimerServerId,
             title: t.title.trim().slice(0, 80),
             category: t.category || 'event',
             scope: t.scope === 'single' || t.scope === 'multi' || t.scope === 'global' ? t.scope : 'global',
@@ -467,6 +691,9 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
           }
           return {
             id: typeof tpl.id === 'string' && tpl.id ? tpl.id : createId('tpl'),
+            ...(typeof tpl.serverId === 'string' && serverMap.has(tpl.serverId)
+              ? { serverId: tpl.serverId }
+              : {}),
             title: tpl.title.trim().slice(0, 80),
             category: tpl.category || 'event',
             defaultDurationSec:
@@ -499,13 +726,25 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
         })
     : cloneDefaultTemplates();
 
+  const alertLogs: AlertLogEntry[] = Array.isArray(raw.alertLogs)
+    ? raw.alertLogs.slice(0, 100).map((log) => ({
+        ...log,
+        serverId:
+          typeof log.serverId === 'string' && serverMap.has(log.serverId)
+            ? log.serverId
+            : fallbackServerId,
+      }))
+    : [];
+
   return {
     version: CURRENT_DATA_VERSION,
+    servers,
+    activeServerId,
     characters,
     timers,
     templates,
     settings,
-    alertLogs: Array.isArray(raw.alertLogs) ? raw.alertLogs.slice(0, 100) : [],
+    alertLogs,
     firedAlerts:
       raw.firedAlerts && typeof raw.firedAlerts === 'object' ? raw.firedAlerts : {},
   };
@@ -613,7 +852,21 @@ export function parseBackupJson(rawText: string): AppDataState {
   return parseFullBackupJson(rawText).state;
 }
 
+export function parseRawStateJson(rawText: string): AppDataState | null {
+  try {
+    const parsed = JSON.parse(rawText) as Partial<AppDataState>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return sanitizeState(parsed);
+  } catch {
+    return null;
+  }
+}
+
 export function mergeBackupData(current: AppDataState, incoming: AppDataState): AppDataState {
+  const srvById = new Map(current.servers.map((s) => [s.id, s]));
+  for (const s of incoming.servers) {
+    srvById.set(s.id, s);
+  }
   const charById = new Map(current.characters.map((c) => [c.id, c]));
   for (const ch of incoming.characters) {
     charById.set(ch.id, ch);
@@ -628,6 +881,7 @@ export function mergeBackupData(current: AppDataState, incoming: AppDataState): 
   }
   return {
     ...current,
+    servers: Array.from(srvById.values()),
     characters: Array.from(charById.values()),
     timers: Array.from(timerById.values()),
     templates: Array.from(tplById.values()),

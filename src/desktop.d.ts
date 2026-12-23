@@ -58,6 +58,9 @@ export interface AdenDesktopBridge {
   saveCredentials: (payload: DesktopSaveCredentialsPayload) => Promise<DesktopActionResult>;
   deleteCredentials: (charId: string) => Promise<boolean>;
   openCabinetWindow: (payload: { charId: string; charName?: string }) => Promise<DesktopActionResult>;
+  toggleWidget?: (show?: boolean) => Promise<boolean>;
+  isWidgetOpen?: () => Promise<boolean>;
+  onWidgetDataUpdated?: (callback: (rawJson: string) => void) => () => void;
 }
 
 declare global {

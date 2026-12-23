@@ -6,7 +6,10 @@ import {
   HardDrive,
   LayoutDashboard,
   Menu,
+  PictureInPicture2,
   Plus,
+  Server,
+  SlidersHorizontal,
   Users,
   Volume2,
   VolumeX,
@@ -14,6 +17,7 @@ import {
 } from 'lucide-react';
 import { CharacterModal } from './components/CharacterModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { type NewServerPreset, ServerModal } from './components/ServerModal';
 import { TemplateModal } from './components/TemplateModal';
 import { TimerModal } from './components/TimerModal';
 import { type ActiveToast, ToastStack } from './components/ToastStack';
@@ -29,9 +33,11 @@ import {
 } from './lib/customAudioDb';
 import {
   createId,
+  extractBoostThresholds,
   formatClockRu,
   formatLeadMinutes,
   getAssignedCharacters,
+  getCharacterBoost,
   getRepeatIntervalSec,
   isWithinQuietHours,
   resolveSoundLabel,
@@ -69,12 +75,14 @@ import type {
   Character,
   CustomAudioMeta,
   EventTemplate,
+  ServerProfile,
   TimerItem,
 } from './types';
 import { CalendarView } from './views/CalendarView';
 import { type CharacterBoostKind, CharactersView } from './views/CharactersView';
 import { DataBackupView } from './views/DataBackupView';
 import { OverviewView } from './views/OverviewView';
+import { ServersView } from './views/ServersView';
 import { SoundsView } from './views/SoundsView';
 import { TemplatesView } from './views/TemplatesView';
 import { TimersView } from './views/TimersView';
@@ -84,6 +92,7 @@ const NAV_ITEMS: { id: ActiveView; label: string; icon: typeof LayoutDashboard }
   { id: 'calendar', label: 'Неделя', icon: CalendarDays },
   { id: 'timers', label: 'Таймеры', icon: Clock },
   { id: 'characters', label: 'Персонажи', icon: Users },
+  { id: 'servers', label: 'Серверы', icon: Server },
   { id: 'sounds', label: 'Звуки и сигналы', icon: Volume2 },
   { id: 'templates', label: 'Шаблоны L2', icon: CalendarClock },
   { id: 'data', label: 'Данные и копия', icon: HardDrive },
@@ -94,6 +103,7 @@ const VIEW_TITLES: Record<ActiveView, string> = {
   calendar: 'Расписание на неделю',
   timers: 'Таймеры',
   characters: 'Персонажи',
+  servers: 'Серверы и профили',
   sounds: 'Звуки и сигналы',
   templates: 'Шаблоны событий L2',
   data: 'Локальные данные и копия',
@@ -117,6 +127,9 @@ export default function App() {
 
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<EventTemplate | null>(null);
+
+  const [serverModalOpen, setServerModalOpen] = useState(false);
+  const [editingServer, setEditingServer] = useState<ServerProfile | null>(null);
 
   const [toasts, setToasts] = useState<ActiveToast[]>([]);
   const [audioNeedsUnlock, setAudioNeedsUnlock] = useState<boolean>(
@@ -270,6 +283,9 @@ export default function App() {
       for (const timer of current.timers) {
         if (timer.status !== 'active' || !timer.alertEnabled) continue;
 
+        const timerServer = current.servers.find((s) => s.id === timer.serverId);
+        const serverPrefix =
+          current.servers.length > 1 && timerServer ? `${timerServer.name} · ` : '';
         const remainingMs = timer.targetTimeMs - now;
         const assigned = getAssignedCharacters(timer, current.characters);
         const charNames =
@@ -291,7 +307,7 @@ export default function App() {
           ) {
             newFired[fireKey] = now;
             soundsToTrigger.push(timer);
-            const subtitle = `Через ${formatLeadMinutes(leadMin)} · ${charNames}`;
+            const subtitle = `${serverPrefix}Через ${formatLeadMinutes(leadMin)} · ${charNames}`;
             pushToast({
               timerId: timer.id,
               title: timer.title,
@@ -300,6 +316,7 @@ export default function App() {
             });
             newLogs.push({
               id: createId('log'),
+              serverId: timer.serverId,
               timerId: timer.id,
               timerTitle: timer.title,
               characterNames: charNames,
@@ -331,7 +348,7 @@ export default function App() {
             newFired[expiredKey] = now;
             lastExpiredRepeatRef.current[timer.id] = now;
             soundsToTrigger.push(timer);
-            const subtitle = `Срок истёк · ${charNames}`;
+            const subtitle = `${serverPrefix}Срок истёк · ${charNames}`;
             pushToast({
               timerId: timer.id,
               title: timer.title,
@@ -340,6 +357,7 @@ export default function App() {
             });
             newLogs.push({
               id: createId('log'),
+              serverId: timer.serverId,
               timerId: timer.id,
               timerTitle: timer.title,
               characterNames: charNames,
@@ -369,7 +387,7 @@ export default function App() {
               const nextMs = getNextWeeklyOccurrenceMs(
                 timer.weeklySchedule,
                 now + 1500,
-                current.settings.serverTimezone,
+                timerServer?.defaultTimezone ?? current.settings.serverTimezone,
               );
               if (nextMs !== null) {
                 rolledTimers.set(timer.id, nextMs);
@@ -397,16 +415,28 @@ export default function App() {
         }
       }
 
-      // Evaluate character boost alerts (Premium Account & King's Runes)
+      // Evaluate character boost alerts (Premium Account + custom server bonuses)
       const boostSoundsToTrigger: Character[] = [];
-      const boostDefs: { key: CharacterBoostKind; label: string }[] = [
-        { key: 'premiumAccount', label: 'Премиум аккаунт' },
-        { key: 'kingRune', label: 'Руны королей' },
-      ];
       for (const ch of current.characters) {
+        const chServer = current.servers.find((s) => s.id === ch.serverId);
+        const chSrvPrefix =
+          current.servers.length > 1 && chServer ? `${chServer.name} · ` : '';
         const chSoundLabel = resolveSoundLabel(ch.soundPreset, customSoundsRef.current);
-        for (const def of boostDefs) {
-          const boost = ch[def.key];
+        const serverBonuses = chServer?.bonusDefinitions ?? [];
+        const boostItems = [
+          {
+            key: 'premiumAccount',
+            label: 'Премиум аккаунт',
+            boost: ch.premiumAccount,
+          },
+          ...serverBonuses.map((def) => ({
+            key: def.id,
+            label: def.label,
+            boost: getCharacterBoost(ch, def.id),
+          })),
+        ];
+        for (const def of boostItems) {
+          const boost = def.boost;
           if (!boost?.active || boost.expiresAtMs === null) continue;
           const remainingMs = boost.expiresAtMs - now;
 
@@ -422,10 +452,11 @@ export default function App() {
               newFired[fireKey] = now;
               boostSoundsToTrigger.push(ch);
               const title = `${def.label} — ${ch.name}`;
-              const subtitle = `Истекает через ${formatLeadMinutes(leadMin)}`;
+              const subtitle = `${chSrvPrefix}Истекает через ${formatLeadMinutes(leadMin)}`;
               pushToast({ timerId: '', title, subtitle, kind: 'lead' });
               newLogs.push({
                 id: createId('log'),
+                serverId: ch.serverId,
                 timerId: '',
                 timerTitle: def.label,
                 characterNames: ch.name,
@@ -455,10 +486,11 @@ export default function App() {
               newFired[expiredKey] = now;
               boostSoundsToTrigger.push(ch);
               const title = `${def.label} — ${ch.name}`;
-              const subtitle = 'Срок действия истёк';
+              const subtitle = `${chSrvPrefix}Срок действия истёк`;
               pushToast({ timerId: '', title, subtitle, kind: 'expired' });
               newLogs.push({
                 id: createId('log'),
+                serverId: ch.serverId,
                 timerId: '',
                 timerTitle: def.label,
                 characterNames: ch.name,
@@ -526,6 +558,178 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [pushToast, triggerTimerAudio]);
 
+  // Active server derived slices
+  const activeServer: ServerProfile =
+    data.servers.find((s) => s.id === data.activeServerId) ?? data.servers[0];
+  const activeBonusDefs = activeServer.bonusDefinitions ?? [];
+  const boostThresholds = extractBoostThresholds(data.settings);
+  const activeCharacters = data.characters.filter((c) => c.serverId === activeServer.id);
+  const activeTimers = data.timers.filter((t) => t.serverId === activeServer.id);
+  const activeAlertLogs = data.alertLogs.filter((l) => l.serverId === activeServer.id);
+  const activeHiddenSet = new Set(activeServer.hiddenTemplateIds ?? []);
+  const activeTemplates = data.templates
+    .filter((tpl) => !tpl.serverId || tpl.serverId === activeServer.id)
+    .map((tpl) =>
+      activeHiddenSet.has(tpl.id) || tpl.hidden ? { ...tpl, hidden: true } : tpl,
+    );
+
+  // Server profile handlers
+  const handleSelectServer = (serverId: string) => {
+    setData((prev) =>
+      prev.servers.some((s) => s.id === serverId)
+        ? { ...prev, activeServerId: serverId }
+        : prev,
+    );
+  };
+
+  const buildArcaneTimersForServer = (
+    serverId: string,
+    region: 'eu' | 'br',
+    sourceTemplates: EventTemplate[],
+    targetCharIds: string[] = [],
+    isGlobal = true,
+  ): TimerItem[] => {
+    const now = Date.now();
+    const excludeId = region === 'eu' ? 'aw-fort-capture-br' : 'aw-fort-capture-eu';
+    const currentArcane = sourceTemplates.filter((tpl) => tpl.id.startsWith('aw-'));
+    const sourcePack =
+      currentArcane.length > 0
+        ? currentArcane.filter((tpl) => !tpl.hidden)
+        : ARCANEWORLD_EVENT_TEMPLATES;
+    const selectedTemplates = sourcePack.filter((tpl) => tpl.id !== excludeId);
+
+    return selectedTemplates.map((tpl) => {
+      const scheduleWithTz = tpl.weeklySchedule
+        ? {
+            slots: [...tpl.weeklySchedule.slots],
+            timezoneMode: tpl.weeklySchedule.timezoneMode,
+            sourceTimezone:
+              tpl.weeklySchedule.timezoneMode === 'local'
+                ? 'local'
+                : (tpl.weeklySchedule.sourceTimezone ?? 'utc+3'),
+          }
+        : undefined;
+      const nextMs =
+        getNextWeeklyOccurrenceMs(scheduleWithTz, now, 'utc+3') ??
+        now + tpl.defaultDurationSec * 1000;
+      return {
+        id: createId('tmr'),
+        serverId,
+        title: tpl.title,
+        category: tpl.category,
+        scope: isGlobal ? 'global' : targetCharIds.length > 1 ? 'multi' : 'single',
+        characterIds: isGlobal ? [] : targetCharIds,
+        targetTimeMs: nextMs,
+        durationSec: Math.max(60, Math.round((nextMs - now) / 1000)),
+        repeatMode: tpl.repeatMode,
+        repeatIntervalSec: tpl.repeatIntervalSec,
+        weeklySchedule: scheduleWithTz,
+        leadAlertMinutes: [...tpl.leadAlertMinutes],
+        soundPreset: tpl.recommendedSound,
+        alertEnabled: true,
+        status: 'active',
+        pausedRemainingSec: 0,
+        notes: tpl.description,
+        createdAtMs: now,
+      };
+    });
+  };
+
+  const handleSaveServer = (server: ServerProfile, preset?: NewServerPreset) => {
+    const isNew = !dataRef.current.servers.some((s) => s.id === server.id);
+    setData((prev) => {
+      const exists = prev.servers.some((s) => s.id === server.id);
+      const nextServers = exists
+        ? prev.servers.map((s) => (s.id === server.id ? server : s))
+        : [...prev.servers, server];
+      const nextChars = exists
+        ? prev.characters.map((c) =>
+            c.serverId === server.id ? { ...c, server: server.name } : c,
+          )
+        : prev.characters;
+      let extraTimers: TimerItem[] = [];
+      if (!exists && (preset === 'aw-eu' || preset === 'aw-br')) {
+        extraTimers = buildArcaneTimersForServer(
+          server.id,
+          preset === 'aw-eu' ? 'eu' : 'br',
+          prev.templates,
+        );
+      }
+      return {
+        ...prev,
+        servers: nextServers,
+        activeServerId: !exists ? server.id : prev.activeServerId,
+        characters: nextChars,
+        timers: extraTimers.length > 0 ? [...extraTimers, ...prev.timers] : prev.timers,
+      };
+    });
+    pushToast({
+      timerId: '',
+      title: isNew ? 'Сервер добавлен' : 'Сервер обновлён',
+      subtitle: server.name,
+      kind: 'info',
+    });
+  };
+
+  const handleDuplicateServer = (source: ServerProfile) => {
+    const copy: ServerProfile = {
+      ...source,
+      id: createId('srv'),
+      name: `${source.name} (копия)`.slice(0, 40),
+      hiddenTemplateIds: [...(source.hiddenTemplateIds ?? [])],
+      createdAtMs: Date.now(),
+    };
+    setData((prev) => ({
+      ...prev,
+      servers: [...prev.servers, copy],
+      activeServerId: copy.id,
+    }));
+    pushToast({
+      timerId: '',
+      title: 'Сервер продублирован',
+      subtitle: copy.name,
+      kind: 'info',
+    });
+  };
+
+  const handleDeleteServer = (serverId: string) => {
+    const current = dataRef.current;
+    if (current.servers.length <= 1) return;
+    const removedChars = current.characters.filter((c) => c.serverId === serverId);
+    const removedCharIds = new Set(removedChars.map((c) => c.id));
+    if (isDesktopApp() && window.adenDesktop?.deleteCredentials && removedChars.length > 0) {
+      for (const ch of removedChars) {
+        void window.adenDesktop.deleteCredentials(ch.id);
+      }
+      setCredentialCharIds((prev) => {
+        const next = new Set(prev);
+        for (const id of removedCharIds) next.delete(id);
+        return next;
+      });
+    }
+    const targetName = current.servers.find((s) => s.id === serverId)?.name ?? '';
+    setData((prev) => {
+      const remainingServers = prev.servers.filter((s) => s.id !== serverId);
+      if (remainingServers.length === 0) return prev;
+      return {
+        ...prev,
+        servers: remainingServers,
+        activeServerId:
+          prev.activeServerId === serverId ? remainingServers[0].id : prev.activeServerId,
+        characters: prev.characters.filter((c) => c.serverId !== serverId),
+        timers: prev.timers.filter((t) => t.serverId !== serverId),
+        templates: prev.templates.filter((tpl) => tpl.serverId !== serverId),
+        alertLogs: prev.alertLogs.filter((l) => l.serverId !== serverId),
+      };
+    });
+    pushToast({
+      timerId: '',
+      title: 'Сервер удалён',
+      subtitle: targetName,
+      kind: 'info',
+    });
+  };
+
   // Handlers
   const openNewTimer = (draft?: Partial<TimerItem>) => {
     setEditingTimer(null);
@@ -540,19 +744,23 @@ export default function App() {
   };
 
   const handleSaveTimer = (timer: TimerItem) => {
+    const normalized: TimerItem = {
+      ...timer,
+      serverId: timer.serverId ?? activeServer.id,
+    };
     setData((prev) => {
-      const exists = prev.timers.some((t) => t.id === timer.id);
+      const exists = prev.timers.some((t) => t.id === normalized.id);
       return {
         ...prev,
         timers: exists
-          ? prev.timers.map((t) => (t.id === timer.id ? timer : t))
-          : [timer, ...prev.timers],
+          ? prev.timers.map((t) => (t.id === normalized.id ? normalized : t))
+          : [normalized, ...prev.timers],
       };
     });
     pushToast({
       timerId: '',
       title: 'Таймер сохранён',
-      subtitle: timer.title,
+      subtitle: normalized.title,
       kind: 'info',
     });
   };
@@ -594,6 +802,9 @@ export default function App() {
       ...prev,
       timers: prev.timers.map((t) => {
         if (t.id !== timerId) return t;
+        const srvTz =
+          prev.servers.find((s) => s.id === t.serverId)?.defaultTimezone ??
+          prev.settings.serverTimezone;
         if (
           t.repeatMode === 'weekly_schedule' &&
           t.weeklySchedule &&
@@ -603,7 +814,7 @@ export default function App() {
             getNextWeeklyOccurrenceMs(
               t.weeklySchedule,
               now + 1000,
-              prev.settings.serverTimezone,
+              srvTz,
             ) ?? now + Math.max(60, t.durationSec || 3600) * 1000;
           return {
             ...t,
@@ -684,12 +895,19 @@ export default function App() {
 
   const handleSaveCharacter = (character: Character) => {
     setData((prev) => {
-      const exists = prev.characters.some((c) => c.id === character.id);
+      const targetSrvId = character.serverId ?? prev.activeServerId;
+      const targetSrv = prev.servers.find((s) => s.id === targetSrvId);
+      const normalized: Character = {
+        ...character,
+        serverId: targetSrvId,
+        server: targetSrv?.name ?? character.server,
+      };
+      const exists = prev.characters.some((c) => c.id === normalized.id);
       return {
         ...prev,
         characters: exists
-          ? prev.characters.map((c) => (c.id === character.id ? character : c))
-          : [...prev.characters, character],
+          ? prev.characters.map((c) => (c.id === normalized.id ? normalized : c))
+          : [...prev.characters, normalized],
       };
     });
   };
@@ -776,33 +994,47 @@ export default function App() {
       ...prev,
       characters: prev.characters.map((c) => {
         if (c.id !== charId) return c;
-        const current = c[kind];
+        if (kind === 'premiumAccount') {
+          const current = c.premiumAccount;
+          const baseMs =
+            mode === 'add' && current?.active && current.expiresAtMs && current.expiresAtMs > now
+              ? current.expiresAtMs
+              : now;
+          return {
+            ...c,
+            premiumAccount: { active: true, expiresAtMs: baseMs + durationMs },
+          };
+        }
+        const current = getCharacterBoost(c, kind);
         const baseMs =
           mode === 'add' && current?.active && current.expiresAtMs && current.expiresAtMs > now
             ? current.expiresAtMs
             : now;
+        const nextStatus = { active: true, expiresAtMs: baseMs + durationMs };
         return {
           ...c,
-          [kind]: {
-            active: true,
-            expiresAtMs: baseMs + durationMs,
-          },
+          customBoosts: { ...(c.customBoosts ?? {}), [kind]: nextStatus },
+          ...(kind === 'king_rune' ? { kingRune: nextStatus } : {}),
         };
       }),
     }));
   };
 
   const handleClearCharacterBoost = (charId: string, kind: CharacterBoostKind) => {
+    const cleared = { active: false, expiresAtMs: null };
     setData((prev) => ({
       ...prev,
-      characters: prev.characters.map((c) =>
-        c.id === charId
-          ? {
-              ...c,
-              [kind]: { active: false, expiresAtMs: null },
-            }
-          : c,
-      ),
+      characters: prev.characters.map((c) => {
+        if (c.id !== charId) return c;
+        if (kind === 'premiumAccount') {
+          return { ...c, premiumAccount: cleared };
+        }
+        return {
+          ...c,
+          customBoosts: { ...(c.customBoosts ?? {}), [kind]: cleared },
+          ...(kind === 'king_rune' ? { kingRune: cleared } : {}),
+        };
+      }),
     }));
   };
 
@@ -866,7 +1098,7 @@ export default function App() {
       ? getNextWeeklyOccurrenceMs(
           tpl.weeklySchedule,
           now,
-          data.settings.serverTimezone,
+          activeServer.defaultTimezone,
         )
       : null;
     const targetTimeMs = nextFromSchedule ?? now + tpl.defaultDurationSec * 1000;
@@ -876,6 +1108,7 @@ export default function App() {
 
     const timer: TimerItem = {
       id: createId('tmr'),
+      serverId: activeServer.id,
       title: tpl.title,
       category: tpl.category,
       scope: isGlobal ? 'global' : targetCharIds.length > 1 ? 'multi' : 'single',
@@ -891,7 +1124,7 @@ export default function App() {
             sourceTimezone:
               tpl.weeklySchedule.timezoneMode === 'local'
                 ? 'local'
-                : (tpl.weeklySchedule.sourceTimezone ?? data.settings.serverTimezone),
+                : (tpl.weeklySchedule.sourceTimezone ?? activeServer.defaultTimezone),
           }
         : undefined,
       leadAlertMinutes: [...tpl.leadAlertMinutes],
@@ -911,6 +1144,7 @@ export default function App() {
     isGlobal: boolean,
   ) => {
     openNewTimer({
+      serverId: activeServer.id,
       title: tpl.title,
       category: tpl.category,
       scope: isGlobal ? 'global' : targetCharIds.length > 1 ? 'multi' : 'single',
@@ -925,7 +1159,7 @@ export default function App() {
             sourceTimezone:
               tpl.weeklySchedule.timezoneMode === 'local'
                 ? 'local'
-                : (tpl.weeklySchedule.sourceTimezone ?? data.settings.serverTimezone),
+                : (tpl.weeklySchedule.sourceTimezone ?? activeServer.defaultTimezone),
           }
         : undefined,
       leadAlertMinutes: [...tpl.leadAlertMinutes],
@@ -988,30 +1222,44 @@ export default function App() {
   const handleToggleHideTemplate = (templateId: string) => {
     const target = dataRef.current.templates.find((t) => t.id === templateId);
     if (!target) return;
-    const nextHidden = !target.hidden;
+    const isCurrentlyHidden =
+      Boolean(target.hidden) ||
+      Boolean(activeServer.hiddenTemplateIds?.includes(templateId));
+    const nextHidden = !isCurrentlyHidden;
     setData((prev) => ({
       ...prev,
-      templates: prev.templates.map((t) => {
-        if (t.id !== templateId) return t;
-        if (nextHidden) return { ...t, hidden: true };
-        const rest = { ...t };
-        delete rest.hidden;
-        return rest;
+      servers: prev.servers.map((s) => {
+        if (s.id !== activeServer.id) return s;
+        const currentIds = new Set(s.hiddenTemplateIds ?? []);
+        if (nextHidden) currentIds.add(templateId);
+        else currentIds.delete(templateId);
+        return { ...s, hiddenTemplateIds: Array.from(currentIds) };
       }),
+      templates: !nextHidden && target.hidden
+        ? prev.templates.map((t) => {
+            if (t.id !== templateId) return t;
+            const rest = { ...t };
+            delete rest.hidden;
+            return rest;
+          })
+        : prev.templates,
     }));
     pushToast({
       timerId: '',
       title: nextHidden ? 'Шаблон скрыт' : 'Шаблон восстановлен',
-      subtitle: target.title,
+      subtitle: `${activeServer.name} · ${target.title}`,
       kind: 'info',
     });
   };
 
   const handleRestoreAllHiddenTemplates = () => {
-    const restoredCount = dataRef.current.templates.filter((t) => t.hidden).length;
+    const restoredCount = activeTemplates.filter((t) => t.hidden).length;
     if (restoredCount === 0) return;
     setData((prev) => ({
       ...prev,
+      servers: prev.servers.map((s) =>
+        s.id === activeServer.id ? { ...s, hiddenTemplateIds: [] } : s,
+      ),
       templates: prev.templates.map((t) => {
         if (!t.hidden) return t;
         const rest = { ...t };
@@ -1022,7 +1270,7 @@ export default function App() {
     pushToast({
       timerId: '',
       title: 'Скрытые шаблоны восстановлены',
-      subtitle: `Возвращено в список: ${restoredCount}.`,
+      subtitle: `${activeServer.name}: возвращено ${restoredCount}.`,
       kind: 'info',
     });
   };
@@ -1076,62 +1324,26 @@ export default function App() {
     targetCharIds: string[] = [],
     isGlobal = true,
   ) => {
-    const now = Date.now();
-    const excludeId = region === 'eu' ? 'aw-fort-capture-br' : 'aw-fort-capture-eu';
-    const currentArcane = dataRef.current.templates.filter((tpl) =>
-      tpl.id.startsWith('aw-'),
-    );
-    const sourcePack =
-      currentArcane.length > 0
-        ? currentArcane.filter((tpl) => !tpl.hidden)
-        : ARCANEWORLD_EVENT_TEMPLATES;
-    const selectedTemplates = sourcePack.filter((tpl) => tpl.id !== excludeId);
-
     let addedCount = 0;
     setData((prev) => {
-      const existingTitles = new Set(prev.timers.map((t) => t.title.toLowerCase()));
-      const newTimers: TimerItem[] = [];
-
-      for (const tpl of selectedTemplates) {
-        if (existingTitles.has(tpl.title.toLowerCase())) continue;
-        const scheduleWithTz = tpl.weeklySchedule
-          ? {
-              slots: [...tpl.weeklySchedule.slots],
-              timezoneMode: tpl.weeklySchedule.timezoneMode,
-              sourceTimezone:
-                tpl.weeklySchedule.timezoneMode === 'local'
-                  ? 'local'
-                  : (tpl.weeklySchedule.sourceTimezone ?? 'utc+3'),
-            }
-          : undefined;
-        const nextMs =
-          getNextWeeklyOccurrenceMs(scheduleWithTz, now, 'utc+3') ??
-          now + tpl.defaultDurationSec * 1000;
-        newTimers.push({
-          id: createId('tmr'),
-          title: tpl.title,
-          category: tpl.category,
-          scope: isGlobal ? 'global' : targetCharIds.length > 1 ? 'multi' : 'single',
-          characterIds: isGlobal ? [] : targetCharIds,
-          targetTimeMs: nextMs,
-          durationSec: Math.max(60, Math.round((nextMs - now) / 1000)),
-          repeatMode: tpl.repeatMode,
-          repeatIntervalSec: tpl.repeatIntervalSec,
-          weeklySchedule: scheduleWithTz,
-          leadAlertMinutes: [...tpl.leadAlertMinutes],
-          soundPreset: tpl.recommendedSound,
-          alertEnabled: true,
-          status: 'active',
-          pausedRemainingSec: 0,
-          notes: tpl.description,
-          createdAtMs: now,
-        });
-      }
-
+      const targetSrvId = activeServer.id;
+      const existingTitles = new Set(
+        prev.timers
+          .filter((t) => t.serverId === targetSrvId)
+          .map((t) => t.title.toLowerCase()),
+      );
+      const candidates = buildArcaneTimersForServer(
+        targetSrvId,
+        region,
+        prev.templates,
+        targetCharIds,
+        isGlobal,
+      );
+      const newTimers = candidates.filter(
+        (t) => !existingTitles.has(t.title.toLowerCase()),
+      );
       addedCount = newTimers.length;
       if (newTimers.length === 0) return prev;
-
-      // Never recalculate or shift existing timers when importing ArcaneWorld pack
       return {
         ...prev,
         timers: [...newTimers, ...prev.timers],
@@ -1143,8 +1355,8 @@ export default function App() {
       title: `ArcaneWorld GoD ${region === 'eu' ? 'Europe' : 'Brazil'}`,
       subtitle:
         addedCount > 0
-          ? `Добавлено событий: ${addedCount} (по расписанию сервера ${getTimezoneLabel('utc+3')}).`
-          : 'Все события уже добавлены. Существующие таймеры не изменены.',
+          ? `${activeServer.name}: добавлено событий ${addedCount} (${getTimezoneLabel('utc+3')}).`
+          : `Все события уже добавлены на ${activeServer.name}.`,
       kind: 'info',
     });
   };
@@ -1156,7 +1368,7 @@ export default function App() {
     setData(createEmptyData());
   };
 
-  const activeExpiredCount = data.timers.filter(
+  const activeExpiredCount = activeTimers.filter(
     (t) => t.status === 'active' && t.targetTimeMs <= nowMs,
   ).length;
 
@@ -1200,7 +1412,42 @@ export default function App() {
           </button>
         </div>
 
-        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+        {/* Active Server Switcher */}
+        <div className="px-3 pt-3 pb-2 border-b border-[#202836]/80">
+          <div className="flex items-center justify-between gap-2 mb-1.5 px-0.5">
+            <span className="text-[11px] font-medium text-[#7E8B9E]">Активный сервер</span>
+            <button
+              type="button"
+              onClick={() => navigate('servers')}
+              className="p-0.5 text-[#7E8B9E] hover:text-[#E6B862] rounded transition-colors"
+              title="Настройка серверов"
+              aria-label="Настройка серверов"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="flex items-center gap-2 bg-[#0C0F14] border border-[#283344] rounded-md px-2.5 py-1.5">
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{ backgroundColor: activeServer.colorHex || '#D4A14A' }}
+              aria-hidden="true"
+            />
+            <select
+              value={activeServer.id}
+              onChange={(e) => handleSelectServer(e.target.value)}
+              aria-label="Выбор активного сервера"
+              className="flex-1 min-w-0 bg-transparent text-xs font-medium text-[#F1F5F9] focus:outline-none cursor-pointer"
+            >
+              {data.servers.map((srv) => (
+                <option key={srv.id} value={srv.id} className="bg-[#0C0F14] text-[#F1F5F9]">
+                  {srv.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeView === item.id;
@@ -1304,9 +1551,36 @@ export default function App() {
             <h1 className="text-base sm:text-lg font-display font-semibold text-[#F1F5F9] truncate">
               {VIEW_TITLES[activeView]}
             </h1>
+            {activeView !== 'servers' && (
+              <button
+                type="button"
+                onClick={() => navigate('servers')}
+                className="hidden sm:inline-flex items-center gap-1.5 text-xs text-[#8C98AB] hover:text-[#E6E9EF] transition-colors shrink-0"
+                title="Перейти к управлению серверами"
+              >
+                <span className="text-[#3A4658]">/</span>
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: activeServer.colorHex || '#D4A14A' }}
+                  aria-hidden="true"
+                />
+                <span className="truncate max-w-[160px]">{activeServer.name}</span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            {isDesktopApp() && window.adenDesktop?.toggleWidget && (
+              <button
+                type="button"
+                onClick={() => void window.adenDesktop?.toggleWidget?.()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border bg-[#131820] hover:bg-[#1B222E] border-[#263141] text-[#CBD5E1] transition-colors whitespace-nowrap shrink-0"
+                title="Показать или скрыть мини-виджет поверх всех окон"
+              >
+                <PictureInPicture2 className="w-4 h-4 text-[#D4A14A]" />
+                <span className="hidden sm:inline">Виджет</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -1350,12 +1624,18 @@ export default function App() {
           {activeView === 'overview' && (
             <OverviewView
               nowMs={nowMs}
-              serverTimezone={data.settings.serverTimezone}
+              serverTimezone={activeServer.defaultTimezone}
               displayTimezone={data.settings.displayTimezone}
-              characters={data.characters}
-              timers={data.timers}
-              alertLogs={data.alertLogs}
+              servers={data.servers}
+              activeServer={activeServer}
+              allCharacters={data.characters}
+              allTimers={data.timers}
+              characters={activeCharacters}
+              timers={activeTimers}
+              alertLogs={activeAlertLogs}
               customSounds={customSounds}
+              boostThresholds={boostThresholds}
+              onSelectServer={handleSelectServer}
               onNewTimer={() => openNewTimer()}
               onEditTimer={openEditTimer}
               onTogglePause={handleTogglePause}
@@ -1367,27 +1647,33 @@ export default function App() {
                 void playSound(ch.soundPreset, ch.volume, data.settings.defaultSound)
               }
               onGoToView={(view) => setActiveView(view)}
-              onClearLogs={() => setData((prev) => ({ ...prev, alertLogs: [] }))}
+              onClearLogs={() =>
+                setData((prev) => ({
+                  ...prev,
+                  alertLogs: prev.alertLogs.filter((l) => l.serverId !== activeServer.id),
+                }))
+              }
             />
           )}
 
           {activeView === 'calendar' && (
             <CalendarView
               nowMs={nowMs}
-              timers={data.timers}
-              characters={data.characters}
-              serverTimezone={data.settings.serverTimezone}
+              timers={activeTimers}
+              characters={activeCharacters}
+              serverTimezone={activeServer.defaultTimezone}
               displayTimezone={data.settings.displayTimezone}
               onChangeDisplayTimezone={(tz) => handleUpdateSettings({ displayTimezone: tz })}
               onEditTimer={openEditTimer}
               onAddForDay={(weekday) =>
                 openNewTimer({
+                  serverId: activeServer.id,
                   category: 'event',
                   repeatMode: 'weekly_schedule',
                   weeklySchedule: {
                     slots: [{ weekday, time: '20:00' }],
                     timezoneMode: 'server',
-                    sourceTimezone: data.settings.serverTimezone,
+                    sourceTimezone: activeServer.defaultTimezone,
                   },
                 })
               }
@@ -1399,10 +1685,10 @@ export default function App() {
           {activeView === 'timers' && (
             <TimersView
               nowMs={nowMs}
-              serverTimezone={data.settings.serverTimezone}
+              serverTimezone={activeServer.defaultTimezone}
               displayTimezone={data.settings.displayTimezone}
-              timers={data.timers}
-              characters={data.characters}
+              timers={activeTimers}
+              characters={activeCharacters}
               customSounds={customSounds}
               onNewTimer={() => openNewTimer()}
               onEditTimer={openEditTimer}
@@ -1418,9 +1704,11 @@ export default function App() {
             <CharactersView
               nowMs={nowMs}
               displayTimezone={data.settings.displayTimezone}
-              characters={data.characters}
-              timers={data.timers}
+              characters={activeCharacters}
+              timers={activeTimers}
               customSounds={customSounds}
+              bonusDefinitions={activeBonusDefs}
+              boostThresholds={boostThresholds}
               onAddCharacter={() => {
                 setEditingCharacter(null);
                 setCharModalOpen(true);
@@ -1442,10 +1730,38 @@ export default function App() {
             />
           )}
 
+          {activeView === 'servers' && (
+            <ServersView
+              servers={data.servers}
+              activeServerId={activeServer.id}
+              characters={data.characters}
+              timers={data.timers}
+              onSelectServer={(serverId) => {
+                handleSelectServer(serverId);
+                pushToast({
+                  timerId: '',
+                  title: 'Сервер переключён',
+                  subtitle: data.servers.find((s) => s.id === serverId)?.name ?? '',
+                  kind: 'info',
+                });
+              }}
+              onAddServer={() => {
+                setEditingServer(null);
+                setServerModalOpen(true);
+              }}
+              onEditServer={(srv) => {
+                setEditingServer(srv);
+                setServerModalOpen(true);
+              }}
+              onDuplicateServer={handleDuplicateServer}
+              onDeleteServer={handleDeleteServer}
+            />
+          )}
+
           {activeView === 'sounds' && (
             <SoundsView
               settings={data.settings}
-              characters={data.characters}
+              characters={activeCharacters}
               customSounds={customSounds}
               onUpdateSettings={handleUpdateSettings}
               onUploadCustomSound={handleUploadCustomSound}
@@ -1456,9 +1772,9 @@ export default function App() {
 
           {activeView === 'templates' && (
             <TemplatesView
-              templates={data.templates}
-              characters={data.characters}
-              serverTimezone={data.settings.serverTimezone}
+              templates={activeTemplates}
+              characters={activeCharacters}
+              serverTimezone={activeServer.defaultTimezone}
               displayTimezone={data.settings.displayTimezone}
               onQuickAddTemplate={handleQuickAddTemplate}
               onCustomizeTemplate={handleCustomizeTemplate}
@@ -1517,6 +1833,8 @@ export default function App() {
         open={timerModalOpen}
         editingTimer={editingTimer}
         initialDraft={timerDraft}
+        servers={data.servers}
+        activeServer={activeServer}
         characters={data.characters}
         customSounds={customSounds}
         settings={data.settings}
@@ -1527,6 +1845,8 @@ export default function App() {
       <CharacterModal
         open={charModalOpen}
         editingCharacter={editingCharacter}
+        servers={data.servers}
+        activeServer={activeServer}
         customSounds={customSounds}
         displayTimezone={data.settings.displayTimezone}
         onClose={() => setCharModalOpen(false)}
@@ -1538,8 +1858,19 @@ export default function App() {
         open={templateModalOpen}
         editingTemplate={editingTemplate}
         settings={data.settings}
+        activeServerId={activeServer.id}
+        activeServerName={activeServer.name}
+        defaultServerTimezone={activeServer.defaultTimezone}
         onClose={() => setTemplateModalOpen(false)}
         onSave={handleSaveTemplate}
+      />
+
+      <ServerModal
+        open={serverModalOpen}
+        editingServer={editingServer}
+        defaultTimezone={data.settings.serverTimezone}
+        onClose={() => setServerModalOpen(false)}
+        onSave={handleSaveServer}
       />
 
       {/* Active Notification Toasts */}

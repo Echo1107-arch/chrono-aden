@@ -313,7 +313,13 @@ export function DataBackupView({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-3 border-t border-[#1E2633]">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 pt-3 border-t border-[#1E2633]">
+          <div>
+            <p className="text-xs text-[#8C98AB]">Серверов</p>
+            <p className="text-xl font-mono font-semibold tabular-nums text-[#E6B862] mt-0.5">
+              {data.servers.length}
+            </p>
+          </div>
           <div>
             <p className="text-xs text-[#8C98AB]">Персонажей</p>
             <p className="text-xl font-mono font-semibold tabular-nums text-[#F1F5F9] mt-0.5">

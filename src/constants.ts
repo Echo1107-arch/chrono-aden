@@ -3,8 +3,29 @@ import type {
   CrestKey,
   EventTemplate,
   RepeatMode,
+  ServerBonusDefinition,
+  ServerChronicle,
   TimerCategory,
 } from './types';
+
+export const CHRONICLE_LABELS: Record<ServerChronicle, string> = {
+  main: 'Lineage 2 Main',
+  essence: 'Lineage 2 Essence',
+};
+
+export const CHRONICLE_SHORT_LABELS: Record<ServerChronicle, string> = {
+  main: 'Main',
+  essence: 'Essence',
+};
+
+export const DEFAULT_KING_RUNE_BONUS: ServerBonusDefinition = {
+  id: 'king_rune',
+  label: 'Руны королей',
+  colorHex: '#5B8DEF',
+  quickDays: 30,
+  quickMode: 'set',
+  inputMode: 'duration',
+};
 
 export const CATEGORY_LABELS: Record<TimerCategory, string> = {
   event: 'Событие',
@@ -149,24 +170,99 @@ export const CREST_OPTIONS: { key: CrestKey; label: string; imageSrc?: string }[
 
 export const HERO_BANNER_SRC = '/src/assets/images/hero_chronometer_bg_1797965621282.jpg';
 
-export const L2_CLASSES: string[] = [
-  'Рыцарь Феникса',
-  'Авантюрист',
-  'Снайпер',
-  'Архимаг',
-  'Пожиратель Душ',
-  'Кардинал',
-  'Апостол',
-  'Храмовник Евы',
-  'Танцор Смерти',
-  'Призрачный Танцор',
-  'Мастер Тира',
-  'Каратель',
-  'Полководец',
-  'Диверсант',
-  'Заклинатель Иса',
-  'Целитель Альгиза',
+export const L2_CLASSES_MAIN: string[] = [
+  'Рыцарь Феникса Сигеля (Sigel Phoenix Knight)',
+  'Рыцарь Ада Сигеля (Sigel Hell Knight)',
+  'Храмовник Евы Сигеля (Sigel Eva’s Templar)',
+  'Храмовник Шилен Сигеля (Sigel Shillien Templar)',
+  'Рыцарь Смерти Сигеля (Sigel Death Knight)',
+  'Дуэлист Тира (Tyrr Duelist)',
+  'Полководец Тира (Tyrr Dreadnought)',
+  'Титан Тира (Tyrr Titan)',
+  'Аватар Тира (Tyrr Grand Khavatari)',
+  'Мастер Тира (Tyrr Maestro)',
+  'Каратель Тира (Tyrr Doombringer)',
+  'Авантюрист Одала (Othell Adventurer)',
+  'Странник Ветра Одала (Othell Wind Rider)',
+  'Призрачный Охотник Одала (Othell Ghost Hunter)',
+  'Кладоискатель Одала (Othell Fortune Seeker)',
+  'Снайпер Эура (Yul Sagittarius)',
+  'Страж Лунного Света Эура (Yul Moonlight Sentinel)',
+  'Страж Теней Эура (Yul Ghost Sentinel)',
+  'Диверсант Эура (Yul Trickster)',
+  'Архимаг Фео (Feoh Archmage)',
+  'Пожиратель Душ Фео (Feoh Soultaker)',
+  'Магистр Магии Фео (Feoh Mystic Muse)',
+  'Повелитель Бури Фео (Feoh Storm Screamer)',
+  'Инквизитор Фео (Feoh Soul Hound)',
+  'Апостол Иса (Iss Hierophant)',
+  'Виртуоз Иса (Iss Sword Muse)',
+  'Призрачный Танцор Иса (Iss Spectral Dancer)',
+  'Деспот Иса (Iss Dominator)',
+  'Глас Судьбы Иса (Iss Doomcryer)',
+  'Чернокнижник Веньо (Wynn Arcana Lord)',
+  'Мастер Стихий Веньо (Wynn Elemental Master)',
+  'Владыка Теней Веньо (Wynn Spectral Master)',
+  'Кардинал Альгиза (Aeore Cardinal)',
+  'Жрец Евы Альгиза (Aeore Eva’s Saint)',
+  'Жрец Шилен Альгиза (Aeore Shillien Saint)',
+  'Громовержец Сайхи (Sayha’s Seer)',
+  'Заступник Сайхи (Eviscerator)',
+  'Мастер Иллюзий Эртэи (Ertias)',
+  'Блеск (Shine Maker)',
 ];
+
+export const L2_CLASSES_ESSENCE: string[] = [
+  'Рыцарь Феникса (Phoenix Knight)',
+  'Рыцарь Ада (Hell Knight)',
+  'Храмовник Евы (Eva’s Templar)',
+  'Храмовник Шилен (Shillien Templar)',
+  'Рыцарь Смерти (Death Knight)',
+  'Дуэлист (Duelist)',
+  'Полководец (Dreadnought)',
+  'Титан (Titan)',
+  'Аватар (Grand Khavatari)',
+  'Мастер (Maestro)',
+  'Авантюрист (Adventurer)',
+  'Странник Ветра (Wind Rider)',
+  'Призрачный Охотник (Ghost Hunter)',
+  'Кладоискатель (Fortune Seeker)',
+  'Ассасин (Assassin)',
+  'Снайпер (Sagittarius)',
+  'Страж Лунного Света (Moonlight Sentinel)',
+  'Страж Теней (Ghost Sentinel)',
+  'Диверсант (Trickster)',
+  'Сильф (Sylph)',
+  'Авангард (Vanguard)',
+  'Архимаг (Archmage)',
+  'Пожиратель Душ (Soultaker)',
+  'Магистр Магии (Mystic Muse)',
+  'Повелитель Бури (Storm Screamer)',
+  'Каратель (Doombringer)',
+  'Инквизитор (Soul Hound)',
+  'Чернокнижник (Arcana Lord)',
+  'Мастер Стихий (Elemental Master)',
+  'Владыка Теней (Spectral Master)',
+  'Апостол (Hierophant)',
+  'Виртуоз (Sword Muse)',
+  'Призрачный Танцор (Spectral Dancer)',
+  'Деспот (Dominator)',
+  'Глас Судьбы (Doomcryer)',
+  'Кардинал (Cardinal)',
+  'Жрец Евы (Eva’s Saint)',
+  'Жрец Шилен (Shillien Saint)',
+  'Громовержец Сайхи (Storm Blaster)',
+  'Высший Эльф — Хранитель (Divine Templar)',
+  'Высший Эльф — Мастер Стихий (Elemental Weaver)',
+  'Самурай (Samurai)',
+  'Роза Вайн (Rose Vain)',
+];
+
+export const L2_CLASSES: string[] = L2_CLASSES_MAIN;
+
+export function getClassesForChronicle(chronicle?: ServerChronicle): string[] {
+  return chronicle === 'essence' ? L2_CLASSES_ESSENCE : L2_CLASSES_MAIN;
+}
 
 /**
  * Verbatim schedules sourced from:

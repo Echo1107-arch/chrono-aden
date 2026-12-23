@@ -1,5 +1,6 @@
 import { BUILT_IN_SOUNDS } from '../constants';
 import type {
+  AppSettings,
   Character,
   CharacterBoostStatus,
   CustomAudioMeta,
@@ -108,17 +109,68 @@ export function getTimerUrgency(
   return 'nominal';
 }
 
+export interface BoostThresholds {
+  warningHours: number;
+  urgentHours: number;
+  criticalHours: number;
+}
+
+export const DEFAULT_BOOST_THRESHOLDS: BoostThresholds = {
+  warningHours: 72,
+  urgentHours: 24,
+  criticalHours: 1,
+};
+
+export function extractBoostThresholds(
+  settings?: Partial<Pick<AppSettings, 'boostWarningHours' | 'boostUrgentHours' | 'boostCriticalHours'>>,
+): BoostThresholds {
+  const critical =
+    typeof settings?.boostCriticalHours === 'number' && settings.boostCriticalHours > 0
+      ? Math.max(0.25, settings.boostCriticalHours)
+      : DEFAULT_BOOST_THRESHOLDS.criticalHours;
+  const urgent =
+    typeof settings?.boostUrgentHours === 'number' && settings.boostUrgentHours > 0
+      ? Math.max(critical, settings.boostUrgentHours)
+      : Math.max(critical, DEFAULT_BOOST_THRESHOLDS.urgentHours);
+  const warning =
+    typeof settings?.boostWarningHours === 'number' && settings.boostWarningHours > 0
+      ? Math.max(urgent, settings.boostWarningHours)
+      : Math.max(urgent, DEFAULT_BOOST_THRESHOLDS.warningHours);
+  return { warningHours: warning, urgentHours: urgent, criticalHours: critical };
+}
+
+export function formatThresholdLabel(hours: number): string {
+  if (hours >= 24 && hours % 24 === 0) {
+    const days = hours / 24;
+    return `${days} дн.`;
+  }
+  return `${hours} ч`;
+}
+
+export function getCharacterBoost(
+  character: Character,
+  bonusId: string,
+): CharacterBoostStatus | undefined {
+  if (character.customBoosts && Object.prototype.hasOwnProperty.call(character.customBoosts, bonusId)) {
+    return character.customBoosts[bonusId];
+  }
+  if (bonusId === 'king_rune') return character.kingRune;
+  return undefined;
+}
+
 export function getBoostUrgency(
   boost: CharacterBoostStatus | undefined,
   nowMs: number,
+  thresholds: BoostThresholds = DEFAULT_BOOST_THRESHOLDS,
 ): 'none' | 'expired' | 'critical' | 'urgent' | 'warning' | 'active' {
   if (!boost || !boost.active) return 'none';
   if (boost.expiresAtMs === null) return 'active';
   const remainingMs = boost.expiresAtMs - nowMs;
   if (remainingMs <= 0) return 'expired';
-  if (remainingMs < 60 * 60 * 1000) return 'critical';
-  if (remainingMs < 24 * 60 * 60 * 1000) return 'urgent';
-  if (remainingMs < 3 * 24 * 60 * 60 * 1000) return 'warning';
+  const hourMs = 60 * 60 * 1000;
+  if (remainingMs < thresholds.criticalHours * hourMs) return 'critical';
+  if (remainingMs < thresholds.urgentHours * hourMs) return 'urgent';
+  if (remainingMs < thresholds.warningHours * hourMs) return 'warning';
   return 'active';
 }
 

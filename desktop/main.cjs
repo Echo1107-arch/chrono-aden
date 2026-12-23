@@ -52,6 +52,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let mainWindow = null;
+let widgetWindow = null;
 let tray = null;
 let isQuitting = false;
 let minimizeToTray = true;
@@ -346,6 +347,14 @@ function updateTrayMenu() {
         }
       },
     },
+    {
+      label: 'Виджет таймеров',
+      type: 'checkbox',
+      checked: Boolean(widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible()),
+      click: () => {
+        toggleWidgetWindow();
+      },
+    },
     { type: 'separator' },
     {
       label: 'Поверх всех окон',
@@ -450,6 +459,74 @@ function createMainWindow() {
   void mainWindow.loadURL(`${APP_SCHEME}://${APP_HOST}/`);
 }
 
+function createWidgetWindow() {
+  const iconPath = resolveIconPath();
+  widgetWindow = new BrowserWindow({
+    width: 320,
+    height: 280,
+    minWidth: 250,
+    minHeight: 160,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: true,
+    show: false,
+    title: 'Хронометр Адена — Виджет',
+    icon: iconPath || undefined,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  widgetWindow.setAlwaysOnTop(true, 'floating');
+  widgetWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
+  widgetWindow.on('ready-to-show', () => {
+    if (widgetWindow && !widgetWindow.isDestroyed()) {
+      widgetWindow.show();
+      updateTrayMenu();
+    }
+  });
+
+  widgetWindow.on('show', () => updateTrayMenu());
+  widgetWindow.on('hide', () => updateTrayMenu());
+  widgetWindow.on('closed', () => {
+    widgetWindow = null;
+    updateTrayMenu();
+  });
+
+  void widgetWindow.loadURL(`${APP_SCHEME}://${APP_HOST}/?widget=1`);
+}
+
+function toggleWidgetWindow(forceShow) {
+  const exists = Boolean(widgetWindow && !widgetWindow.isDestroyed());
+  const shouldShow =
+    typeof forceShow === 'boolean'
+      ? forceShow
+      : !(exists && widgetWindow.isVisible());
+
+  if (shouldShow) {
+    if (!exists) {
+      createWidgetWindow();
+    } else {
+      widgetWindow.show();
+      widgetWindow.focus();
+    }
+    return true;
+  }
+
+  if (exists) {
+    widgetWindow.hide();
+  }
+  return false;
+}
+
 function registerIpcHandlers() {
   ipcMain.handle('aden:get-info', () => {
     const login = app.getLoginItemSettings();
@@ -486,10 +563,21 @@ function registerIpcHandlers() {
     try {
       ensureDataDirs();
       atomicWrite(STATE_FILE, rawJson);
+      if (widgetWindow && !widgetWindow.isDestroyed()) {
+        widgetWindow.webContents.send('aden:widget-data', rawJson);
+      }
       return true;
     } catch {
       return false;
     }
+  });
+
+  ipcMain.handle('aden:toggle-widget', (_event, show) => {
+    return toggleWidgetWindow(typeof show === 'boolean' ? show : undefined);
+  });
+
+  ipcMain.handle('aden:is-widget-open', () => {
+    return Boolean(widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible());
   });
 
   ipcMain.handle('aden:list-audio', () => {

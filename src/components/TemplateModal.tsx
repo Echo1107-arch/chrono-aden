@@ -35,6 +35,9 @@ interface TemplateModalProps {
   open: boolean;
   editingTemplate: EventTemplate | null;
   settings: AppSettings;
+  activeServerId: string;
+  activeServerName: string;
+  defaultServerTimezone: string;
   onClose: () => void;
   onSave: (template: EventTemplate) => void;
 }
@@ -43,6 +46,9 @@ export function TemplateModal({
   open,
   editingTemplate,
   settings,
+  activeServerId,
+  activeServerName,
+  defaultServerTimezone,
   onClose,
   onSave,
 }: TemplateModalProps) {
@@ -60,9 +66,10 @@ export function TemplateModal({
 
   // Weekly schedule fields
   const [weeklySlots, setWeeklySlots] = useState<WeeklySlot[]>([]);
-  const [weeklySourceTz, setWeeklySourceTz] = useState<string>(settings.serverTimezone);
+  const [weeklySourceTz, setWeeklySourceTz] = useState<string>(defaultServerTimezone);
   const [builderDays, setBuilderDays] = useState<number[]>([1, 3, 5]);
   const [builderTime, setBuilderTime] = useState('20:00');
+  const [onlyThisServer, setOnlyThisServer] = useState(false);
 
   const [leadMinutes, setLeadMinutes] = useState<number[]>([15, 5]);
   const [customLeadInput, setCustomLeadInput] = useState('');
@@ -78,6 +85,7 @@ export function TemplateModal({
       setTitle(editingTemplate.title);
       setCategory(editingTemplate.category);
       setDescription(editingTemplate.description);
+      setOnlyThisServer(Boolean(editingTemplate.serverId));
       if (
         editingTemplate.weeklySchedule &&
         editingTemplate.weeklySchedule.slots.length > 0
@@ -88,14 +96,14 @@ export function TemplateModal({
         setWeeklySourceTz(
           editingTemplate.weeklySchedule.timezoneMode === 'local'
             ? 'local'
-            : (editingTemplate.weeklySchedule.sourceTimezone ?? settings.serverTimezone),
+            : (editingTemplate.weeklySchedule.sourceTimezone ?? defaultServerTimezone),
         );
         setBuilderDays(Array.from(new Set(cleaned.map((s) => s.weekday))));
         setBuilderTime(cleaned[0]?.time ?? '20:00');
       } else {
         setMode('duration');
         setWeeklySlots([]);
-        setWeeklySourceTz(settings.serverTimezone);
+        setWeeklySourceTz(defaultServerTimezone);
         setBuilderDays([1, 3, 5]);
         setBuilderTime('20:00');
       }
@@ -119,6 +127,7 @@ export function TemplateModal({
       setTitle('');
       setCategory('event');
       setDescription('');
+      setOnlyThisServer(true);
       setMode('weekly');
       setDays(0);
       setHours(1);
@@ -126,13 +135,13 @@ export function TemplateModal({
       setRepeatMode('none');
       setCustomRepeatHours(4);
       setWeeklySlots(buildSlotsFromDaysAndTimes([1, 3, 5], ['20:00']));
-      setWeeklySourceTz(settings.serverTimezone);
+      setWeeklySourceTz(defaultServerTimezone);
       setBuilderDays([1, 3, 5]);
       setBuilderTime('20:00');
       setLeadMinutes([...settings.defaultLeadMinutes]);
       setRecommendedSound(settings.defaultSound);
     }
-  }, [open, editingTemplate, settings.defaultLeadMinutes, settings.defaultSound, settings.serverTimezone]);
+  }, [open, editingTemplate, settings.defaultLeadMinutes, settings.defaultSound, defaultServerTimezone]);
 
   const effectiveTzKey = weeklySourceTz;
 
@@ -261,6 +270,7 @@ export function TemplateModal({
 
     const result: EventTemplate = {
       id: editingTemplate ? editingTemplate.id : createId('tpl'),
+      ...(onlyThisServer ? { serverId: editingTemplate?.serverId ?? activeServerId } : {}),
       title: cleanTitle.slice(0, 80),
       category,
       defaultDurationSec,
@@ -307,6 +317,16 @@ export function TemplateModal({
               {error}
             </div>
           )}
+
+          <label className="flex items-center gap-2 text-xs text-[#CBD5E1] bg-[#0C0F14] border border-[#232C3A] rounded-md px-3 py-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={onlyThisServer}
+              onChange={(e) => setOnlyThisServer(e.target.checked)}
+              className="accent-[#D4A14A]"
+            />
+            <span>Привязать шаблон только к серверу «{activeServerName}»</span>
+          </label>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="md:col-span-2">

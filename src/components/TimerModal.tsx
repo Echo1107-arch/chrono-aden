@@ -28,6 +28,7 @@ import type {
   Character,
   CustomAudioMeta,
   RepeatMode,
+  ServerProfile,
   TimerCategory,
   TimerItem,
   TimerScope,
@@ -39,6 +40,8 @@ interface TimerModalProps {
   open: boolean;
   editingTimer: TimerItem | null;
   initialDraft?: Partial<TimerItem> | null;
+  servers: ServerProfile[];
+  activeServer: ServerProfile;
   characters: Character[];
   customSounds: CustomAudioMeta[];
   settings: AppSettings;
@@ -52,6 +55,8 @@ export function TimerModal({
   open,
   editingTimer,
   initialDraft,
+  servers,
+  activeServer,
   characters,
   customSounds,
   settings,
@@ -59,6 +64,7 @@ export function TimerModal({
   onSave,
 }: TimerModalProps) {
   const [title, setTitle] = useState('');
+  const [serverId, setServerId] = useState(activeServer.id);
   const [category, setCategory] = useState<TimerCategory>('event');
   const [scope, setScope] = useState<TimerScope>('single');
   const [selectedCharIds, setSelectedCharIds] = useState<string[]>([]);
@@ -75,9 +81,15 @@ export function TimerModal({
 
   // Weekly schedule state
   const [weeklySlots, setWeeklySlots] = useState<WeeklySlot[]>([]);
-  const [weeklySourceTz, setWeeklySourceTz] = useState<string>(settings.serverTimezone);
+  const [weeklySourceTz, setWeeklySourceTz] = useState<string>(activeServer.defaultTimezone);
   const [builderDays, setBuilderDays] = useState<number[]>([1, 3, 5]);
   const [builderTime, setBuilderTime] = useState('20:00');
+
+  const targetServer = servers.find((s) => s.id === serverId) ?? activeServer;
+  const serverCharacters = useMemo(
+    () => characters.filter((c) => c.serverId === targetServer.id),
+    [characters, targetServer.id],
+  );
 
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('none');
   const [customRepeatHours, setCustomRepeatHours] = useState(4);
@@ -94,16 +106,23 @@ export function TimerModal({
     setCustomLeadInput('');
 
     const source = editingTimer ?? initialDraft;
+    const initSrv =
+      servers.find((s) => s.id === source?.serverId) ?? activeServer;
+    const initChars = characters.filter((c) => c.serverId === initSrv.id);
+    setServerId(initSrv.id);
+
     if (source) {
       setTitle(source.title ?? '');
       setCategory(source.category ?? 'event');
       const fallbackScope: TimerScope =
-        characters.length === 0 ? 'global' : (source.scope ?? 'single');
+        initChars.length === 0 ? 'global' : (source.scope ?? 'single');
       setScope(fallbackScope);
       if (source.characterIds && source.characterIds.length > 0) {
-        setSelectedCharIds(source.characterIds);
-      } else if (fallbackScope === 'single' && characters[0]) {
-        setSelectedCharIds([characters[0].id]);
+        setSelectedCharIds(
+          source.characterIds.filter((id) => initChars.some((c) => c.id === id)),
+        );
+      } else if (fallbackScope === 'single' && initChars[0]) {
+        setSelectedCharIds([initChars[0].id]);
       } else {
         setSelectedCharIds([]);
       }
@@ -115,20 +134,20 @@ export function TimerModal({
         setWeeklySourceTz(
           source.weeklySchedule.timezoneMode === 'local'
             ? 'local'
-            : (source.weeklySchedule.sourceTimezone ?? settings.serverTimezone),
+            : (source.weeklySchedule.sourceTimezone ?? initSrv.defaultTimezone),
         );
         setBuilderDays(Array.from(new Set(cleaned.map((s) => s.weekday))));
         setBuilderTime(cleaned[0]?.time ?? '20:00');
       } else if (editingTimer) {
         setTimeMode('exact');
         setWeeklySlots([]);
-        setWeeklySourceTz(settings.serverTimezone);
+        setWeeklySourceTz(initSrv.defaultTimezone);
         setBuilderDays([1, 3, 5]);
         setBuilderTime('20:00');
       } else {
         setTimeMode('duration');
         setWeeklySlots([]);
-        setWeeklySourceTz(settings.serverTimezone);
+        setWeeklySourceTz(initSrv.defaultTimezone);
         setBuilderDays([1, 3, 5]);
         setBuilderTime('20:00');
       }
@@ -164,8 +183,8 @@ export function TimerModal({
     } else {
       setTitle('');
       setCategory('event');
-      setScope(characters.length > 0 ? 'multi' : 'global');
-      setSelectedCharIds(characters.slice(0, 1).map((c) => c.id));
+      setScope(initChars.length > 0 ? 'multi' : 'global');
+      setSelectedCharIds(initChars.slice(0, 1).map((c) => c.id));
       setTimeMode('weekly');
       setDays(0);
       setHours(1);
@@ -173,7 +192,7 @@ export function TimerModal({
       setSeconds(0);
       setExactDateTime(formatDateTimeLocal(Date.now() + 3600 * 1000));
       setWeeklySlots(buildSlotsFromDaysAndTimes([1, 3, 5], ['20:00']));
-      setWeeklySourceTz(settings.serverTimezone);
+      setWeeklySourceTz(initSrv.defaultTimezone);
       setBuilderDays([1, 3, 5]);
       setBuilderTime('20:00');
       setRepeatMode('weekly_schedule');
@@ -183,7 +202,7 @@ export function TimerModal({
       setAlertEnabled(true);
       setNotes('');
     }
-  }, [open, editingTimer, initialDraft, characters, settings.defaultLeadMinutes, settings.serverTimezone]);
+  }, [open, editingTimer, initialDraft, characters, servers, activeServer, settings.defaultLeadMinutes]);
 
   const previewOccurrences = useMemo(() => {
     if (timeMode !== 'weekly' || weeklySlots.length === 0) return [];
@@ -286,7 +305,7 @@ export function TimerModal({
       setError('Укажите название события или предмета.');
       return;
     }
-    if (scope !== 'global' && characters.length > 0 && selectedCharIds.length === 0) {
+    if (scope !== 'global' && serverCharacters.length > 0 && selectedCharIds.length === 0) {
       setError('Выберите хотя бы одного персонажа или переключите охват на «Все / Глобально».');
       return;
     }
@@ -356,10 +375,14 @@ export function TimerModal({
 
     const result: TimerItem = {
       id: editingTimer ? editingTimer.id : createId('tmr'),
+      serverId: targetServer.id,
       title: cleanTitle.slice(0, 80),
       category,
-      scope: characters.length === 0 ? 'global' : scope,
-      characterIds: scope === 'global' ? [] : selectedCharIds,
+      scope: serverCharacters.length === 0 ? 'global' : scope,
+      characterIds:
+        scope === 'global'
+          ? []
+          : selectedCharIds.filter((id) => serverCharacters.some((c) => c.id === id)),
       targetTimeMs,
       durationSec:
         editingTimer && timeMode === 'exact'
@@ -444,11 +467,39 @@ export function TimerModal({
             </div>
           </div>
 
+          {servers.length > 1 && (
+            <div>
+              <label className="block text-xs font-medium text-[#9BA6B8] mb-1.5">
+                Сервер события
+              </label>
+              <select
+                value={targetServer.id}
+                onChange={(e) => {
+                  const nextSrv = servers.find((s) => s.id === e.target.value);
+                  if (!nextSrv) return;
+                  setServerId(nextSrv.id);
+                  const nextChars = characters.filter((c) => c.serverId === nextSrv.id);
+                  setSelectedCharIds((prev) =>
+                    prev.filter((id) => nextChars.some((c) => c.id === id)),
+                  );
+                  if (nextChars.length === 0) setScope('global');
+                }}
+                className="w-full px-3 py-2 text-sm bg-[#0C0F14] border border-[#283344] rounded-md text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
+              >
+                {servers.map((srv) => (
+                  <option key={srv.id} value={srv.id}>
+                    {srv.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* Scope & Multi-Character Selection */}
           <div className="space-y-3 pt-1">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-xs font-medium text-[#9BA6B8]">
-                Назначение персонажам
+                Назначение персонажам ({targetServer.name})
               </label>
               <div className="inline-flex p-0.5 bg-[#0C0F14] border border-[#232C3A] rounded-md">
                 {(
@@ -467,7 +518,7 @@ export function TimerModal({
                         setSelectedCharIds([selectedCharIds[0]]);
                       }
                       if (item.id === 'multi' && selectedCharIds.length === 0) {
-                        setSelectedCharIds(characters.map((c) => c.id));
+                        setSelectedCharIds(serverCharacters.map((c) => c.id));
                       }
                     }}
                     className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
@@ -482,10 +533,10 @@ export function TimerModal({
               </div>
             </div>
 
-            {scope !== 'global' && characters.length > 0 && (
+            {scope !== 'global' && serverCharacters.length > 0 && (
               <div className="space-y-2">
                 <div className="flex flex-wrap gap-2">
-                  {characters.map((ch) => {
+                  {serverCharacters.map((ch) => {
                     const checked = selectedCharIds.includes(ch.id);
                     return (
                       <button
@@ -509,11 +560,11 @@ export function TimerModal({
                     );
                   })}
                 </div>
-                {scope === 'multi' && characters.length > 1 && (
+                {scope === 'multi' && serverCharacters.length > 1 && (
                   <div className="flex items-center gap-3 text-xs">
                     <button
                       type="button"
-                      onClick={() => setSelectedCharIds(characters.map((c) => c.id))}
+                      onClick={() => setSelectedCharIds(serverCharacters.map((c) => c.id))}
                       className="text-[#D4A14A] hover:underline"
                     >
                       Выбрать всех

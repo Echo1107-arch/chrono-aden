@@ -21,4 +21,13 @@ contextBridge.exposeInMainWorld('adenDesktop', {
   saveCredentials: (payload) => ipcRenderer.invoke('aden:save-credentials', payload),
   deleteCredentials: (charId) => ipcRenderer.invoke('aden:delete-credentials', charId),
   openCabinetWindow: (payload) => ipcRenderer.invoke('aden:open-cabinet', payload),
+  toggleWidget: (show) => ipcRenderer.invoke('aden:toggle-widget', show),
+  isWidgetOpen: () => ipcRenderer.invoke('aden:is-widget-open'),
+  onWidgetDataUpdated: (callback) => {
+    const listener = (_event, rawJson) => callback(rawJson);
+    ipcRenderer.on('aden:widget-data', listener);
+    return () => {
+      ipcRenderer.removeListener('aden:widget-data', listener);
+    };
+  },
 });

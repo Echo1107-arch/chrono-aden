@@ -410,6 +410,126 @@ export function SoundsView({
           </div>
         )}
       </section>
+
+      {/* Configurable Boost Highlight Thresholds */}
+      <section className="bg-[#131820] border border-[#232C3A] rounded-lg p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h3 className="text-base font-display font-semibold text-[#F1F5F9]">
+              Пороги подсветки ПА и бонусов
+            </h3>
+            <p className="text-xs text-[#8C98AB] mt-0.5">
+              Когда до окончания премиума или дополнительного бонуса остаётся меньше указанного времени, он подсвечивается в «Обзоре» и на карточках персонажей.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5 shrink-0">
+            {[
+              { label: '3 дн. / 24 ч / 1 ч', w: 72, u: 24, c: 1 },
+              { label: '7 дн. / 2 дн. / 6 ч', w: 168, u: 48, c: 6 },
+              { label: '24 ч / 6 ч / 1 ч', w: 24, u: 6, c: 1 },
+            ].map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({
+                    boostWarningHours: p.w,
+                    boostUrgentHours: p.u,
+                    boostCriticalHours: p.c,
+                  })
+                }
+                className="px-2.5 py-1 text-[11px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#CBD5E1] rounded transition-colors"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <label className="block bg-[#0C0F14] border border-[#5C4918] rounded-md p-3.5 space-y-1.5">
+            <span className="flex items-center justify-between text-xs font-medium text-[#FBBF24]">
+              <span>Жёлтый (предупреждение)</span>
+              <span className="font-mono tabular-nums">
+                {settings.boostWarningHours >= 24 && settings.boostWarningHours % 24 === 0
+                  ? `${settings.boostWarningHours / 24} дн.`
+                  : `${settings.boostWarningHours} ч`}
+              </span>
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={720}
+              step={1}
+              value={settings.boostWarningHours}
+              onChange={(e) => {
+                const next = Math.max(1, Math.min(720, Number(e.target.value) || 72));
+                onUpdateSettings({
+                  boostWarningHours: next,
+                  boostUrgentHours: Math.min(settings.boostUrgentHours, next),
+                  boostCriticalHours: Math.min(settings.boostCriticalHours, next),
+                });
+              }}
+              className="w-full px-3 py-1.5 text-sm font-mono tabular-nums bg-[#131820] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#FBBF24]"
+            />
+            <span className="block text-[10px] text-[#7E8B9E]">Часов до окончания</span>
+          </label>
+
+          <label className="block bg-[#0C0F14] border border-[#6B3A1B] rounded-md p-3.5 space-y-1.5">
+            <span className="flex items-center justify-between text-xs font-medium text-[#FB923C]">
+              <span>Оранжевый (скоро)</span>
+              <span className="font-mono tabular-nums">
+                {settings.boostUrgentHours >= 24 && settings.boostUrgentHours % 24 === 0
+                  ? `${settings.boostUrgentHours / 24} дн.`
+                  : `${settings.boostUrgentHours} ч`}
+              </span>
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={720}
+              step={1}
+              value={settings.boostUrgentHours}
+              onChange={(e) => {
+                const next = Math.max(1, Math.min(720, Number(e.target.value) || 24));
+                onUpdateSettings({
+                  boostUrgentHours: next,
+                  boostWarningHours: Math.max(settings.boostWarningHours, next),
+                  boostCriticalHours: Math.min(settings.boostCriticalHours, next),
+                });
+              }}
+              className="w-full px-3 py-1.5 text-sm font-mono tabular-nums bg-[#131820] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#FB923C]"
+            />
+            <span className="block text-[10px] text-[#7E8B9E]">Часов до окончания</span>
+          </label>
+
+          <label className="block bg-[#0C0F14] border border-[#5B252B] rounded-md p-3.5 space-y-1.5">
+            <span className="flex items-center justify-between text-xs font-medium text-[#F87171]">
+              <span>Красный (критично)</span>
+              <span className="font-mono tabular-nums">
+                {settings.boostCriticalHours} ч
+              </span>
+            </span>
+            <input
+              type="number"
+              min={0.5}
+              max={168}
+              step={0.5}
+              value={settings.boostCriticalHours}
+              onChange={(e) => {
+                const next = Math.max(0.5, Math.min(168, Number(e.target.value) || 1));
+                onUpdateSettings({
+                  boostCriticalHours: next,
+                  boostUrgentHours: Math.max(settings.boostUrgentHours, next),
+                  boostWarningHours: Math.max(settings.boostWarningHours, next),
+                });
+              }}
+              className="w-full px-3 py-1.5 text-sm font-mono tabular-nums bg-[#131820] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#F87171]"
+            />
+            <span className="block text-[10px] text-[#7E8B9E]">Часов до окончания</span>
+          </label>
+        </div>
+      </section>
     </div>
   );
 }

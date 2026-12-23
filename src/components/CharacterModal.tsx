@@ -3,10 +3,11 @@ import { Crown, Eye, EyeOff, Gem, KeyRound, Volume2, X } from 'lucide-react';
 import {
   BUILT_IN_SOUNDS,
   CHARACTER_COLORS,
+  CHRONICLE_SHORT_LABELS,
   CREST_OPTIONS,
-  L2_CLASSES,
+  getClassesForChronicle,
 } from '../constants';
-import { createId, formatDateTimeLocal } from '../lib/format';
+import { createId, formatDateTimeLocal, getCharacterBoost } from '../lib/format';
 import { formatDateTimeInTz } from '../lib/schedule';
 import { playSound } from '../lib/soundEngine';
 import { isDesktopApp } from '../lib/storage';
@@ -16,12 +17,15 @@ import type {
   CharacterSoundSetting,
   CrestKey,
   CustomAudioMeta,
+  ServerProfile,
 } from '../types';
 import { CharacterEmblem } from './CharacterEmblem';
 
 interface CharacterModalProps {
   open: boolean;
   editingCharacter: Character | null;
+  servers: ServerProfile[];
+  activeServer: ServerProfile;
   customSounds: CustomAudioMeta[];
   displayTimezone?: string;
   onClose: () => void;
@@ -40,6 +44,8 @@ function msToDurationParts(ms: number): { days: number; hours: number; minutes: 
 export function CharacterModal({
   open,
   editingCharacter,
+  servers,
+  activeServer,
   customSounds,
   displayTimezone = 'local',
   onClose,
@@ -48,7 +54,7 @@ export function CharacterModal({
 }: CharacterModalProps) {
   const desktopAvailable = isDesktopApp();
   const [name, setName] = useState('');
-  const [server, setServer] = useState('Cadmus');
+  const [serverId, setServerId] = useState(activeServer.id);
   const [charClass, setCharClass] = useState('Рыцарь Феникса');
   const [level, setLevel] = useState(85);
   const [colorHex, setColorHex] = useState(CHARACTER_COLORS[0]);
@@ -58,12 +64,11 @@ export function CharacterModal({
   const [muted, setMuted] = useState(false);
   const [paActive, setPaActive] = useState(false);
   const [paExpiry, setPaExpiry] = useState('');
-  const [runeActive, setRuneActive] = useState(false);
-  const [runeDays, setRuneDays] = useState(0);
-  const [runeHours, setRuneHours] = useState(0);
-  const [runeMinutes, setRuneMinutes] = useState(0);
+  const [bonusDrafts, setBonusDrafts] = useState<
+    Record<string, { active: boolean; dateValue: string; days: number; hours: number; minutes: number }>
+  >({});
   const [cabHasSaved, setCabHasSaved] = useState(false);
-  const [cabUrl, setCabUrl] = useState('');
+  const [cabUrl, setCabUrl] = useState(activeServer.defaultLoginUrl);
   const [cabEmail, setCabEmail] = useState('');
   const [cabPassword, setCabPassword] = useState('');
   const [cabAutoSubmit, setCabAutoSubmit] = useState(false);
@@ -73,6 +78,11 @@ export function CharacterModal({
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
 
+  const selectedServer = servers.find((s) => s.id === serverId) ?? activeServer;
+  const defaultLoginForServer = selectedServer.defaultLoginUrl;
+  const bonusDefinitions = selectedServer.bonusDefinitions ?? [];
+  const chronicleClasses = getClassesForChronicle(selectedServer.chronicle);
+
   useEffect(() => {
     if (!open) return;
     setError('');
@@ -81,8 +91,11 @@ export function CharacterModal({
     setCabSaving(false);
 
     if (editingCharacter) {
+      const targetSrv =
+        servers.find((s) => s.id === editingCharacter.serverId) ?? activeServer;
+      const targetDefs = targetSrv.bonusDefinitions ?? [];
       setName(editingCharacter.name);
-      setServer(editingCharacter.server);
+      setServerId(targetSrv.id);
       setCharClass(editingCharacter.charClass);
       setLevel(editingCharacter.level);
       setColorHex(editingCharacter.colorHex);
@@ -96,17 +109,25 @@ export function CharacterModal({
           ? formatDateTimeLocal(editingCharacter.premiumAccount.expiresAtMs)
           : '',
       );
-      setRuneActive(Boolean(editingCharacter.kingRune?.active));
-      if (editingCharacter.kingRune?.active && editingCharacter.kingRune.expiresAtMs) {
-        const parts = msToDurationParts(editingCharacter.kingRune.expiresAtMs - Date.now());
-        setRuneDays(parts.days);
-        setRuneHours(parts.hours);
-        setRuneMinutes(parts.minutes);
-      } else {
-        setRuneDays(0);
-        setRuneHours(0);
-        setRuneMinutes(0);
+      const nextDrafts: Record<
+        string,
+        { active: boolean; dateValue: string; days: number; hours: number; minutes: number }
+      > = {};
+      const now = Date.now();
+      for (const def of targetDefs) {
+        const b = getCharacterBoost(editingCharacter, def.id);
+        const isAct = Boolean(b?.active);
+        const exp = b?.expiresAtMs ?? null;
+        const parts = isAct && exp ? msToDurationParts(exp - now) : { days: 0, hours: 0, minutes: 0 };
+        nextDrafts[def.id] = {
+          active: isAct,
+          dateValue: exp ? formatDateTimeLocal(exp) : '',
+          days: parts.days,
+          hours: parts.hours,
+          minutes: parts.minutes,
+        };
       }
+      setBonusDrafts(nextDrafts);
       setNotes(editingCharacter.notes);
 
       if (desktopAvailable && window.adenDesktop) {
@@ -114,7 +135,7 @@ export function CharacterModal({
         void window.adenDesktop.getCredentialsMeta(editingCharacter.id).then((meta) => {
           if (!active) return;
           setCabHasSaved(meta.hasCredentials);
-          setCabUrl(meta.url);
+          setCabUrl(meta.url || targetSrv.defaultLoginUrl);
           setCabEmail(meta.email);
           setCabAutoSubmit(meta.autoSubmit);
           setCabEncryptionOk(meta.encryptionAvailable);
@@ -123,10 +144,19 @@ export function CharacterModal({
           active = false;
         };
       }
+      setCabUrl(targetSrv.defaultLoginUrl);
     } else {
+      const targetDefs = activeServer.bonusDefinitions ?? [];
+      const initDrafts: Record<
+        string,
+        { active: boolean; dateValue: string; days: number; hours: number; minutes: number }
+      > = {};
+      for (const def of targetDefs) {
+        initDrafts[def.id] = { active: false, dateValue: '', days: 0, hours: 0, minutes: 0 };
+      }
       setName('');
-      setServer('Cadmus');
-      setCharClass('Рыцарь Феникса');
+      setServerId(activeServer.id);
+      setCharClass(getClassesForChronicle(activeServer.chronicle)[0] ?? '');
       setLevel(85);
       setColorHex(CHARACTER_COLORS[Math.floor(Math.random() * CHARACTER_COLORS.length)]);
       setCrest('warrior');
@@ -135,25 +165,17 @@ export function CharacterModal({
       setMuted(false);
       setPaActive(false);
       setPaExpiry('');
-      setRuneActive(false);
-      setRuneDays(0);
-      setRuneHours(0);
-      setRuneMinutes(0);
+      setBonusDrafts(initDrafts);
       setCabHasSaved(false);
-      setCabUrl('');
+      setCabUrl(activeServer.defaultLoginUrl);
       setCabEmail('');
       setCabAutoSubmit(false);
       setCabEncryptionOk(true);
       setNotes('');
     }
-  }, [open, editingCharacter, desktopAvailable]);
+  }, [open, editingCharacter, desktopAvailable, activeServer, servers]);
 
   if (!open) return null;
-
-  const runeTotalMs =
-    ((Math.max(0, runeDays) * 24 + Math.max(0, runeHours)) * 60 + Math.max(0, runeMinutes)) *
-    60 *
-    1000;
 
   const extendPaInput = (addMs: number) => {
     const now = Date.now();
@@ -163,12 +185,20 @@ export function CharacterModal({
     setPaExpiry(formatDateTimeLocal(baseMs + addMs));
   };
 
-  const extendRuneDuration = (addMs: number) => {
-    const parts = msToDurationParts(runeTotalMs + addMs);
-    setRuneActive(true);
-    setRuneDays(parts.days);
-    setRuneHours(parts.hours);
-    setRuneMinutes(parts.minutes);
+  const getBonusDraft = (id: string) =>
+    bonusDrafts[id] ?? { active: false, dateValue: '', days: 0, hours: 0, minutes: 0 };
+
+  const patchBonusDraft = (
+    id: string,
+    patch: Partial<{ active: boolean; dateValue: string; days: number; hours: number; minutes: number }>,
+  ) => {
+    setBonusDrafts((prev) => ({
+      ...prev,
+      [id]: {
+        ...(prev[id] ?? { active: false, dateValue: '', days: 0, hours: 0, minutes: 0 }),
+        ...patch,
+      },
+    }));
   };
 
   const buildPaStatus = (): CharacterBoostStatus => {
@@ -181,13 +211,32 @@ export function CharacterModal({
     };
   };
 
-  const buildRuneStatus = (): CharacterBoostStatus => {
-    if (!runeActive) return { active: false, expiresAtMs: null };
-    if (runeTotalMs <= 0) return { active: true, expiresAtMs: null };
-    return {
-      active: true,
-      expiresAtMs: Date.now() + runeTotalMs,
+  const buildCustomBoosts = (): Record<string, CharacterBoostStatus> => {
+    const now = Date.now();
+    const result: Record<string, CharacterBoostStatus> = {
+      ...(editingCharacter?.customBoosts ?? {}),
     };
+    for (const def of bonusDefinitions) {
+      const d = getBonusDraft(def.id);
+      if (!d.active) {
+        result[def.id] = { active: false, expiresAtMs: null };
+        continue;
+      }
+      if (def.inputMode === 'date') {
+        const ms = d.dateValue ? new Date(d.dateValue).getTime() : NaN;
+        result[def.id] = { active: true, expiresAtMs: Number.isFinite(ms) ? ms : null };
+      } else {
+        const totalMs =
+          ((Math.max(0, d.days) * 24 + Math.max(0, d.hours)) * 60 + Math.max(0, d.minutes)) *
+          60 *
+          1000;
+        result[def.id] = {
+          active: true,
+          expiresAtMs: totalMs > 0 ? now + totalMs : null,
+        };
+      }
+    }
+    return result;
   };
 
   const handleClearCabinetCreds = async () => {
@@ -195,7 +244,7 @@ export function CharacterModal({
     setCabSaving(true);
     await window.adenDesktop.deleteCredentials(editingCharacter.id);
     setCabHasSaved(false);
-    setCabUrl('');
+    setCabUrl(defaultLoginForServer);
     setCabEmail('');
     setCabPassword('');
     setCabAutoSubmit(false);
@@ -215,13 +264,15 @@ export function CharacterModal({
     const wantsSaveCreds =
       desktopAvailable &&
       Boolean(window.adenDesktop) &&
-      (cabUrl.trim() || cabEmail.trim() || cabPassword.length > 0);
+      (cabEmail.trim().length > 0 ||
+        cabPassword.length > 0 ||
+        (cabHasSaved && cabUrl.trim().length > 0));
 
     if (wantsSaveCreds && window.adenDesktop) {
       setCabSaving(true);
       const res = await window.adenDesktop.saveCredentials({
         charId,
-        url: cabUrl.trim(),
+        url: cabUrl.trim() || defaultLoginForServer,
         email: cabEmail.trim(),
         password: cabPassword || undefined,
         autoSubmit: cabAutoSubmit,
@@ -234,11 +285,18 @@ export function CharacterModal({
       onCredentialsChanged?.();
     }
 
+    const customBoosts = buildCustomBoosts();
+    const syncedKingRune = customBoosts.king_rune ?? editingCharacter?.kingRune ?? {
+      active: false,
+      expiresAtMs: null,
+    };
+
     const result: Character = {
       id: charId,
+      serverId: selectedServer.id,
       name: cleanName.slice(0, 40),
-      server: server.trim().slice(0, 40),
-      charClass: charClass.trim().slice(0, 40),
+      server: selectedServer.name,
+      charClass: charClass.trim().slice(0, 80),
       level: Math.max(1, Math.min(140, Math.round(level) || 80)),
       colorHex,
       crest,
@@ -246,7 +304,8 @@ export function CharacterModal({
       volume: Math.max(0, Math.min(100, volume)),
       muted,
       premiumAccount: buildPaStatus(),
-      kingRune: buildRuneStatus(),
+      kingRune: syncedKingRune,
+      customBoosts,
       notes: notes.trim().slice(0, 300),
       createdAtMs: editingCharacter ? editingCharacter.createdAtMs : Date.now(),
     };
@@ -303,26 +362,40 @@ export function CharacterModal({
           <div className="grid grid-cols-3 gap-3">
             <div className="col-span-1">
               <label className="block text-xs font-medium text-[#9BA6B8] mb-1.5">Сервер</label>
-              <input
-                type="text"
-                value={server}
-                onChange={(e) => setServer(e.target.value)}
-                maxLength={40}
-                className="w-full px-3 py-2 text-sm bg-[#0C0F14] border border-[#283344] rounded-md text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
-              />
+              <select
+                value={selectedServer.id}
+                onChange={(e) => {
+                  const nextSrv = servers.find((s) => s.id === e.target.value);
+                  if (!nextSrv) return;
+                  const prevDefault = selectedServer.defaultLoginUrl;
+                  setServerId(nextSrv.id);
+                  if (!cabHasSaved && (!cabUrl.trim() || cabUrl === prevDefault)) {
+                    setCabUrl(nextSrv.defaultLoginUrl);
+                  }
+                }}
+                className="w-full px-2.5 py-2 text-sm bg-[#0C0F14] border border-[#283344] rounded-md text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
+              >
+                {servers.map((srv) => (
+                  <option key={srv.id} value={srv.id}>
+                    {srv.name}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className="col-span-1">
-              <label className="block text-xs font-medium text-[#9BA6B8] mb-1.5">Класс</label>
+              <label className="block text-xs font-medium text-[#9BA6B8] mb-1.5 truncate">
+                Класс ({CHRONICLE_SHORT_LABELS[selectedServer.chronicle === 'essence' ? 'essence' : 'main']})
+              </label>
               <input
                 type="text"
                 list="l2-class-list"
                 value={charClass}
                 onChange={(e) => setCharClass(e.target.value)}
-                maxLength={40}
+                maxLength={80}
                 className="w-full px-3 py-2 text-sm bg-[#0C0F14] border border-[#283344] rounded-md text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
               />
               <datalist id="l2-class-list">
-                {L2_CLASSES.map((c) => (
+                {chronicleClasses.map((c) => (
                   <option key={c} value={c} />
                 ))}
               </datalist>
@@ -447,7 +520,9 @@ export function CharacterModal({
 
           <div className="space-y-3 pt-2 border-t border-[#202936]">
             <label className="block text-xs font-medium text-[#9BA6B8]">
-              Премиум аккаунт и руны королей
+              {bonusDefinitions.length > 0
+                ? 'Премиум аккаунт и временные бонусы'
+                : 'Премиум аккаунт (ПА)'}
             </label>
 
             {/* Premium Account */}
@@ -508,112 +583,175 @@ export function CharacterModal({
               )}
             </div>
 
-            {/* King's Runes (remaining duration) */}
-            <div className="bg-[#0C0F14] border border-[#232C3A] rounded-md p-3 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="flex items-center gap-2 text-xs font-medium text-[#E6E9EF] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={runeActive}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setRuneActive(next);
-                      if (next && runeTotalMs === 0) {
-                        setRuneDays(7);
-                        setRuneHours(0);
-                        setRuneMinutes(0);
-                      }
-                    }}
-                    className="accent-[#D4A14A]"
-                  />
-                  <Gem className="w-3.5 h-3.5 text-[#5B8DEF]" />
-                  <span>Руны королей</span>
-                </label>
-                {runeActive && runeTotalMs > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRuneDays(0);
-                      setRuneHours(0);
-                      setRuneMinutes(0);
-                    }}
-                    className="text-[11px] text-[#7E8B9E] hover:text-[#CBD5E1] transition-colors"
-                  >
-                    Без срока
-                  </button>
-                )}
-              </div>
-              {runeActive && (
-                <div className="space-y-2">
-                  <div className="grid grid-cols-3 gap-2">
-                    <label className="block space-y-1">
-                      <span className="text-[10px] text-[#7E8B9E]">Дни</span>
+            {/* Dynamic server-configured temporary bonuses */}
+            {bonusDefinitions.map((def) => {
+              const d = getBonusDraft(def.id);
+              const totalMs =
+                ((Math.max(0, d.days) * 24 + Math.max(0, d.hours)) * 60 + Math.max(0, d.minutes)) *
+                60 *
+                1000;
+              return (
+                <div
+                  key={def.id}
+                  className="bg-[#0C0F14] border border-[#232C3A] rounded-md p-3 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex items-center gap-2 text-xs font-medium text-[#E6E9EF] cursor-pointer">
                       <input
-                        type="number"
-                        min={0}
-                        max={365}
-                        value={runeDays}
-                        onChange={(e) =>
-                          setRuneDays(Math.max(0, Math.min(365, Math.floor(Number(e.target.value) || 0))))
-                        }
-                        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#131820] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
+                        type="checkbox"
+                        checked={d.active}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          if (next && def.inputMode === 'date' && !d.dateValue) {
+                            patchBonusDraft(def.id, {
+                              active: true,
+                              dateValue: formatDateTimeLocal(Date.now() + def.quickDays * 86400 * 1000),
+                            });
+                          } else if (next && def.inputMode === 'duration' && totalMs === 0) {
+                            patchBonusDraft(def.id, { active: true, days: 7, hours: 0, minutes: 0 });
+                          } else {
+                            patchBonusDraft(def.id, { active: next });
+                          }
+                        }}
+                        className="accent-[#D4A14A]"
                       />
+                      <Gem className="w-3.5 h-3.5 shrink-0" style={{ color: def.colorHex }} />
+                      <span>{def.label}</span>
                     </label>
-                    <label className="block space-y-1">
-                      <span className="text-[10px] text-[#7E8B9E]">Часы</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={23}
-                        value={runeHours}
-                        onChange={(e) =>
-                          setRuneHours(Math.max(0, Math.min(23, Math.floor(Number(e.target.value) || 0))))
+                    {d.active && (def.inputMode === 'date' ? Boolean(d.dateValue) : totalMs > 0) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchBonusDraft(def.id, { dateValue: '', days: 0, hours: 0, minutes: 0 })
                         }
-                        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#131820] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-[10px] text-[#7E8B9E]">Минуты</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={59}
-                        value={runeMinutes}
-                        onChange={(e) =>
-                          setRuneMinutes(Math.max(0, Math.min(59, Math.floor(Number(e.target.value) || 0))))
-                        }
-                        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#131820] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
-                      />
-                    </label>
+                        className="text-[11px] text-[#7E8B9E] hover:text-[#CBD5E1] transition-colors"
+                      >
+                        Без срока
+                      </button>
+                    )}
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap gap-1.5">
-                      {[
-                        { label: '+1ч', ms: 3600 * 1000 },
-                        { label: '+5ч', ms: 5 * 3600 * 1000 },
-                        { label: '+1д', ms: 86400 * 1000 },
-                        { label: '+7д', ms: 7 * 86400 * 1000 },
-                        { label: '+30д', ms: 30 * 86400 * 1000 },
-                      ].map((preset) => (
-                        <button
-                          key={preset.label}
-                          type="button"
-                          onClick={() => extendRuneDuration(preset.ms)}
-                          className="px-2 py-1 text-[11px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#CBD5E1] rounded transition-colors"
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
+
+                  {d.active && def.inputMode === 'date' && (
+                    <div className="space-y-2">
+                      <input
+                        type="datetime-local"
+                        value={d.dateValue}
+                        onChange={(e) => patchBonusDraft(def.id, { dateValue: e.target.value })}
+                        className="w-full px-3 py-1.5 text-xs font-mono tabular-nums bg-[#131820] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
+                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        {[1, 7, 14, def.quickDays]
+                          .filter((v, i, arr) => arr.indexOf(v) === i)
+                          .map((daysVal) => (
+                            <button
+                              key={daysVal}
+                              type="button"
+                              onClick={() => {
+                                const now = Date.now();
+                                const parsed = d.dateValue ? new Date(d.dateValue).getTime() : NaN;
+                                const base =
+                                  def.quickMode === 'add' && Number.isFinite(parsed) && parsed > now
+                                    ? parsed
+                                    : now;
+                                patchBonusDraft(def.id, {
+                                  dateValue: formatDateTimeLocal(base + daysVal * 86400 * 1000),
+                                });
+                              }}
+                              className="px-2 py-1 text-[11px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#CBD5E1] rounded transition-colors"
+                            >
+                              {def.quickMode === 'add' ? `+${daysVal}д` : `${daysVal}д`}
+                            </button>
+                          ))}
+                      </div>
                     </div>
-                  </div>
-                  <p className="text-[11px] font-mono tabular-nums text-[#6F7E94]">
-                    {runeTotalMs > 0
-                      ? `Истечёт: ${formatDateTimeInTz(Date.now() + runeTotalMs, displayTimezone)}`
-                      : 'Без срока окончания'}
-                  </p>
+                  )}
+
+                  {d.active && def.inputMode === 'duration' && (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-3 gap-2">
+                        <label className="block space-y-1">
+                          <span className="text-[10px] text-[#7E8B9E]">Дни</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={365}
+                            value={d.days}
+                            onChange={(e) =>
+                              patchBonusDraft(def.id, {
+                                days: Math.max(0, Math.min(365, Math.floor(Number(e.target.value) || 0))),
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#131820] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[10px] text-[#7E8B9E]">Часы</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={23}
+                            value={d.hours}
+                            onChange={(e) =>
+                              patchBonusDraft(def.id, {
+                                hours: Math.max(0, Math.min(23, Math.floor(Number(e.target.value) || 0))),
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#131820] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[10px] text-[#7E8B9E]">Минуты</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={59}
+                            value={d.minutes}
+                            onChange={(e) =>
+                              patchBonusDraft(def.id, {
+                                minutes: Math.max(0, Math.min(59, Math.floor(Number(e.target.value) || 0))),
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#131820] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          { label: '+1ч', ms: 3600 * 1000 },
+                          { label: '+5ч', ms: 5 * 3600 * 1000 },
+                          { label: '+1д', ms: 86400 * 1000 },
+                          { label: '+7д', ms: 7 * 86400 * 1000 },
+                          {
+                            label: def.quickMode === 'add' ? `+${def.quickDays}д` : `${def.quickDays}д`,
+                            ms: def.quickDays * 86400 * 1000,
+                            replace: def.quickMode === 'set',
+                          },
+                        ].map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => {
+                              const parts = msToDurationParts(
+                                'replace' in preset && preset.replace ? preset.ms : totalMs + preset.ms,
+                              );
+                              patchBonusDraft(def.id, parts);
+                            }}
+                            className="px-2 py-1 text-[11px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#CBD5E1] rounded transition-colors"
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-[11px] font-mono tabular-nums text-[#6F7E94]">
+                        {totalMs > 0
+                          ? `Истечёт: ${formatDateTimeInTz(Date.now() + totalMs, displayTimezone)}`
+                          : 'Без срока окончания'}
+                      </p>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              );
+            })}
           </div>
 
           <div className="space-y-3 pt-2 border-t border-[#202936]">
@@ -652,7 +790,7 @@ export function CharacterModal({
                     type="url"
                     value={cabUrl}
                     onChange={(e) => setCabUrl(e.target.value)}
-                    placeholder="https://arcaneworld.net/login"
+                    placeholder={defaultLoginForServer}
                     autoComplete="off"
                     className="w-full px-3 py-1.5 text-xs bg-[#131820] border border-[#283344] rounded text-[#F1F5F9] placeholder-[#526075] focus:outline-none focus:border-[#D4A14A]"
                   />

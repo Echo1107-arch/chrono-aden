@@ -14,16 +14,23 @@ import {
   X,
 } from 'lucide-react';
 import { CharacterEmblem } from '../components/CharacterEmblem';
-import { formatCountdown, getBoostUrgency, resolveSoundLabel } from '../lib/format';
+import {
+  formatCountdown,
+  getBoostUrgency,
+  getCharacterBoost,
+  resolveSoundLabel,
+  type BoostThresholds,
+} from '../lib/format';
 import { formatDateTimeInTz } from '../lib/schedule';
 import type {
   Character,
   CharacterBoostStatus,
   CustomAudioMeta,
+  ServerBonusDefinition,
   TimerItem,
 } from '../types';
 
-export type CharacterBoostKind = 'premiumAccount' | 'kingRune';
+export type CharacterBoostKind = string;
 type CharacterLayoutMode = 'full' | 'compact' | 'list';
 
 const LAYOUT_STORAGE_KEY = 'aden_characters_layout_v1';
@@ -51,6 +58,8 @@ interface CharactersViewProps {
   characters: Character[];
   timers: TimerItem[];
   customSounds: CustomAudioMeta[];
+  bonusDefinitions: ServerBonusDefinition[];
+  boostThresholds: BoostThresholds;
   onAddCharacter: () => void;
   onEditCharacter: (character: Character) => void;
   onDeleteCharacter: (charId: string) => void;
@@ -70,9 +79,9 @@ interface CharactersViewProps {
 
 const BOOST_COLOR_MAP = {
   active: 'text-[#34D399]',
-  warning: 'text-[#FBBF24]', // < 3 дней — жёлтый
-  urgent: 'text-[#FB923C]', // < 24 ч — оранжевый
-  critical: 'text-[#F87171]', // < 1 ч — красный
+  warning: 'text-[#FBBF24]', // жёлтый
+  urgent: 'text-[#FB923C]', // оранжевый
+  critical: 'text-[#F87171]', // красный
   expired: 'text-[#F87171]', // истёк — красный
   none: 'text-[#64748B]',
 };
@@ -92,6 +101,7 @@ function BoostStatusRow({
   boost,
   nowMs,
   displayTimezone,
+  thresholds,
   presets,
   onExtend,
   onClear,
@@ -101,11 +111,12 @@ function BoostStatusRow({
   boost: CharacterBoostStatus | undefined;
   nowMs: number;
   displayTimezone: string;
+  thresholds: BoostThresholds;
   presets: { label: string; ms: number; title?: string }[];
   onExtend: (extraMs: number) => void;
   onClear: () => void;
 }) {
-  const urgency = getBoostUrgency(boost, nowMs);
+  const urgency = getBoostUrgency(boost, nowMs, thresholds);
   const colorClass = BOOST_COLOR_MAP[urgency];
   const isActive = Boolean(boost?.active);
   const expiresAtMs = isActive ? boost?.expiresAtMs ?? null : null;
@@ -186,6 +197,8 @@ export function CharactersView({
   characters,
   timers,
   customSounds,
+  bonusDefinitions,
+  boostThresholds,
   onAddCharacter,
   onEditCharacter,
   onDeleteCharacter,
@@ -212,7 +225,9 @@ export function CharactersView({
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <p className="text-sm text-[#9BA6B8] max-w-2xl">
-          Управляйте профилями окон, отдельными звуками, а также следите за сроком действия премиум аккаунта и рун королей для каждого персонажа.
+          {bonusDefinitions.length > 0
+            ? 'Управляйте профилями окон, отдельными звуками, а также следите за сроком действия премиум аккаунта и дополнительных бонусов сервера.'
+            : 'Управляйте профилями окон, отдельными звуками и сроком действия премиум аккаунта для каждого персонажа.'}
         </p>
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {characters.length > 0 && (
@@ -259,7 +274,9 @@ export function CharactersView({
         <div className="border border-dashed border-[#2A3546] rounded-lg bg-[#131820]/60 p-10 text-center">
           <p className="text-sm text-[#CBD5E1]">Список персонажей пуст.</p>
           <p className="text-xs text-[#8C98AB] mt-1">
-            Создайте профили ваших персонажей для раздельных звуков, учёта ПА, рун королей и фильтрации таймеров.
+            {bonusDefinitions.length > 0
+              ? 'Создайте профили ваших персонажей для раздельных звуков, учёта ПА, бонусов и фильтрации таймеров.'
+              : 'Создайте профили ваших персонажей для раздельных звуков, учёта ПА и фильтрации таймеров.'}
           </p>
           <button
             type="button"
@@ -319,7 +336,7 @@ export function CharactersView({
                   </button>
                 </div>
 
-                {/* Premium Account & King's Runes */}
+                {/* Premium Account & Custom Server Bonuses */}
                 <div className="space-y-2">
                   <BoostStatusRow
                     label="Премиум аккаунт"
@@ -327,6 +344,7 @@ export function CharactersView({
                     boost={ch.premiumAccount}
                     nowMs={nowMs}
                     displayTimezone={displayTimezone}
+                    thresholds={boostThresholds}
                     presets={[
                       {
                         label: '+30д',
@@ -339,24 +357,42 @@ export function CharactersView({
                     }
                     onClear={() => onClearBoost(ch.id, 'premiumAccount')}
                   />
-                  <BoostStatusRow
-                    label="Руны королей"
-                    icon={<Gem className="w-3.5 h-3.5 text-[#5B8DEF] shrink-0" />}
-                    boost={ch.kingRune}
-                    nowMs={nowMs}
-                    displayTimezone={displayTimezone}
-                    presets={[
-                      {
-                        label: '30д',
-                        ms: 30 * 86400 * 1000,
-                        title: 'Заменить срок рун на 30 дней от текущего времени',
-                      },
-                    ]}
-                    onExtend={(extraMs) =>
-                      onExtendBoost(ch.id, 'kingRune', extraMs, 'set')
-                    }
-                    onClear={() => onClearBoost(ch.id, 'kingRune')}
-                  />
+                  {bonusDefinitions.map((def) => {
+                    const boost = getCharacterBoost(ch, def.id);
+                    const quickDays = Math.max(1, def.quickDays || 30);
+                    const quickLabel = def.quickMode === 'add' ? `+${quickDays}д` : `${quickDays}д`;
+                    const quickTitle =
+                      def.quickMode === 'add'
+                        ? `Добавить ${quickDays} дн. к «${def.label}»`
+                        : `Установить срок «${def.label}» на ${quickDays} дн. от текущего времени`;
+                    return (
+                      <BoostStatusRow
+                        key={def.id}
+                        label={def.label}
+                        icon={
+                          <Gem
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={{ color: def.colorHex || '#5B8DEF' }}
+                          />
+                        }
+                        boost={boost}
+                        nowMs={nowMs}
+                        displayTimezone={displayTimezone}
+                        thresholds={boostThresholds}
+                        presets={[
+                          {
+                            label: quickLabel,
+                            ms: quickDays * 86400 * 1000,
+                            title: quickTitle,
+                          },
+                        ]}
+                        onExtend={(extraMs) =>
+                          onExtendBoost(ch.id, def.id, extraMs, def.quickMode)
+                        }
+                        onClear={() => onClearBoost(ch.id, def.id)}
+                      />
+                    );
+                  })}
                 </div>
 
                 {ch.notes && (
@@ -444,10 +480,8 @@ export function CharactersView({
                 t.status === 'active' &&
                 (t.scope === 'global' || t.characterIds.includes(ch.id)),
             ).length;
-            const paUrg = getBoostUrgency(ch.premiumAccount, nowMs);
-            const runeUrg = getBoostUrgency(ch.kingRune, nowMs);
+            const paUrg = getBoostUrgency(ch.premiumAccount, nowMs, boostThresholds);
             const paActive = Boolean(ch.premiumAccount?.active);
-            const runeActive = Boolean(ch.kingRune?.active);
 
             return (
               <article
@@ -515,34 +549,50 @@ export function CharactersView({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="inline-flex items-center gap-1.5 text-[#9BA6B8] shrink-0">
-                      <Gem className="w-3 h-3 text-[#5B8DEF]" />
-                      <span>Руны</span>
-                    </span>
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className={`font-mono font-semibold tabular-nums text-[11px] truncate ${BOOST_COLOR_MAP[runeUrg]}`}
-                        title={
-                          runeActive && ch.kingRune?.expiresAtMs
-                            ? `до ${formatDateTimeInTz(ch.kingRune.expiresAtMs, displayTimezone)}`
-                            : undefined
-                        }
-                      >
-                        {formatBoostShort(ch.kingRune, nowMs)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onExtendBoost(ch.id, 'kingRune', 30 * 86400 * 1000, 'set')
-                        }
-                        className="px-1 py-0.5 text-[10px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2A3546] text-[#CBD5E1] rounded transition-colors shrink-0"
-                        title="Заменить срок рун на 30 дней от текущего времени"
-                      >
-                        30д
-                      </button>
-                    </div>
-                  </div>
+                  {bonusDefinitions.map((def) => {
+                    const boost = getCharacterBoost(ch, def.id);
+                    const urg = getBoostUrgency(boost, nowMs, boostThresholds);
+                    const isActive = Boolean(boost?.active);
+                    const quickDays = Math.max(1, def.quickDays || 30);
+                    const quickLabel = def.quickMode === 'add' ? `+${quickDays}д` : `${quickDays}д`;
+                    return (
+                      <div key={def.id} className="flex items-center justify-between gap-2 text-xs">
+                        <span className="inline-flex items-center gap-1.5 text-[#9BA6B8] min-w-0">
+                          <Gem
+                            className="w-3 h-3 shrink-0"
+                            style={{ color: def.colorHex || '#5B8DEF' }}
+                          />
+                          <span className="truncate">{def.label}</span>
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span
+                            className={`font-mono font-semibold tabular-nums text-[11px] ${BOOST_COLOR_MAP[urg]}`}
+                            title={
+                              isActive && boost?.expiresAtMs
+                                ? `до ${formatDateTimeInTz(boost.expiresAtMs, displayTimezone)}`
+                                : undefined
+                            }
+                          >
+                            {formatBoostShort(boost, nowMs)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onExtendBoost(ch.id, def.id, quickDays * 86400 * 1000, def.quickMode)
+                            }
+                            className="px-1 py-0.5 text-[10px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2A3546] text-[#CBD5E1] rounded transition-colors shrink-0"
+                            title={
+                              def.quickMode === 'add'
+                                ? `Добавить ${quickDays} дн. к «${def.label}»`
+                                : `Установить срок «${def.label}» на ${quickDays} дн.`
+                            }
+                          >
+                            {quickLabel}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1E2633]">
@@ -596,10 +646,20 @@ export function CharactersView({
         </div>
       ) : (
         <div className="bg-[#131820] border border-[#232C3A] rounded-lg overflow-hidden divide-y divide-[#1E2633]">
-          <div className="hidden md:grid md:grid-cols-[minmax(180px,1.4fr)_minmax(150px,1fr)_minmax(150px,1fr)_70px_auto] gap-4 px-4 py-2.5 text-[11px] font-medium text-[#6F7E94] bg-[#0F141B]">
+          <div
+            className={`hidden md:grid gap-4 px-4 py-2.5 text-[11px] font-medium text-[#6F7E94] bg-[#0F141B] ${
+              bonusDefinitions.length === 0
+                ? 'md:grid-cols-[minmax(200px,1.5fr)_minmax(180px,1.2fr)_70px_auto]'
+                : bonusDefinitions.length === 1
+                  ? 'md:grid-cols-[minmax(180px,1.3fr)_minmax(150px,1fr)_minmax(160px,1fr)_70px_auto]'
+                  : 'md:grid-cols-[minmax(180px,1.2fr)_minmax(280px,2fr)_70px_auto]'
+            }`}
+          >
             <span>Персонаж</span>
             <span>Премиум аккаунт</span>
-            <span>Руны королей</span>
+            {bonusDefinitions.length === 1 && (
+              <span className="truncate">{bonusDefinitions[0].label}</span>
+            )}
             <span className="text-right">Тайм.</span>
             <span className="text-right w-[138px]">Действия</span>
           </div>
@@ -609,13 +669,18 @@ export function CharactersView({
                 t.status === 'active' &&
                 (t.scope === 'global' || t.characterIds.includes(ch.id)),
             ).length;
-            const paUrg = getBoostUrgency(ch.premiumAccount, nowMs);
-            const runeUrg = getBoostUrgency(ch.kingRune, nowMs);
+            const paUrg = getBoostUrgency(ch.premiumAccount, nowMs, boostThresholds);
+            const gridColsClass =
+              bonusDefinitions.length === 0
+                ? 'md:grid-cols-[minmax(200px,1.5fr)_minmax(180px,1.2fr)_70px_auto]'
+                : bonusDefinitions.length === 1
+                  ? 'md:grid-cols-[minmax(180px,1.3fr)_minmax(150px,1fr)_minmax(160px,1fr)_70px_auto]'
+                  : 'md:grid-cols-[minmax(180px,1.2fr)_minmax(280px,2fr)_70px_auto]';
 
             return (
               <div
                 key={ch.id}
-                className="flex flex-col md:grid md:grid-cols-[minmax(180px,1.4fr)_minmax(150px,1fr)_minmax(150px,1fr)_70px_auto] md:items-center gap-2.5 md:gap-4 px-4 py-3 hover:bg-[#171E29] transition-colors"
+                className={`flex flex-col md:grid ${gridColsClass} md:items-center gap-2.5 md:gap-4 px-4 py-3 hover:bg-[#171E29] transition-colors`}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <CharacterEmblem character={ch} size="sm" />
@@ -627,65 +692,143 @@ export function CharactersView({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between md:justify-start gap-2 text-xs">
-                  <span className="inline-flex items-center gap-1.5 text-[#7E8B9E] md:hidden">
-                    <Crown className="w-3.5 h-3.5 text-[#D4A14A]" />
-                    <span>ПА:</span>
-                  </span>
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <Crown className="w-3.5 h-3.5 text-[#D4A14A] hidden md:block shrink-0" />
-                    <span
-                      className={`font-mono font-semibold tabular-nums truncate ${BOOST_COLOR_MAP[paUrg]}`}
-                      title={
-                        ch.premiumAccount?.active && ch.premiumAccount.expiresAtMs
-                          ? `до ${formatDateTimeInTz(ch.premiumAccount.expiresAtMs, displayTimezone)}`
-                          : undefined
-                      }
-                    >
-                      {formatBoostShort(ch.premiumAccount, nowMs)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onExtendBoost(ch.id, 'premiumAccount', 30 * 86400 * 1000, 'add')
-                      }
-                      className="px-1 py-0.5 text-[10px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2A3546] text-[#CBD5E1] rounded transition-colors shrink-0"
-                      title="Добавить 30 дней к ПА"
-                    >
-                      +30д
-                    </button>
-                  </div>
-                </div>
+                {bonusDefinitions.length <= 1 ? (
+                  <>
+                    <div className="flex items-center justify-between md:justify-start gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 text-[#7E8B9E] md:hidden">
+                        <Crown className="w-3.5 h-3.5 text-[#D4A14A]" />
+                        <span>ПА:</span>
+                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Crown className="w-3.5 h-3.5 text-[#D4A14A] hidden md:block shrink-0" />
+                        <span
+                          className={`font-mono font-semibold tabular-nums truncate ${BOOST_COLOR_MAP[paUrg]}`}
+                          title={
+                            ch.premiumAccount?.active && ch.premiumAccount.expiresAtMs
+                              ? `до ${formatDateTimeInTz(ch.premiumAccount.expiresAtMs, displayTimezone)}`
+                              : undefined
+                          }
+                        >
+                          {formatBoostShort(ch.premiumAccount, nowMs)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onExtendBoost(ch.id, 'premiumAccount', 30 * 86400 * 1000, 'add')
+                          }
+                          className="px-1 py-0.5 text-[10px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2A3546] text-[#CBD5E1] rounded transition-colors shrink-0"
+                          title="Добавить 30 дней к ПА"
+                        >
+                          +30д
+                        </button>
+                      </div>
+                    </div>
 
-                <div className="flex items-center justify-between md:justify-start gap-2 text-xs">
-                  <span className="inline-flex items-center gap-1.5 text-[#7E8B9E] md:hidden">
-                    <Gem className="w-3.5 h-3.5 text-[#5B8DEF]" />
-                    <span>Руны:</span>
-                  </span>
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <Gem className="w-3.5 h-3.5 text-[#5B8DEF] hidden md:block shrink-0" />
-                    <span
-                      className={`font-mono font-semibold tabular-nums truncate ${BOOST_COLOR_MAP[runeUrg]}`}
-                      title={
-                        ch.kingRune?.active && ch.kingRune.expiresAtMs
-                          ? `до ${formatDateTimeInTz(ch.kingRune.expiresAtMs, displayTimezone)}`
-                          : undefined
-                      }
-                    >
-                      {formatBoostShort(ch.kingRune, nowMs)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onExtendBoost(ch.id, 'kingRune', 30 * 86400 * 1000, 'set')
-                      }
-                      className="px-1 py-0.5 text-[10px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2A3546] text-[#CBD5E1] rounded transition-colors shrink-0"
-                      title="Заменить срок рун на 30 дней от текущего времени"
-                    >
-                      30д
-                    </button>
+                    {bonusDefinitions.length === 1 && (() => {
+                      const def = bonusDefinitions[0];
+                      const boost = getCharacterBoost(ch, def.id);
+                      const urg = getBoostUrgency(boost, nowMs, boostThresholds);
+                      const quickDays = Math.max(1, def.quickDays || 30);
+                      const quickLabel = def.quickMode === 'add' ? `+${quickDays}д` : `${quickDays}д`;
+                      return (
+                        <div className="flex items-center justify-between md:justify-start gap-2 text-xs">
+                          <span className="inline-flex items-center gap-1.5 text-[#7E8B9E] md:hidden min-w-0">
+                            <Gem
+                              className="w-3.5 h-3.5 shrink-0"
+                              style={{ color: def.colorHex || '#5B8DEF' }}
+                            />
+                            <span className="truncate">{def.label}:</span>
+                          </span>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Gem
+                              className="w-3.5 h-3.5 hidden md:block shrink-0"
+                              style={{ color: def.colorHex || '#5B8DEF' }}
+                            />
+                            <span
+                              className={`font-mono font-semibold tabular-nums truncate ${BOOST_COLOR_MAP[urg]}`}
+                              title={
+                                boost?.active && boost.expiresAtMs
+                                  ? `до ${formatDateTimeInTz(boost.expiresAtMs, displayTimezone)}`
+                                  : undefined
+                              }
+                            >
+                              {formatBoostShort(boost, nowMs)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onExtendBoost(ch.id, def.id, quickDays * 86400 * 1000, def.quickMode)
+                              }
+                              className="px-1 py-0.5 text-[10px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2A3546] text-[#CBD5E1] rounded transition-colors shrink-0"
+                              title={
+                                def.quickMode === 'add'
+                                  ? `Добавить ${quickDays} дн. к «${def.label}»`
+                                  : `Установить срок «${def.label}» на ${quickDays} дн.`
+                              }
+                            >
+                              {quickLabel}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                    <div className="inline-flex items-center gap-1.5 bg-[#0C0F14]/70 border border-[#1E2633] rounded px-2 py-1">
+                      <Crown className="w-3 h-3 text-[#D4A14A] shrink-0" />
+                      <span className="text-[#8C98AB]">ПА</span>
+                      <span className={`font-mono font-semibold tabular-nums ${BOOST_COLOR_MAP[paUrg]}`}>
+                        {formatBoostShort(ch.premiumAccount, nowMs)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onExtendBoost(ch.id, 'premiumAccount', 30 * 86400 * 1000, 'add')
+                        }
+                        className="px-1 py-0.5 text-[10px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2A3546] text-[#CBD5E1] rounded transition-colors shrink-0"
+                        title="Добавить 30 дней к ПА"
+                      >
+                        +30д
+                      </button>
+                    </div>
+                    {bonusDefinitions.map((def) => {
+                      const boost = getCharacterBoost(ch, def.id);
+                      const urg = getBoostUrgency(boost, nowMs, boostThresholds);
+                      const quickDays = Math.max(1, def.quickDays || 30);
+                      const quickLabel = def.quickMode === 'add' ? `+${quickDays}д` : `${quickDays}д`;
+                      return (
+                        <div
+                          key={def.id}
+                          className="inline-flex items-center gap-1.5 bg-[#0C0F14]/70 border border-[#1E2633] rounded px-2 py-1 max-w-full"
+                        >
+                          <Gem
+                            className="w-3 h-3 shrink-0"
+                            style={{ color: def.colorHex || '#5B8DEF' }}
+                          />
+                          <span className="text-[#8C98AB] truncate max-w-[110px]">{def.label}</span>
+                          <span className={`font-mono font-semibold tabular-nums ${BOOST_COLOR_MAP[urg]}`}>
+                            {formatBoostShort(boost, nowMs)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onExtendBoost(ch.id, def.id, quickDays * 86400 * 1000, def.quickMode)
+                            }
+                            className="px-1 py-0.5 text-[10px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2A3546] text-[#CBD5E1] rounded transition-colors shrink-0"
+                            title={
+                              def.quickMode === 'add'
+                                ? `Добавить ${quickDays} дн. к «${def.label}»`
+                                : `Установить срок «${def.label}» на ${quickDays} дн.`
+                            }
+                          >
+                            {quickLabel}
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
-                </div>
+                )}
 
                 <div className="hidden md:block text-right text-xs font-mono tabular-nums text-[#CBD5E1]">
                   {activeCount}
