@@ -3,15 +3,17 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   FolderOpen,
   HardDrive,
   MonitorDown,
+  RefreshCw,
   RotateCcw,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { PWAInstallButton } from '../components/PWAInstallButton';
-import type { DesktopInfo } from '../desktop';
+import type { DesktopInfo, DesktopUpdateChannel, DesktopUpdateState } from '../desktop';
 import {
   exportAllCustomSounds,
   type ExportedCustomAudio,
@@ -55,11 +57,21 @@ export function DataBackupView({
   const [confirmClear, setConfirmClear] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [desktopInfo, setDesktopInfo] = useState<DesktopInfo | null>(null);
+  const [updateState, setUpdateState] = useState<DesktopUpdateState | null>(null);
 
   useEffect(() => {
     const bridge = typeof window !== 'undefined' ? window.adenDesktop : undefined;
     if (!bridge?.isDesktop) return;
     void bridge.getInfo().then(setDesktopInfo);
+    if (bridge.getUpdateState) {
+      void bridge.getUpdateState().then(setUpdateState);
+    }
+    const unsubscribe = bridge.onUpdateStatus?.((nextState) => {
+      setUpdateState(nextState);
+    });
+    return () => {
+      unsubscribe?.();
+    };
   }, []);
 
   const approxStateBytes = new Blob([JSON.stringify(data)]).size;
@@ -93,6 +105,38 @@ export function DataBackupView({
     if (key === 'minimizeToTray') applied = await bridge.setMinimizeToTray(nextVal);
     if (key === 'autoLaunch') applied = await bridge.setAutoLaunch(nextVal);
     setDesktopInfo({ ...desktopInfo, [key]: applied });
+  };
+
+  const handleCheckUpdates = async () => {
+    const bridge = window.adenDesktop;
+    if (!bridge?.checkForUpdates) return;
+    const next = await bridge.checkForUpdates();
+    setUpdateState(next);
+  };
+
+  const handleChangeUpdateChannel = async (channel: DesktopUpdateChannel) => {
+    const bridge = window.adenDesktop;
+    if (!bridge?.setUpdateChannel) return;
+    const next = await bridge.setUpdateChannel(channel);
+    setUpdateState(next);
+    if (bridge.checkForUpdates && next.status !== 'downloading' && next.status !== 'downloaded') {
+      const checked = await bridge.checkForUpdates();
+      setUpdateState(checked);
+    }
+  };
+
+  const handleDownloadUpdate = async () => {
+    const bridge = window.adenDesktop;
+    if (!bridge?.downloadUpdate) return;
+    await bridge.downloadUpdate();
+  };
+
+  const handleInstallUpdate = () => {
+    void window.adenDesktop?.installUpdate?.();
+  };
+
+  const handleOpenReleasePage = () => {
+    void window.adenDesktop?.openReleasePage?.(updateState?.releaseUrl);
   };
 
   const handleExportFull = async () => {
@@ -235,6 +279,204 @@ export function DataBackupView({
                 className="accent-[#D4A14A] w-4 h-4"
               />
             </label>
+          </div>
+
+          {/* App Updates Section */}
+          <div className="pt-4 border-t border-[#232C3A] space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h4 className="text-sm font-medium text-[#F1F5F9]">
+                    Обновления приложения
+                  </h4>
+                  <span className="text-xs font-mono tabular-nums text-[#9BA6B8]">
+                    v{updateState?.currentVersion || desktopInfo.version}
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Канал обновлений"
+                    className="inline-flex items-center bg-[#0C0F14] border border-[#232C3A] rounded-md p-0.5 ml-1"
+                  >
+                    <button
+                      type="button"
+                      disabled={
+                        updateState?.status === 'downloading' ||
+                        updateState?.status === 'checking'
+                      }
+                      onClick={() => void handleChangeUpdateChannel('stable')}
+                      className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors ${
+                        (updateState?.channel || 'stable') === 'stable'
+                          ? 'bg-[#1F2735] text-[#F1F5F9]'
+                          : 'text-[#8B97A8] hover:text-[#CBD5E1]'
+                      }`}
+                    >
+                      Стабильная
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        updateState?.status === 'downloading' ||
+                        updateState?.status === 'checking'
+                      }
+                      onClick={() => void handleChangeUpdateChannel('beta')}
+                      className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors ${
+                        updateState?.channel === 'beta'
+                          ? 'bg-[#D4A14A]/20 text-[#E6B862]'
+                          : 'text-[#8B97A8] hover:text-[#CBD5E1]'
+                      }`}
+                    >
+                      Бета
+                    </button>
+                  </div>
+                </div>
+                <p className="text-xs text-[#9BA6B8]">
+                  Источник:{' '}
+                  <span className="font-mono text-[#CBD5E1]">
+                    {updateState?.repoSlug || 'Echo1107-arch/chrono-aden'}
+                  </span>
+                  {updateState?.channel === 'beta'
+                    ? ' · Включён бета-канал: приходят тестовые версии до основного релиза'
+                    : desktopInfo.isPortable
+                      ? ' · Portable-версия обновляется вручную со страницы релиза'
+                      : ' · Ваши данные и настройки при обновлении сохраняются'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {updateState?.status === 'downloaded' ? (
+                  <button
+                    type="button"
+                    onClick={handleInstallUpdate}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Перезапустить и установить</span>
+                  </button>
+                ) : updateState?.status === 'available' ? (
+                  updateState.canAutoUpdate ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadUpdate()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Скачать обновление</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleOpenReleasePage}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Открыть загрузку</span>
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    disabled={
+                      updateState?.status === 'checking' ||
+                      updateState?.status === 'downloading'
+                    }
+                    onClick={() => void handleCheckUpdates()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] disabled:opacity-60 text-[#E6E9EF] rounded-md transition-colors whitespace-nowrap"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        updateState?.status === 'checking' ? 'animate-spin' : ''
+                      }`}
+                    />
+                    <span>
+                      {updateState?.status === 'checking'
+                        ? 'Проверка...'
+                        : 'Проверить обновления'}
+                    </span>
+                  </button>
+                )}
+
+                {updateState?.status !== 'available' &&
+                  updateState?.status !== 'downloading' && (
+                    <button
+                      type="button"
+                      onClick={handleOpenReleasePage}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#0C0F14] hover:bg-[#1A212C] border border-[#232C3A] text-[#CBD5E1] rounded-md transition-colors whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Страница релиза</span>
+                    </button>
+                  )}
+              </div>
+            </div>
+
+            {updateState && updateState.status !== 'idle' && (
+              <div className="bg-[#0C0F14] border border-[#232C3A] rounded-md px-3.5 py-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  {updateState.status === 'checking' && (
+                    <span className="text-[#CBD5E1]">
+                      Проверяем наличие новой версии на GitHub...
+                    </span>
+                  )}
+                  {updateState.status === 'up-to-date' && (
+                    <span className="text-[#6EE7B7]">
+                      У вас установлена актуальная версия (v{updateState.currentVersion}).
+                    </span>
+                  )}
+                  {updateState.status === 'available' && (
+                    <span className="text-[#E6B862] font-medium">
+                      {updateState.isPrerelease
+                        ? `Доступна бета-версия v${updateState.latestVersion || '—'}`
+                        : `Доступна новая версия v${updateState.latestVersion || '—'}`}
+                      {!updateState.canAutoUpdate && ' (ручное скачивание)'}.
+                    </span>
+                  )}
+                  {updateState.status === 'downloading' && (
+                    <span className="text-[#E6B862] tabular-nums">
+                      Загрузка обновления v{updateState.latestVersion || ''}...{' '}
+                      {updateState.downloadPercent}%
+                    </span>
+                  )}
+                  {updateState.status === 'downloaded' && (
+                    <span className="text-[#6EE7B7] font-medium">
+                      {updateState.isPrerelease
+                        ? `Бета-версия v${updateState.latestVersion || ''} загружена и готова к установке.`
+                        : `Обновление v${updateState.latestVersion || ''} загружено и готово к установке.`}
+                    </span>
+                  )}
+                  {updateState.status === 'error' && (
+                    <span className="text-[#F87171]">
+                      {updateState.error || 'Не удалось проверить обновления.'}
+                    </span>
+                  )}
+
+                  {updateState.checkedAtMs && updateState.status !== 'checking' && (
+                    <span className="text-[11px] font-mono tabular-nums text-[#7F8B9E] shrink-0">
+                      {new Date(updateState.checkedAtMs).toLocaleTimeString('ru-RU', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  )}
+                </div>
+
+                {updateState.status === 'downloading' && (
+                  <div className="w-full h-1.5 bg-[#1A212C] rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#D4A14A] transition-all duration-150"
+                      style={{ width: `${Math.max(2, updateState.downloadPercent)}%` }}
+                    />
+                  </div>
+                )}
+
+                {updateState.releaseNotes &&
+                  (updateState.status === 'available' ||
+                    updateState.status === 'downloaded') && (
+                    <p className="text-xs text-[#9BA6B8] whitespace-pre-line leading-relaxed pt-1 border-t border-[#1D2532]">
+                      {updateState.releaseNotes}
+                    </p>
+                  )}
+              </div>
+            )}
           </div>
         </section>
       ) : (

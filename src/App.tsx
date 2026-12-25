@@ -124,6 +124,7 @@ export default function App() {
   const [charModalOpen, setCharModalOpen] = useState(false);
   const [editingCharacter, setEditingCharacter] = useState<Character | null>(null);
   const [credentialCharIds, setCredentialCharIds] = useState<Set<string>>(() => new Set());
+  const [hasDesktopUpdate, setHasDesktopUpdate] = useState(false);
 
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<EventTemplate | null>(null);
@@ -142,6 +143,7 @@ export default function App() {
   customSoundsRef.current = customSounds;
   const lastExpiredRepeatRef = useRef<Record<string, number>>({});
   const desktopHydratedRef = useRef(!isDesktopApp());
+  const notifiedUpdateVersionRef = useRef<string | null>(null);
 
   // On Electron desktop launch, hydrate from real disk file (aden-data.json) first
   useEffect(() => {
@@ -224,6 +226,48 @@ export default function App() {
       });
     }
   }, []);
+
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? window.adenDesktop : undefined;
+    if (!bridge?.isDesktop) return;
+
+    const applyUpdateState = (state: {
+      status: string;
+      latestVersion: string | null;
+      isPrerelease?: boolean;
+    }) => {
+      const hasUpdate = state.status === 'available' || state.status === 'downloaded';
+      setHasDesktopUpdate(hasUpdate);
+      if (
+        hasUpdate &&
+        state.latestVersion &&
+        notifiedUpdateVersionRef.current !== `${state.status}:${state.latestVersion}`
+      ) {
+        notifiedUpdateVersionRef.current = `${state.status}:${state.latestVersion}`;
+        pushToast({
+          timerId: '',
+          kind: 'info',
+          title:
+            state.status === 'downloaded'
+              ? state.isPrerelease
+                ? `Бета-версия v${state.latestVersion} готова`
+                : `Обновление v${state.latestVersion} готово`
+              : state.isPrerelease
+                ? `Доступна бета-версия v${state.latestVersion}`
+                : `Доступно обновление v${state.latestVersion}`,
+          subtitle: 'Откройте раздел «Данные и копия» для установки.',
+        });
+      }
+    };
+
+    if (bridge.getUpdateState) {
+      void bridge.getUpdateState().then(applyUpdateState);
+    }
+    const unsubscribe = bridge.onUpdateStatus?.(applyUpdateState);
+    return () => {
+      unsubscribe?.();
+    };
+  }, [pushToast]);
 
   const triggerTimerAudio = useCallback(
     async (timer: TimerItem, bypassQuietHours = false) => {
@@ -1492,6 +1536,12 @@ export default function App() {
                   <span className="text-xs font-mono tabular-nums text-[#F87171]">
                     {activeExpiredCount}
                   </span>
+                )}
+                {item.id === 'data' && hasDesktopUpdate && (
+                  <span
+                    className="w-2 h-2 rounded-full bg-[#D4A14A] shrink-0"
+                    title="Доступно обновление приложения"
+                  />
                 )}
               </button>
             );

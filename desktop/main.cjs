@@ -14,8 +14,22 @@ const {
 const fs = require('fs');
 const path = require('path');
 
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require('electron-updater'));
+} catch {
+  autoUpdater = null;
+}
+
 const APP_SCHEME = 'app';
 const APP_HOST = 'aden';
+
+const UPDATE_REPO_OWNER = 'Echo1107-arch';
+const UPDATE_REPO_NAME = 'chrono-aden';
+const UPDATE_REPO_SLUG = `${UPDATE_REPO_OWNER}/${UPDATE_REPO_NAME}`;
+const RELEASES_PAGE_URL = `https://github.com/${UPDATE_REPO_SLUG}/releases/latest`;
+const RELEASES_API_URL = `https://api.github.com/repos/${UPDATE_REPO_SLUG}/releases/latest`;
+const RELEASES_LIST_API_URL = `https://api.github.com/repos/${UPDATE_REPO_SLUG}/releases?per_page=15`;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -62,7 +76,25 @@ let tray = null;
 let isQuitting = false;
 let minimizeToTray = true;
 let alwaysOnTop = false;
+let updateChannel = 'stable';
 const cabinetWindows = new Map();
+let autoUpdaterInitialized = false;
+let updateCheckInFlight = false;
+let lastCheckSilent = false;
+let updateState = {
+  status: 'idle',
+  channel: 'stable',
+  currentVersion: '1.0.0',
+  latestVersion: null,
+  isPrerelease: false,
+  releaseNotes: null,
+  releaseUrl: RELEASES_PAGE_URL,
+  repoSlug: UPDATE_REPO_SLUG,
+  downloadPercent: 0,
+  canAutoUpdate: false,
+  error: null,
+  checkedAtMs: null,
+};
 
 function resolveDistDir() {
   const packagedDist = path.join(__dirname, 'dist');
@@ -128,6 +160,10 @@ function loadDesktopPrefs() {
     const raw = JSON.parse(fs.readFileSync(PREFS_FILE, 'utf-8'));
     if (typeof raw.minimizeToTray === 'boolean') minimizeToTray = raw.minimizeToTray;
     if (typeof raw.alwaysOnTop === 'boolean') alwaysOnTop = raw.alwaysOnTop;
+    if (raw.updateChannel === 'beta' || raw.updateChannel === 'stable') {
+      updateChannel = raw.updateChannel;
+      updateState.channel = updateChannel;
+    }
   } catch {
     // Ignore invalid prefs
   }
@@ -138,7 +174,7 @@ function saveDesktopPrefs() {
     ensureDataDirs();
     atomicWrite(
       PREFS_FILE,
-      JSON.stringify({ minimizeToTray, alwaysOnTop }, null, 2),
+      JSON.stringify({ minimizeToTray, alwaysOnTop, updateChannel }, null, 2),
     );
   } catch {
     // Ignore write failure
@@ -392,6 +428,17 @@ function updateTrayMenu() {
       },
     },
     { type: 'separator' },
+    {
+      label: 'Проверить обновления',
+      click: () => {
+        if (mainWindow) {
+          mainWindow.show();
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.focus();
+        }
+        void checkForUpdates({ silent: false });
+      },
+    },
     {
       label: 'Открыть папку с данными',
       click: () => {
@@ -1055,6 +1102,461 @@ function registerIpcHandlers() {
       return { ok: false, error: 'Не удалось загрузить страницу личного кабинета.' };
     }
   });
+  ipcMain.handle('aden:get-update-state', () => getUpdateSnapshot());
+
+  ipcMain.handle('aden:check-for-updates', async () => {
+    return checkForUpdates({ silent: false });
+  });
+
+  ipcMain.handle('aden:set-update-channel', (_event, rawChannel) => {
+    const nextChannel = rawChannel === 'beta' ? 'beta' : 'stable';
+    if (updateChannel !== nextChannel) {
+      updateChannel = nextChannel;
+      saveDesktopPrefs();
+      applyUpdaterChannel();
+      if (updateState.status !== 'downloading' && updateState.status !== 'downloaded') {
+        setUpdateState({
+          status: 'idle',
+          channel: updateChannel,
+          latestVersion: null,
+          isPrerelease: false,
+          releaseNotes: null,
+          error: null,
+          downloadPercent: 0,
+          checkedAtMs: null,
+        });
+      } else {
+        setUpdateState({ channel: updateChannel });
+      }
+    }
+    return getUpdateSnapshot();
+  });
+
+  ipcMain.handle('aden:download-update', async () => {
+    return downloadUpdate();
+  });
+
+  ipcMain.handle('aden:install-update', () => {
+    return installUpdate();
+  });
+
+  ipcMain.handle('aden:open-release-page', async (_event, rawUrl) => {
+    const safeUrl = sanitizeReleaseUrl(typeof rawUrl === 'string' ? rawUrl : updateState.releaseUrl);
+    await shell.openExternal(safeUrl);
+    return true;
+  });
+}
+
+function canUseAutoUpdater() {
+  return (
+    !IS_PORTABLE &&
+    app.isPackaged &&
+    Boolean(autoUpdater) &&
+    (process.platform === 'win32' || process.platform === 'linux')
+  );
+}
+
+function normalizeVersion(raw) {
+  return String(raw || '').trim().replace(/^v/i, '');
+}
+
+function isPrereleaseVersion(raw) {
+  return normalizeVersion(raw).includes('-');
+}
+
+function compareVersions(a, b) {
+  const cleanA = normalizeVersion(a);
+  const cleanB = normalizeVersion(b);
+  if (!cleanA && !cleanB) return 0;
+  if (!cleanA) return -1;
+  if (!cleanB) return 1;
+
+  const [coreA, preA = ''] = cleanA.split('-', 2);
+  const [coreB, preB = ''] = cleanB.split('-', 2);
+  const partsA = coreA.split('.').map((n) => parseInt(n, 10) || 0);
+  const partsB = coreB.split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(partsA.length, partsB.length, 3);
+  for (let i = 0; i < len; i += 1) {
+    const va = partsA[i] || 0;
+    const vb = partsB[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  if (preA && !preB) return -1;
+  if (!preA && preB) return 1;
+  if (preA && preB && preA !== preB) {
+    return preA.localeCompare(preB, undefined, { numeric: true });
+  }
+  return 0;
+}
+
+function sanitizeReleaseUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return RELEASES_PAGE_URL;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (
+      parsed.protocol === 'https:' &&
+      parsed.hostname.toLowerCase() === 'github.com' &&
+      (parsed.pathname.toLowerCase() === `/${UPDATE_REPO_SLUG.toLowerCase()}` ||
+        parsed.pathname.toLowerCase().startsWith(`/${UPDATE_REPO_SLUG.toLowerCase()}/`))
+    ) {
+      return parsed.toString();
+    }
+  } catch {
+    // Fallback below
+  }
+  return RELEASES_PAGE_URL;
+}
+
+function stripReleaseNotes(raw) {
+  let text = '';
+  if (typeof raw === 'string') {
+    text = raw;
+  } else if (Array.isArray(raw)) {
+    text = raw
+      .map((item) => (item && typeof item.note === 'string' ? item.note : ''))
+      .filter(Boolean)
+      .join('\n');
+  }
+  if (!text) return null;
+  const cleaned = text
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (!cleaned) return null;
+  return cleaned.length > 500 ? `${cleaned.slice(0, 497).trimEnd()}...` : cleaned;
+}
+
+function getUpdateSnapshot() {
+  return {
+    ...updateState,
+    channel: updateChannel,
+    currentVersion: app.getVersion(),
+    canAutoUpdate: canUseAutoUpdater(),
+    repoSlug: UPDATE_REPO_SLUG,
+  };
+}
+
+function setUpdateState(patch) {
+  updateState = {
+    ...updateState,
+    ...patch,
+    channel: updateChannel,
+    currentVersion: app.getVersion(),
+    canAutoUpdate: canUseAutoUpdater(),
+    repoSlug: UPDATE_REPO_SLUG,
+  };
+  broadcastUpdateState();
+}
+
+function broadcastUpdateState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    mainWindow.webContents.send('aden:update-status', getUpdateSnapshot());
+  } catch {
+    // Ignore IPC send errors during teardown
+  }
+}
+
+function applyUpdaterChannel() {
+  if (!autoUpdater || !canUseAutoUpdater()) return;
+  if (updateChannel === 'beta') {
+    autoUpdater.channel = 'beta';
+    autoUpdater.allowPrerelease = true;
+  } else {
+    autoUpdater.channel = 'latest';
+    autoUpdater.allowPrerelease = false;
+  }
+  autoUpdater.allowDowngrade = false;
+}
+
+function initAutoUpdater() {
+  if (autoUpdaterInitialized || !canUseAutoUpdater()) return;
+  autoUpdaterInitialized = true;
+
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.logger = null;
+  applyUpdaterChannel();
+
+  autoUpdater.on('checking-for-update', () => {
+    setUpdateState({
+      status: 'checking',
+      error: null,
+      downloadPercent: 0,
+    });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    const version = info && info.version ? normalizeVersion(info.version) : null;
+    const tagUrl = version
+      ? `https://github.com/${UPDATE_REPO_SLUG}/releases/tag/v${version}`
+      : RELEASES_PAGE_URL;
+    setUpdateState({
+      status: 'available',
+      latestVersion: version,
+      isPrerelease: isPrereleaseVersion(version),
+      releaseNotes: stripReleaseNotes(info && info.releaseNotes),
+      releaseUrl: sanitizeReleaseUrl(tagUrl),
+      downloadPercent: 0,
+      error: null,
+      checkedAtMs: Date.now(),
+    });
+  });
+
+  autoUpdater.on('update-not-available', (info) => {
+    setUpdateState({
+      status: 'up-to-date',
+      latestVersion:
+        info && info.version ? normalizeVersion(info.version) : normalizeVersion(app.getVersion()),
+      isPrerelease: false,
+      releaseNotes: null,
+      releaseUrl: RELEASES_PAGE_URL,
+      downloadPercent: 0,
+      error: null,
+      checkedAtMs: Date.now(),
+    });
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    const pct =
+      progress && typeof progress.percent === 'number'
+        ? Math.max(0, Math.min(100, Math.round(progress.percent)))
+        : 0;
+    setUpdateState({
+      status: 'downloading',
+      downloadPercent: pct,
+      error: null,
+    });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    const version = info && info.version ? normalizeVersion(info.version) : updateState.latestVersion;
+    setUpdateState({
+      status: 'downloaded',
+      latestVersion: version,
+      isPrerelease: isPrereleaseVersion(version),
+      releaseNotes: stripReleaseNotes(info && info.releaseNotes) || updateState.releaseNotes,
+      downloadPercent: 100,
+      error: null,
+      checkedAtMs: Date.now(),
+    });
+  });
+
+  autoUpdater.on('error', (err) => {
+    if (lastCheckSilent && updateState.status !== 'downloading') {
+      setUpdateState({
+        status: 'idle',
+        error: null,
+        downloadPercent: 0,
+      });
+      return;
+    }
+    const rawMsg = err && err.message ? String(err.message) : '';
+    const friendly =
+      rawMsg.includes('404') || rawMsg.toLowerCase().includes('no published versions')
+        ? 'Релизы на GitHub ещё не опубликованы.'
+        : 'Не удалось проверить или загрузить обновление. Проверьте подключение к интернету.';
+    setUpdateState({
+      status: 'error',
+      error: friendly,
+      downloadPercent: 0,
+      checkedAtMs: Date.now(),
+    });
+  });
+}
+
+async function checkViaGitHubApi({ silent }) {
+  setUpdateState({
+    status: 'checking',
+    error: null,
+    downloadPercent: 0,
+  });
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  const apiUrl = updateChannel === 'beta' ? RELEASES_LIST_API_URL : RELEASES_API_URL;
+  try {
+    const res = await fetch(apiUrl, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `Aden-Chronometer/${app.getVersion()}`,
+      },
+      signal: controller.signal,
+    });
+
+    if (res.status === 404) {
+      if (silent) {
+        setUpdateState({ status: 'idle', error: null, checkedAtMs: Date.now() });
+      } else {
+        setUpdateState({
+          status: 'error',
+          error: 'Релизы на GitHub ещё не опубликованы.',
+          releaseUrl: RELEASES_PAGE_URL,
+          checkedAtMs: Date.now(),
+        });
+      }
+      return getUpdateSnapshot();
+    }
+
+    if (!res.ok) {
+      if (silent) {
+        setUpdateState({ status: 'idle', error: null });
+      } else {
+        setUpdateState({
+          status: 'error',
+          error: `GitHub вернул ошибку (HTTP ${res.status}). Попробуйте позже.`,
+          checkedAtMs: Date.now(),
+        });
+      }
+      return getUpdateSnapshot();
+    }
+
+    let payload = await res.json();
+    if (updateChannel === 'beta') {
+      const list = Array.isArray(payload) ? payload.filter((item) => item && !item.draft) : [];
+      if (list.length === 0) {
+        if (silent) {
+          setUpdateState({ status: 'idle', error: null, checkedAtMs: Date.now() });
+        } else {
+          setUpdateState({
+            status: 'error',
+            error: 'Релизы на GitHub ещё не опубликованы.',
+            releaseUrl: RELEASES_PAGE_URL,
+            checkedAtMs: Date.now(),
+          });
+        }
+        return getUpdateSnapshot();
+      }
+      payload = list.reduce((best, item) =>
+        compareVersions(item.tag_name, best.tag_name) > 0 ? item : best,
+      );
+    }
+
+    const latest = normalizeVersion(payload && payload.tag_name);
+    const current = normalizeVersion(app.getVersion());
+    const releaseUrl = sanitizeReleaseUrl(payload && payload.html_url);
+    const isPre = Boolean(payload && payload.prerelease) || isPrereleaseVersion(latest);
+
+    if (latest && compareVersions(latest, current) > 0) {
+      setUpdateState({
+        status: 'available',
+        latestVersion: latest,
+        isPrerelease: isPre,
+        releaseNotes: stripReleaseNotes(payload && payload.body),
+        releaseUrl,
+        downloadPercent: 0,
+        error: null,
+        checkedAtMs: Date.now(),
+      });
+    } else {
+      setUpdateState({
+        status: 'up-to-date',
+        latestVersion: latest || current,
+        isPrerelease: isPre,
+        releaseNotes: null,
+        releaseUrl,
+        downloadPercent: 0,
+        error: null,
+        checkedAtMs: Date.now(),
+      });
+    }
+  } catch {
+    if (silent) {
+      setUpdateState({ status: 'idle', error: null });
+    } else {
+      setUpdateState({
+        status: 'error',
+        error: 'Не удалось связаться с GitHub. Проверьте подключение к интернету.',
+        checkedAtMs: Date.now(),
+      });
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  return getUpdateSnapshot();
+}
+
+async function checkForUpdates({ silent = false } = {}) {
+  if (
+    updateCheckInFlight ||
+    updateState.status === 'downloading' ||
+    updateState.status === 'downloaded'
+  ) {
+    return getUpdateSnapshot();
+  }
+  updateCheckInFlight = true;
+  lastCheckSilent = silent;
+  try {
+    if (canUseAutoUpdater()) {
+      initAutoUpdater();
+      applyUpdaterChannel();
+      setUpdateState({
+        status: 'checking',
+        error: null,
+        downloadPercent: 0,
+      });
+      await autoUpdater.checkForUpdates();
+    } else {
+      await checkViaGitHubApi({ silent });
+    }
+  } catch {
+    if (silent) {
+      setUpdateState({ status: 'idle', error: null });
+    } else if (updateState.status !== 'error') {
+      setUpdateState({
+        status: 'error',
+        error: 'Не удалось проверить обновления. Попробуйте позже.',
+        checkedAtMs: Date.now(),
+      });
+    }
+  } finally {
+    updateCheckInFlight = false;
+  }
+  return getUpdateSnapshot();
+}
+
+async function downloadUpdate() {
+  if (!canUseAutoUpdater()) {
+    return {
+      ok: false,
+      error: 'Автозагрузка доступна только в установленной версии. Откройте страницу релиза.',
+    };
+  }
+  if (updateState.status === 'downloading' || updateState.status === 'downloaded') {
+    return { ok: true };
+  }
+  try {
+    initAutoUpdater();
+    lastCheckSilent = false;
+    setUpdateState({
+      status: 'downloading',
+      downloadPercent: 0,
+      error: null,
+    });
+    await autoUpdater.downloadUpdate();
+    return { ok: true };
+  } catch {
+    setUpdateState({
+      status: 'error',
+      error: 'Не удалось скачать обновление. Попробуйте открыть страницу релиза вручную.',
+      downloadPercent: 0,
+    });
+    return { ok: false, error: 'Не удалось скачать обновление.' };
+  }
+}
+
+function installUpdate() {
+  if (!canUseAutoUpdater() || updateState.status !== 'downloaded') return false;
+  isQuitting = true;
+  autoUpdater.quitAndInstall(false, true);
+  return true;
 }
 
 // Single-instance lock so sound alerts never double-fire
@@ -1077,6 +1579,12 @@ if (!gotLock) {
     registerIpcHandlers();
     createMainWindow();
     createTray();
+    initAutoUpdater();
+    setTimeout(() => {
+      if (app.isPackaged) {
+        void checkForUpdates({ silent: true });
+      }
+    }, 6000);
   });
 
   app.on('before-quit', () => {

@@ -38,4 +38,17 @@ contextBridge.exposeInMainWorld('adenDesktop', {
       ipcRenderer.removeListener('aden:overlay-toast', listener);
     };
   },
+  getUpdateState: () => ipcRenderer.invoke('aden:get-update-state'),
+  checkForUpdates: () => ipcRenderer.invoke('aden:check-for-updates'),
+  setUpdateChannel: (channel) => ipcRenderer.invoke('aden:set-update-channel', channel),
+  downloadUpdate: () => ipcRenderer.invoke('aden:download-update'),
+  installUpdate: () => ipcRenderer.invoke('aden:install-update'),
+  openReleasePage: (url) => ipcRenderer.invoke('aden:open-release-page', url),
+  onUpdateStatus: (callback) => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('aden:update-status', listener);
+    return () => {
+      ipcRenderer.removeListener('aden:update-status', listener);
+    };
+  },
 });

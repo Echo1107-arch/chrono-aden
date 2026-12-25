@@ -46,6 +46,32 @@ export interface DesktopOverlayPayload {
   corner: 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
 }
 
+export type DesktopUpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'up-to-date'
+  | 'downloading'
+  | 'downloaded'
+  | 'error';
+
+export type DesktopUpdateChannel = 'stable' | 'beta';
+
+export interface DesktopUpdateState {
+  status: DesktopUpdateStatus;
+  channel: DesktopUpdateChannel;
+  currentVersion: string;
+  latestVersion: string | null;
+  isPrerelease: boolean;
+  releaseNotes: string | null;
+  releaseUrl: string;
+  repoSlug: string;
+  downloadPercent: number;
+  canAutoUpdate: boolean;
+  error: string | null;
+  checkedAtMs: number | null;
+}
+
 export interface AdenDesktopBridge {
   isDesktop: boolean;
   getInfo: () => Promise<DesktopInfo>;
@@ -72,6 +98,13 @@ export interface AdenDesktopBridge {
   onWidgetDataUpdated?: (callback: (rawJson: string) => void) => () => void;
   showOverlayToast?: (payload: DesktopOverlayPayload) => Promise<boolean>;
   onOverlayToast?: (callback: (payload: DesktopOverlayPayload) => void) => () => void;
+  getUpdateState?: () => Promise<DesktopUpdateState>;
+  checkForUpdates?: () => Promise<DesktopUpdateState>;
+  setUpdateChannel?: (channel: DesktopUpdateChannel) => Promise<DesktopUpdateState>;
+  downloadUpdate?: () => Promise<DesktopActionResult>;
+  installUpdate?: () => Promise<boolean>;
+  openReleasePage?: (url?: string) => Promise<boolean>;
+  onUpdateStatus?: (callback: (state: DesktopUpdateState) => void) => () => void;
 }
 
 declare global {

@@ -3,32 +3,146 @@ name: Build Desktop App
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
+    paths:
+      - desktop/package.json
     tags:
       - 'v*'
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  prepare:
+    name: Prepare release
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.meta.outputs.should_build }}
+      should_release: ${{ steps.meta.outputs.should_release }}
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check version and prepare draft release
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          VERSION="$(node -p "require('./desktop/package.json').version.trim()")"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid version in desktop/package.json: $VERSION" >&2
+            exit 1
+          fi
+
+          TAG="v${VERSION}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          IS_PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "Manual build requested for $TAG (artifacts only)."
+            exit 0
+          fi
+
+          if [ "$REF_TYPE" = "tag" ]; then
+            if [ "$REF_NAME" != "$TAG" ]; then
+              echo "Tag $REF_NAME does not match desktop/package.json version ($TAG)." >&2
+              exit 1
+            fi
+          fi
+
+          RELEASE_STATE="$(gh release view "$TAG" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo "missing")"
+
+          if [ "$RELEASE_STATE" = "published" ]; then
+            echo "Release $TAG is already published. Skipping."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$REF_TYPE" = "branch" ] && [ "$RELEASE_STATE" = "missing" ]; then
+            if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+              echo "Tag $TAG already exists on remote. Skipping auto-release."
+              echo "should_build=false" >> "$GITHUB_OUTPUT"
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          if [ "$RELEASE_STATE" = "missing" ]; then
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              echo "Creating draft beta/pre-release $TAG..."
+              gh release create "$TAG" \
+                --draft \
+                --prerelease \
+                --target "$TARGET_SHA" \
+                --title "Хронометр Адена ${TAG} (Beta)" \
+                --generate-notes
+            else
+              echo "Creating draft release $TAG..."
+              gh release create "$TAG" \
+                --draft \
+                --target "$TARGET_SHA" \
+                --title "Хронометр Адена ${TAG}" \
+                --generate-notes
+            fi
+          else
+            echo "Reusing existing draft release $TAG."
+          fi
+
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build (${{ matrix.os }})
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
-            cmd: npm --prefix desktop run dist:win
+            dist_args: --win
             artifact: windows-exe
-            path: desktop/release/*.exe
+            path: |
+              desktop/release/*.exe
+              desktop/release/*.yml
+              desktop/release/*.blockmap
           - os: macos-latest
-            cmd: npm --prefix desktop run dist:mac
+            dist_args: --mac
             artifact: macos-dmg
-            path: desktop/release/*.dmg
+            path: |
+              desktop/release/*.dmg
+              desktop/release/*.zip
+              desktop/release/*.yml
           - os: ubuntu-latest
-            cmd: npm --prefix desktop run dist:linux
+            dist_args: --linux
             artifact: linux-appimage
-            path: desktop/release/*.AppImage
+            path: |
+              desktop/release/*.AppImage
+              desktop/release/*.yml
 
     steps:
       - name: Checkout repository
@@ -45,13 +159,42 @@ jobs:
       - name: Install desktop dependencies
         run: npm --prefix desktop install
 
+      - name: Build web assets
+        run: npm --prefix desktop run build:web
+
       - name: Build desktop installer
-        run: ${{ matrix.cmd }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUBLISH_MODE: ${{ needs.prepare.outputs.should_release == 'true' && 'always' || 'never' }}
+        run: npx --prefix desktop electron-builder ${{ matrix.dist_args }} --publish "$PUBLISH_MODE"
 
       - name: Upload built app
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.path }}
+
+  publish:
+    name: Publish release
+    needs: [prepare, build]
+    if: needs.prepare.outputs.should_release == 'true' && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Publish draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            gh release edit "$TAG" --draft=false --prerelease --latest=false
+            echo "Published pre-release $TAG (beta channel)."
+          else
+            gh release edit "$TAG" --draft=false --prerelease=false --latest
+            echo "Published release $TAG as latest stable."
+          fi
