@@ -382,6 +382,8 @@ export function TemplatesView({
                           </span>
                         )}
                       </>
+                    ) : tpl.alignToTopOfHour && tpl.repeatMode === 'hourly' ? (
+                      <span className="text-[#E6B862]">Каждый час в :00</span>
                     ) : (
                       <>
                         <span className="font-mono tabular-nums">

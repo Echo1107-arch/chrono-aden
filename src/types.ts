@@ -105,6 +105,7 @@ export interface TimerItem {
   durationSec: number;
   repeatMode: RepeatMode;
   repeatIntervalSec: number;
+  alignToTopOfHour?: boolean;
   weeklySchedule?: WeeklySchedule;
   leadAlertMinutes: number[];
   soundPreset: TimerSoundSetting;
@@ -189,6 +190,7 @@ export interface EventTemplate {
   defaultDurationSec: number;
   repeatMode: RepeatMode;
   repeatIntervalSec: number;
+  alignToTopOfHour?: boolean;
   weeklySchedule?: WeeklySchedule;
   leadAlertMinutes: number[];
   recommendedSound: BuiltInSoundId;

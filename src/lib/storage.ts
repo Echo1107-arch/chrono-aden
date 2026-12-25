@@ -18,7 +18,11 @@ import type {
 } from '../types';
 import { createId } from './format';
 import type { ExportedCustomAudio } from './customAudioDb';
-import { getNextWeeklyOccurrenceMs, normalizeWeeklySlots } from './schedule';
+import {
+  getNextTopOfHourMs,
+  getNextWeeklyOccurrenceMs,
+  normalizeWeeklySlots,
+} from './schedule';
 
 const STORAGE_KEY = 'aden_chronometer_v1';
 export const CURRENT_DATA_VERSION = 2;
@@ -142,12 +146,13 @@ export function createStarterData(): AppDataState {
   )
     .sort((a, b) => (awOrder.get(a.id) ?? 99) - (awOrder.get(b.id) ?? 99))
     .map((tpl) => {
+      const isTopOfHour = Boolean(tpl.alignToTopOfHour && tpl.repeatMode === 'hourly');
       const nextMs =
         getNextWeeklyOccurrenceMs(
           tpl.weeklySchedule,
           now,
           srvMain.defaultTimezone,
-        ) ?? now + tpl.defaultDurationSec * 1000;
+        ) ?? (isTopOfHour ? getNextTopOfHourMs(now) : now + tpl.defaultDurationSec * 1000);
       return {
         id: `tmr_${tpl.id}`,
         serverId: srvMain.id,
@@ -159,6 +164,7 @@ export function createStarterData(): AppDataState {
         durationSec: Math.max(60, Math.round((nextMs - now) / 1000)),
         repeatMode: tpl.repeatMode,
         repeatIntervalSec: tpl.repeatIntervalSec,
+        ...(isTopOfHour ? { alignToTopOfHour: true } : {}),
         weeklySchedule: tpl.weeklySchedule
           ? {
               slots: [...tpl.weeklySchedule.slots],
@@ -555,6 +561,11 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
             }
           }
           const weeklyRepeat = t.repeatMode === 'weekly_schedule' && weeklySchedule;
+          const isAlpacaTimer =
+            (typeof t.id === 'string' && t.id.includes('aw-snowball-alpaca')) ||
+            /снежн\S*\s+альпак/i.test(t.title);
+          const alignToTopOfHour =
+            t.repeatMode === 'hourly' && (Boolean(t.alignToTopOfHour) || isAlpacaTimer);
           const baseTarget =
             typeof t.targetTimeMs === 'number'
               ? t.targetTimeMs
@@ -566,7 +577,9 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
                   Date.now(),
                   settings.serverTimezone,
                 ) ?? baseTarget)
-              : baseTarget;
+              : alignToTopOfHour && t.status !== 'paused'
+                ? getNextTopOfHourMs(Date.now())
+                : baseTarget;
 
           const resolvedTimerServerId =
             typeof t.serverId === 'string' && serverMap.has(t.serverId)
@@ -582,9 +595,15 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
               ? t.characterIds.filter((id) => typeof id === 'string' && validCharIds.has(id))
               : [],
             targetTimeMs: recalculatedTarget,
-            durationSec: typeof t.durationSec === 'number' ? Math.max(0, t.durationSec) : 3600,
+            durationSec:
+              alignToTopOfHour && t.status !== 'paused'
+                ? Math.max(60, Math.round((recalculatedTarget - Date.now()) / 1000))
+                : typeof t.durationSec === 'number'
+                  ? Math.max(0, t.durationSec)
+                  : 3600,
             repeatMode: t.repeatMode || 'none',
             repeatIntervalSec: typeof t.repeatIntervalSec === 'number' ? Math.max(0, t.repeatIntervalSec) : 0,
+            ...(alignToTopOfHour ? { alignToTopOfHour: true } : {}),
             weeklySchedule,
             leadAlertMinutes: Array.isArray(t.leadAlertMinutes)
               ? t.leadAlertMinutes.filter((m) => typeof m === 'number' && m > 0).slice(0, 10)
@@ -649,6 +668,13 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
               typeof tpl.repeatIntervalSec === 'number'
                 ? Math.max(0, tpl.repeatIntervalSec)
                 : 0,
+            ...(!weeklySchedule &&
+            tpl.repeatMode === 'hourly' &&
+            (Boolean(tpl.alignToTopOfHour) ||
+              tpl.id === 'aw-snowball-alpaca' ||
+              /снежн\S*\s+альпак/i.test(tpl.title))
+              ? { alignToTopOfHour: true }
+              : {}),
             weeklySchedule,
             leadAlertMinutes: Array.isArray(tpl.leadAlertMinutes)
               ? tpl.leadAlertMinutes

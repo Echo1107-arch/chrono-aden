@@ -45,6 +45,7 @@ import {
 import {
   formatClockInTz,
   getLocalTimezoneLabel,
+  getNextTopOfHourMs,
   getNextWeeklyOccurrenceMs,
   getTimezoneLabel,
   getTimezoneShortLabel,
@@ -454,6 +455,8 @@ export default function App() {
               if (nextMs !== null) {
                 rolledTimers.set(timer.id, nextMs);
               }
+            } else if (timer.alignToTopOfHour && timer.repeatMode === 'hourly') {
+              rolledTimers.set(timer.id, getNextTopOfHourMs(now + 1500));
             } else {
               const repeatSec = getRepeatIntervalSec(timer);
               if (repeatSec > 0) {
@@ -669,9 +672,10 @@ export default function App() {
                 : (tpl.weeklySchedule.sourceTimezone ?? 'utc+3'),
           }
         : undefined;
+      const isTopOfHour = Boolean(tpl.alignToTopOfHour && tpl.repeatMode === 'hourly');
       const nextMs =
         getNextWeeklyOccurrenceMs(scheduleWithTz, now, 'utc+3') ??
-        now + tpl.defaultDurationSec * 1000;
+        (isTopOfHour ? getNextTopOfHourMs(now) : now + tpl.defaultDurationSec * 1000);
       return {
         id: createId('tmr'),
         serverId,
@@ -683,6 +687,7 @@ export default function App() {
         durationSec: Math.max(60, Math.round((nextMs - now) / 1000)),
         repeatMode: tpl.repeatMode,
         repeatIntervalSec: tpl.repeatIntervalSec,
+        ...(isTopOfHour ? { alignToTopOfHour: true } : {}),
         weeklySchedule: scheduleWithTz,
         leadAlertMinutes: [...tpl.leadAlertMinutes],
         soundPreset: tpl.recommendedSound,
@@ -880,6 +885,16 @@ export default function App() {
             ...t,
             status: 'active',
             targetTimeMs: nextMs,
+            pausedRemainingSec: 0,
+          };
+        }
+        if (t.alignToTopOfHour && t.repeatMode === 'hourly') {
+          const nextMs = getNextTopOfHourMs(now + 1000);
+          return {
+            ...t,
+            status: 'active',
+            targetTimeMs: nextMs,
+            durationSec: Math.max(60, Math.round((nextMs - now) / 1000)),
             pausedRemainingSec: 0,
           };
         }
@@ -1154,6 +1169,7 @@ export default function App() {
     isGlobal: boolean,
   ) => {
     const now = Date.now();
+    const isTopOfHour = Boolean(tpl.alignToTopOfHour && tpl.repeatMode === 'hourly');
     const nextFromSchedule = tpl.weeklySchedule
       ? getNextWeeklyOccurrenceMs(
           tpl.weeklySchedule,
@@ -1161,11 +1177,12 @@ export default function App() {
           activeServer.defaultTimezone,
         )
       : null;
-    const targetTimeMs = nextFromSchedule ?? now + tpl.defaultDurationSec * 1000;
-    const durationSec = nextFromSchedule
-      ? Math.max(60, Math.round((nextFromSchedule - now) / 1000))
-      : tpl.defaultDurationSec;
-
+    const targetTimeMs =
+      nextFromSchedule ?? (isTopOfHour ? getNextTopOfHourMs(now) : now + tpl.defaultDurationSec * 1000);
+    const durationSec =
+      nextFromSchedule || isTopOfHour
+        ? Math.max(60, Math.round((targetTimeMs - now) / 1000))
+        : tpl.defaultDurationSec;
     const timer: TimerItem = {
       id: createId('tmr'),
       serverId: activeServer.id,
@@ -1177,6 +1194,7 @@ export default function App() {
       durationSec,
       repeatMode: tpl.repeatMode,
       repeatIntervalSec: tpl.repeatIntervalSec,
+      ...(isTopOfHour ? { alignToTopOfHour: true } : {}),
       weeklySchedule: tpl.weeklySchedule
         ? {
             slots: [...tpl.weeklySchedule.slots],
@@ -1203,13 +1221,18 @@ export default function App() {
     targetCharIds: string[],
     isGlobal: boolean,
   ) => {
+    const isTopOfHour = Boolean(tpl.alignToTopOfHour && tpl.repeatMode === 'hourly');
+    const now = Date.now();
     openNewTimer({
       serverId: activeServer.id,
       title: tpl.title,
       category: tpl.category,
       scope: isGlobal ? 'global' : targetCharIds.length > 1 ? 'multi' : 'single',
       characterIds: isGlobal ? [] : targetCharIds,
-      durationSec: tpl.defaultDurationSec,
+      ...(isTopOfHour ? { targetTimeMs: getNextTopOfHourMs(now), alignToTopOfHour: true } : {}),
+      durationSec: isTopOfHour
+        ? Math.max(60, Math.round((getNextTopOfHourMs(now) - now) / 1000))
+        : tpl.defaultDurationSec,
       repeatMode: tpl.repeatMode,
       repeatIntervalSec: tpl.repeatIntervalSec,
       weeklySchedule: tpl.weeklySchedule

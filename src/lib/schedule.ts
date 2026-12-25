@@ -235,6 +235,12 @@ export function resolveScheduleEffectiveTz(
   return defaultTzKey || 'utc+3';
 }
 
+/** Returns the next top-of-hour (:00) epoch ms strictly after afterMs (e.g. 23:56 -> 00:00). */
+export function getNextTopOfHourMs(afterMs: number): number {
+  const hourMs = 60 * 60 * 1000;
+  return Math.floor(afterMs / hourMs) * hourMs + hourMs;
+}
+
 export function getNextWeeklyOccurrenceMs(
   schedule: WeeklySchedule | undefined,
   afterMs: number,

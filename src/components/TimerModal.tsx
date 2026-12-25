@@ -13,6 +13,7 @@ import {
   buildSlotsFromDaysAndTimes,
   formatOccurrenceShortRu,
   formatWeekdayShort,
+  getNextTopOfHourMs,
   getNextWeeklyOccurrenceMs,
   getLocalTimezoneLabel,
   getTimezoneShortLabel,
@@ -144,6 +145,12 @@ export function TimerModal({
         setWeeklySourceTz(initSrv.defaultTimezone);
         setBuilderDays([1, 3, 5]);
         setBuilderTime('20:00');
+      } else if (source.alignToTopOfHour && source.repeatMode === 'hourly') {
+        setTimeMode('exact');
+        setWeeklySlots([]);
+        setWeeklySourceTz(initSrv.defaultTimezone);
+        setBuilderDays([1, 3, 5]);
+        setBuilderTime('20:00');
       } else {
         setTimeMode('duration');
         setWeeklySlots([]);
@@ -160,12 +167,18 @@ export function TimerModal({
         setMinutes(Math.floor((remSec % 3600) / 60));
         setSeconds(remSec % 60);
       } else {
-        const dur = source.durationSec ?? 3600;
+        const isTopOfHourDraft = Boolean(source.alignToTopOfHour && source.repeatMode === 'hourly');
+        const nextTopMs = getNextTopOfHourMs(Date.now());
+        const dur = isTopOfHourDraft
+          ? Math.max(60, Math.round((nextTopMs - Date.now()) / 1000))
+          : (source.durationSec ?? 3600);
         setDays(Math.floor(dur / 86400));
         setHours(Math.floor((dur % 86400) / 3600));
         setMinutes(Math.floor((dur % 3600) / 60));
         setSeconds(dur % 60);
-        setExactDateTime(formatDateTimeLocal(Date.now() + dur * 1000));
+        setExactDateTime(
+          formatDateTimeLocal(isTopOfHourDraft ? nextTopMs : Date.now() + dur * 1000),
+        );
       }
 
       setRepeatMode(source.repeatMode ?? 'none');
@@ -390,6 +403,9 @@ export function TimerModal({
           : durationSec,
       repeatMode: finalRepeatMode,
       repeatIntervalSec,
+      ...(finalRepeatMode === 'hourly' && (editingTimer?.alignToTopOfHour || initialDraft?.alignToTopOfHour)
+        ? { alignToTopOfHour: true }
+        : {}),
       weeklySchedule: finalWeeklySchedule,
       leadAlertMinutes: [...leadMinutes].sort((a, b) => b - a),
       soundPreset,

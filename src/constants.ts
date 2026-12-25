@@ -512,10 +512,11 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
     defaultDurationSec: 3600,
     repeatMode: 'hourly',
     repeatIntervalSec: 3600,
+    alignToTopOfHour: true,
     leadAlertMinutes: [10, 5, 1],
     recommendedSound: 'crystal',
     description:
-      'Снежная Альпака появляется каждый час (уходит через 30 мин). Бить только снежками, мин. урон 0.1%, 1 пак наград на аккаунт в день.',
+      'Снежная Альпака появляется каждый час ровно в :00 (уходит через 30 мин). Бить только снежками, мин. урон 0.1%, 1 пак наград на аккаунт в день.',
   },
 ];
 
