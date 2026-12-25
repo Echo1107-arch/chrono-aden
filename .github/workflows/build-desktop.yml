@@ -130,13 +130,6 @@ jobs:
               desktop/release/*.exe
               desktop/release/*.yml
               desktop/release/*.blockmap
-          - os: macos-latest
-            dist_args: --mac
-            artifact: macos-dmg
-            path: |
-              desktop/release/*.dmg
-              desktop/release/*.zip
-              desktop/release/*.yml
           - os: ubuntu-latest
             dist_args: --linux
             artifact: linux-appimage
