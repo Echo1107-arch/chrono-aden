@@ -65,6 +65,7 @@ import {
   loadDesktopDataIfAvailable,
   loadLocalData,
   mergeBackupData,
+  mergeCharactersFromBackup,
   saveLocalData,
 } from './lib/storage';
 import type {
@@ -645,19 +646,17 @@ export default function App() {
 
   const buildArcaneTimersForServer = (
     serverId: string,
-    region: 'eu' | 'br',
+    _region: 'eu' | 'br',
     sourceTemplates: EventTemplate[],
     targetCharIds: string[] = [],
     isGlobal = true,
   ): TimerItem[] => {
     const now = Date.now();
-    const excludeId = region === 'eu' ? 'aw-fort-capture-br' : 'aw-fort-capture-eu';
     const currentArcane = sourceTemplates.filter((tpl) => tpl.id.startsWith('aw-'));
-    const sourcePack =
+    const selectedTemplates =
       currentArcane.length > 0
         ? currentArcane.filter((tpl) => !tpl.hidden)
         : ARCANEWORLD_EVENT_TEMPLATES;
-    const selectedTemplates = sourcePack.filter((tpl) => tpl.id !== excludeId);
 
     return selectedTemplates.map((tpl) => {
       const scheduleWithTz = tpl.weeklySchedule
@@ -1909,6 +1908,28 @@ export default function App() {
                   setCustomSounds(nextSounds);
                 }
                 setData((prev) => mergeBackupData(prev, incoming));
+              }}
+              onImportCharacters={async (incoming, audioFiles: ExportedCustomAudio[], options) => {
+                const candidateChars = incoming.characters.filter((c) =>
+                  options.sourceServerId === 'all' ? true : c.serverId === options.sourceServerId,
+                );
+                const usedSoundIds = new Set<string>(
+                  candidateChars.map((c) => c.soundPreset),
+                );
+                const relevantAudio = audioFiles.filter((af) => usedSoundIds.has(af.id));
+                if (relevantAudio.length > 0) {
+                  for (const af of relevantAudio) {
+                    revokeCachedCustomAudio(af.id);
+                  }
+                  const nextSounds = await importCustomSounds(relevantAudio, 'merge');
+                  setCustomSounds(nextSounds);
+                }
+                const result = mergeCharactersFromBackup(dataRef.current, incoming, options);
+                setData(result.nextState);
+                return {
+                  importedCount: result.importedCount,
+                  updatedCount: result.updatedCount,
+                };
               }}
               onLoadStarter={() => {
                 lastExpiredRepeatRef.current = {};

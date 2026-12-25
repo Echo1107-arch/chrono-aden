@@ -36,6 +36,11 @@ interface DataBackupViewProps {
     incoming: AppDataState,
     customAudioFiles: ExportedCustomAudio[],
   ) => Promise<void>;
+  onImportCharacters: (
+    incoming: AppDataState,
+    customAudioFiles: ExportedCustomAudio[],
+    options: { targetServerId: string; sourceServerId: string },
+  ) => Promise<{ importedCount: number; updatedCount: number }>;
   onLoadStarter: () => void;
   onClearAll: () => void;
 }
@@ -47,11 +52,14 @@ export function DataBackupView({
   customSounds,
   onImportReplace,
   onImportMerge,
+  onImportCharacters,
   onLoadStarter,
   onClearAll,
 }: DataBackupViewProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [pendingBackup, setPendingBackup] = useState<ParsedBackupBundle | null>(null);
+  const [importSourceServerId, setImportSourceServerId] = useState<string>('all');
+  const [importTargetServerId, setImportTargetServerId] = useState<string>(data.activeServerId);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -175,6 +183,15 @@ export function DataBackupView({
       const text = await file.text();
       const parsed = parseFullBackupJson(text);
       setPendingBackup(parsed);
+      const preferredSource = parsed.state.servers.find((s) =>
+        /arcana|arcaneworld/i.test(s.name),
+      );
+      setImportSourceServerId(
+        parsed.state.servers.length === 1
+          ? parsed.state.servers[0].id
+          : (preferredSource?.id ?? 'all'),
+      );
+      setImportTargetServerId(data.activeServerId);
     } catch (err) {
       setPendingBackup(null);
       setStatusMsg({
@@ -212,6 +229,39 @@ export function DataBackupView({
       setStatusMsg({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Ошибка при восстановлении данных.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApplyCharactersImport = async () => {
+    if (!pendingBackup) return;
+    setBusy(true);
+    try {
+      const targetSrv =
+        data.servers.find((s) => s.id === importTargetServerId) ?? data.servers[0];
+      const { importedCount, updatedCount } = await onImportCharacters(
+        pendingBackup.state,
+        pendingBackup.customAudioFiles,
+        {
+          targetServerId: targetSrv.id,
+          sourceServerId: importSourceServerId,
+        },
+      );
+      const total = importedCount + updatedCount;
+      setStatusMsg({
+        kind: total > 0 ? 'ok' : 'err',
+        text:
+          total > 0
+            ? `Перенесено персонажей на «${targetSrv.name}»: новых ${importedCount}, обновлённых ${updatedCount}. Таймеры и шаблоны не затронуты.`
+            : 'Для выбранного сервера в файле не найдено персонажей.',
+      });
+      setPendingBackup(null);
+    } catch (err) {
+      setStatusMsg({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Ошибка при переносе персонажей.',
       });
     } finally {
       setBusy(false);
@@ -653,7 +703,7 @@ export function DataBackupView({
         </div>
 
         {pendingBackup && (
-          <div className="p-4 bg-[#18202B] border border-[#344257] rounded-md space-y-3">
+          <div className="p-4 bg-[#18202B] border border-[#344257] rounded-md space-y-4">
             <p className="text-sm text-[#F1F5F9]">
               Найден файл:{' '}
               <strong className="font-mono tabular-nums">
@@ -673,14 +723,69 @@ export function DataBackupView({
               </strong>{' '}
               аудио.
             </p>
+
+            {pendingBackup.state.characters.length > 0 && (
+              <div className="p-3 bg-[#10151D] border border-[#2A3546] rounded-md space-y-2.5">
+                <p className="text-xs font-medium text-[#E6B862]">
+                  Перенести только персонажей (без старых таймеров и шаблонов)
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#8C98AB]">Откуда (сервер в файле)</span>
+                    <select
+                      value={importSourceServerId}
+                      onChange={(e) => setImportSourceServerId(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs bg-[#0C0F14] border border-[#2C3748] text-[#E6E9EF] rounded"
+                    >
+                      <option value="all">
+                        Все серверы ({pendingBackup.state.characters.length} перс.)
+                      </option>
+                      {pendingBackup.state.servers.map((srv) => {
+                        const cnt = pendingBackup.state.characters.filter(
+                          (c) => c.serverId === srv.id,
+                        ).length;
+                        return (
+                          <option key={srv.id} value={srv.id}>
+                            {srv.name} ({cnt} перс.)
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#8C98AB]">Куда (ваш сервер)</span>
+                    <select
+                      value={importTargetServerId}
+                      onChange={(e) => setImportTargetServerId(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs bg-[#0C0F14] border border-[#2C3748] text-[#E6E9EF] rounded"
+                    >
+                      {data.servers.map((srv) => (
+                        <option key={srv.id} value={srv.id}>
+                          {srv.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleApplyCharactersImport()}
+                  className="px-3.5 py-1.5 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] disabled:opacity-60 rounded transition-colors"
+                >
+                  Перенести персонажей
+                </button>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleApplyImport('merge')}
-                className="px-3.5 py-1.5 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] disabled:opacity-60 rounded transition-colors"
+                className="px-3.5 py-1.5 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] disabled:opacity-60 border border-[#2C3748] text-[#E6E9EF] rounded transition-colors"
               >
-                Объединить
+                Объединить всё
               </button>
               <button
                 type="button"

@@ -47,13 +47,19 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 export const DEMO_TIMER_IDS = [
-  'aw-snowball-alpaca',
+  'aw-flag-capture',
   'aw-catacombs',
   'aw-lilith-anakim',
-  'aw-epic-start',
-  'aw-fort-capture-eu',
-  'aw-pvp-zone-open',
-  'aw-cc-bosses',
+  'aw-field-bosses',
+  'aw-epic-bosses',
+  'aw-pvp-capture-point',
+  'aw-pvp-battle-four',
+  'aw-pvp-throne-battle',
+  'aw-maintenance-restart',
+  'aw-olympiad',
+  'aw-siege',
+  'aw-valakas',
+  'aw-snowball-alpaca',
 ] as const;
 
 export const DEMO_VISIBLE_TEMPLATE_IDS = [...DEMO_TIMER_IDS] as const;
@@ -826,3 +832,103 @@ export function mergeBackupData(current: AppDataState, incoming: AppDataState): 
       .slice(0, 100),
   };
 }
+
+export interface ImportCharactersOptions {
+  targetServerId: string;
+  sourceServerId?: string;
+}
+
+export function mergeCharactersFromBackup(
+  current: AppDataState,
+  incoming: AppDataState,
+  options: ImportCharactersOptions,
+): { nextState: AppDataState; importedCount: number; updatedCount: number } {
+  const targetServer =
+    current.servers.find((s) => s.id === options.targetServerId) ??
+    current.servers.find((s) => s.id === current.activeServerId) ??
+    current.servers[0];
+  if (!targetServer) {
+    return { nextState: current, importedCount: 0, updatedCount: 0 };
+  }
+
+  const filterSourceId =
+    options.sourceServerId && options.sourceServerId !== 'all'
+      ? options.sourceServerId
+      : null;
+
+  const candidates = incoming.characters.filter((ch) =>
+    filterSourceId ? ch.serverId === filterSourceId : true,
+  );
+
+  const charById = new Map(current.characters.map((c) => [c.id, c]));
+  let importedCount = 0;
+  let updatedCount = 0;
+
+  for (const ch of candidates) {
+    const remapped: Character = {
+      ...ch,
+      serverId: targetServer.id,
+      server: targetServer.name,
+      premiumAccount: ch.premiumAccount
+        ? { active: Boolean(ch.premiumAccount.active), expiresAtMs: ch.premiumAccount.expiresAtMs ?? null }
+        : { active: false, expiresAtMs: null },
+      kingRune: ch.kingRune
+        ? { active: Boolean(ch.kingRune.active), expiresAtMs: ch.kingRune.expiresAtMs ?? null }
+        : { active: false, expiresAtMs: null },
+      customBoosts: Object.fromEntries(
+        Object.entries(ch.customBoosts ?? {}).map(([k, v]) => [k, { ...v }]),
+      ),
+    };
+    if (charById.has(ch.id)) {
+      updatedCount += 1;
+    } else {
+      importedCount += 1;
+    }
+    charById.set(ch.id, remapped);
+  }
+
+  const targetBonusDefs = targetServer.bonusDefinitions ?? [];
+  const existingBonusIds = new Set(targetBonusDefs.map((b) => b.id));
+  const usedBoostKeys = new Set<string>();
+  for (const ch of candidates) {
+    if (ch.kingRune?.active) usedBoostKeys.add('king_rune');
+    for (const key of Object.keys(ch.customBoosts ?? {})) {
+      usedBoostKeys.add(key);
+    }
+  }
+  const sourceServers = filterSourceId
+    ? incoming.servers.filter((s) => s.id === filterSourceId)
+    : incoming.servers;
+  const extraBonuses: ServerBonusDefinition[] = [];
+  for (const srcSrv of sourceServers) {
+    for (const def of srcSrv.bonusDefinitions ?? []) {
+      if (usedBoostKeys.has(def.id) && !existingBonusIds.has(def.id)) {
+        existingBonusIds.add(def.id);
+        extraBonuses.push({ ...def });
+      }
+    }
+  }
+
+  const nextServers =
+    extraBonuses.length > 0
+      ? current.servers.map((s) =>
+          s.id === targetServer.id
+            ? {
+                ...s,
+                bonusDefinitions: [...targetBonusDefs, ...extraBonuses].slice(0, 8),
+              }
+            : s,
+        )
+      : current.servers;
+
+  return {
+    nextState: {
+      ...current,
+      servers: nextServers,
+      characters: Array.from(charById.values()),
+    },
+    importedCount,
+    updatedCount,
+  };
+}
+
