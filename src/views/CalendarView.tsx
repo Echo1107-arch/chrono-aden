@@ -65,9 +65,6 @@ export function CalendarView({
       Array.isArray(t.weeklySchedule.slots) &&
       t.weeklySchedule.slots.length > 0,
   );
-  const otherTimers = timers.filter(
-    (t) => !t.weeklySchedule || t.weeklySchedule.slots.length === 0,
-  );
 
   // Organize entries by weekday in the USER'S LOCAL PC TIMEZONE
   // so displayed day & HH:MM always match the countdown and local clock!
@@ -312,47 +309,6 @@ export function CalendarView({
           );
         })}
       </div>
-
-      {/* Other timers (duration / one-time expirations) */}
-      {otherTimers.length > 0 && (
-        <section className="bg-[#131820] border border-[#232C3A] rounded-lg">
-          <div className="px-5 py-3.5 border-b border-[#232C3A]">
-            <h3 className="text-sm font-display font-semibold text-[#F1F5F9]">
-              Таймеры без дня недели (предметы, баффы, интервалы)
-            </h3>
-          </div>
-          <div className="divide-y divide-[#1E2633]">
-            {otherTimers.map((timer) => {
-              const remMs =
-                timer.status === 'paused'
-                  ? timer.pausedRemainingSec * 1000
-                  : timer.targetTimeMs - nowMs;
-              return (
-                <div
-                  key={timer.id}
-                  className="px-5 py-3 flex items-center justify-between gap-4 hover:bg-[#181F2A] transition-colors"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onEditTimer(timer)}
-                    className="text-left min-w-0 flex-1"
-                  >
-                    <p className="text-sm font-medium text-[#F1F5F9] hover:text-[#E6B862] truncate">
-                      {timer.title}
-                    </p>
-                    <p className="text-xs text-[#7E8B9E]">
-                      {CATEGORY_LABELS[timer.category]}
-                    </p>
-                  </button>
-                  <span className="font-mono text-sm tabular-nums text-[#CBD5E1] shrink-0">
-                    {formatCountdown(remMs)}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
     </div>
   );
 }
