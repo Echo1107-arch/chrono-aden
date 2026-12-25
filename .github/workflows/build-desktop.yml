@@ -163,11 +163,11 @@ jobs:
         run: npm --prefix desktop run build:web
 
       - name: Build desktop installer
+        working-directory: desktop
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PUBLISH_MODE: ${{ needs.prepare.outputs.should_release == 'true' && 'always' || 'never' }}
-        run: npx --prefix desktop electron-builder ${{ matrix.dist_args }} --publish "$PUBLISH_MODE"
+        run: npx electron-builder ${{ matrix.dist_args }} --publish ${{ needs.prepare.outputs.should_release == 'true' && 'always' || 'never' }}
 
       - name: Upload built app
         uses: actions/upload-artifact@v4
