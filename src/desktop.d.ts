@@ -72,6 +72,21 @@ export interface DesktopUpdateState {
   checkedAtMs: number | null;
 }
 
+export interface DesktopCaptureWindow {
+  id: string;
+  name: string;
+  thumbnailDataUrl: string;
+}
+
+export interface DesktopCaptureFrameResult {
+  ok: boolean;
+  dataUrl?: string;
+  width?: number;
+  height?: number;
+  windowName?: string;
+  error?: string;
+}
+
 export interface AdenDesktopBridge {
   isDesktop: boolean;
   getInfo: () => Promise<DesktopInfo>;
@@ -105,6 +120,8 @@ export interface AdenDesktopBridge {
   installUpdate?: () => Promise<boolean>;
   openReleasePage?: (url?: string) => Promise<boolean>;
   onUpdateStatus?: (callback: (state: DesktopUpdateState) => void) => () => void;
+  listCaptureWindows?: () => Promise<DesktopCaptureWindow[]>;
+  captureWindowFrame?: (sourceId: string) => Promise<DesktopCaptureFrameResult>;
 }
 
 declare global {

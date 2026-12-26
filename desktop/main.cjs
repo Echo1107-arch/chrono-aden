@@ -1,6 +1,7 @@
 const {
   app,
   BrowserWindow,
+  desktopCapturer,
   dialog,
   ipcMain,
   Menu,
@@ -49,6 +50,8 @@ const MIME_TYPES = {
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.ogg': 'audio/ogg',
+  '.wasm': 'application/wasm',
+  '.gz': 'application/gzip',
 };
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
@@ -1144,6 +1147,77 @@ function registerIpcHandlers() {
     const safeUrl = sanitizeReleaseUrl(typeof rawUrl === 'string' ? rawUrl : updateState.releaseUrl);
     await shell.openExternal(safeUrl);
     return true;
+  });
+
+  ipcMain.handle('aden:list-capture-windows', async () => {
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ['window'],
+        thumbnailSize: { width: 320, height: 180 },
+        fetchWindowIcons: false,
+      });
+      const ownTitle = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getTitle() : '';
+      return sources
+        .filter((s) => {
+          const name = String(s.name || '').trim();
+          if (!name) return false;
+          if (ownTitle && name === ownTitle) return false;
+          if (name.startsWith('Хронометр Адена')) return false;
+          return true;
+        })
+        .map((s) => ({
+          id: s.id,
+          name: String(s.name || '').trim().slice(0, 120),
+          thumbnailDataUrl: s.thumbnail.isEmpty() ? '' : s.thumbnail.toDataURL(),
+        }));
+    } catch {
+      return [];
+    }
+  });
+
+  ipcMain.handle('aden:capture-window-frame', async (_event, sourceId) => {
+    if (typeof sourceId !== 'string' || !sourceId.trim()) {
+      return { ok: false, error: 'Окно игры не выбрано.' };
+    }
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ['window'],
+        thumbnailSize: { width: 2560, height: 1440 },
+        fetchWindowIcons: false,
+      });
+      const match = sources.find((s) => s.id === sourceId);
+      if (!match) {
+        return {
+          ok: false,
+          error: 'Выбранное окно не найдено. Проверьте, что игра запущена, и выберите окно заново.',
+        };
+      }
+      if (match.thumbnail.isEmpty()) {
+        return {
+          ok: false,
+          error: 'Не удалось получить кадр. Убедитесь, что окно игры не свёрнуто в панель задач.',
+        };
+      }
+      const size = match.thumbnail.getSize();
+      if (size.width < 100 || size.height < 100) {
+        return {
+          ok: false,
+          error: 'Окно игры слишком мало или свёрнуто.',
+        };
+      }
+      return {
+        ok: true,
+        dataUrl: match.thumbnail.toDataURL(),
+        width: size.width,
+        height: size.height,
+        windowName: String(match.name || '').trim(),
+      };
+    } catch {
+      return {
+        ok: false,
+        error: 'Ошибка захвата окна. Попробуйте переключиться в режим «В окне» или «Без рамки».',
+      };
+    }
   });
 }
 

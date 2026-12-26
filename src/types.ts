@@ -160,6 +160,52 @@ export interface AppSettings {
   boostCriticalHours: number; // Red highlight threshold in hours (default 1)
 }
 
+export interface NormalizedRect {
+  x: number; // 0..1
+  y: number; // 0..1
+  w: number; // 0..1
+  h: number; // 0..1
+}
+
+export type FarmSessionMode = 'start-finish' | 'after-reset' | 'live';
+
+export interface FarmItemEntry {
+  name: string;
+  count: number;
+}
+
+export interface FarmReportSnapshot {
+  capturedAtMs: number;
+  exp: number | null;
+  adena: number | null;
+  trophiesCount: number | null;
+  playTimeMinutes: number | null;
+  items: FarmItemEntry[];
+}
+
+export interface FarmSessionRecord {
+  id: string;
+  serverId: string;
+  mode: FarmSessionMode;
+  startedAtMs: number;
+  endedAtMs: number;
+  durationSec: number;
+  exp: number;
+  adena: number;
+  trophiesCount: number | null;
+  items: FarmItemEntry[];
+  notes?: string;
+}
+
+export interface FarmReportConfig {
+  sourceName: string;
+  reportRect: NormalizedRect | null;
+  itemsRect: NormalizedRect | null;
+  mode: FarmSessionMode;
+  liveIntervalSec: 5 | 10 | 30;
+  defaultDurationMin: number;
+}
+
 export interface AppDataState {
   version: number;
   servers: ServerProfile[];
@@ -170,6 +216,8 @@ export interface AppDataState {
   settings: AppSettings;
   alertLogs: AlertLogEntry[];
   firedAlerts: Record<string, number>;
+  farmConfig?: FarmReportConfig;
+  farmSessions?: FarmSessionRecord[];
 }
 
 export type ActiveView =
@@ -180,6 +228,7 @@ export type ActiveView =
   | 'servers'
   | 'sounds'
   | 'templates'
+  | 'farm'
   | 'data';
 
 export interface EventTemplate {

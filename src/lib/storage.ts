@@ -10,6 +10,10 @@ import type {
   Character,
   CharacterBoostStatus,
   EventTemplate,
+  FarmReportConfig,
+  FarmSessionMode,
+  FarmSessionRecord,
+  NormalizedRect,
   ServerBonusDefinition,
   ServerChronicle,
   ServerProfile,
@@ -735,6 +739,77 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
       }))
     : [];
 
+  const sanitizeRect = (val: unknown): NormalizedRect | null => {
+    if (!val || typeof val !== 'object') return null;
+    const r = val as Record<string, unknown>;
+    const x = typeof r.x === 'number' && Number.isFinite(r.x) ? Math.max(0, Math.min(1, r.x)) : -1;
+    const y = typeof r.y === 'number' && Number.isFinite(r.y) ? Math.max(0, Math.min(1, r.y)) : -1;
+    const w = typeof r.w === 'number' && Number.isFinite(r.w) ? Math.max(0, Math.min(1 - Math.max(0, x), r.w)) : 0;
+    const h = typeof r.h === 'number' && Number.isFinite(r.h) ? Math.max(0, Math.min(1 - Math.max(0, y), r.h)) : 0;
+    if (x < 0 || y < 0 || w < 0.01 || h < 0.01) return null;
+    return { x, y, w, h };
+  };
+
+  const validMode = (m: unknown): FarmSessionMode =>
+    m === 'after-reset' || m === 'live' ? m : 'start-finish';
+
+  const farmConfig: FarmReportConfig | undefined =
+    raw.farmConfig && typeof raw.farmConfig === 'object'
+      ? {
+          sourceName:
+            typeof raw.farmConfig.sourceName === 'string'
+              ? raw.farmConfig.sourceName.slice(0, 120)
+              : '',
+          reportRect: sanitizeRect(raw.farmConfig.reportRect),
+          itemsRect: sanitizeRect(raw.farmConfig.itemsRect),
+          mode: validMode(raw.farmConfig.mode),
+          liveIntervalSec:
+            raw.farmConfig.liveIntervalSec === 5 || raw.farmConfig.liveIntervalSec === 30
+              ? raw.farmConfig.liveIntervalSec
+              : 10,
+          defaultDurationMin:
+            typeof raw.farmConfig.defaultDurationMin === 'number' &&
+            Number.isFinite(raw.farmConfig.defaultDurationMin)
+              ? Math.max(1, Math.min(720, Math.round(raw.farmConfig.defaultDurationMin)))
+              : 10,
+        }
+      : undefined;
+
+  const farmSessions: FarmSessionRecord[] | undefined = Array.isArray(raw.farmSessions)
+    ? raw.farmSessions
+        .filter((s): s is FarmSessionRecord => Boolean(s && typeof s === 'object' && typeof s.id === 'string'))
+        .slice(0, 200)
+        .map((s) => ({
+          id: s.id,
+          serverId:
+            typeof s.serverId === 'string' && serverMap.has(s.serverId)
+              ? s.serverId
+              : fallbackServerId,
+          mode: validMode(s.mode),
+          startedAtMs: typeof s.startedAtMs === 'number' ? s.startedAtMs : Date.now(),
+          endedAtMs: typeof s.endedAtMs === 'number' ? s.endedAtMs : Date.now(),
+          durationSec:
+            typeof s.durationSec === 'number' && Number.isFinite(s.durationSec)
+              ? Math.max(1, Math.round(s.durationSec))
+              : 60,
+          exp: typeof s.exp === 'number' && Number.isFinite(s.exp) ? Math.max(0, Math.round(s.exp)) : 0,
+          adena: typeof s.adena === 'number' && Number.isFinite(s.adena) ? Math.max(0, Math.round(s.adena)) : 0,
+          trophiesCount:
+            typeof s.trophiesCount === 'number' && Number.isFinite(s.trophiesCount)
+              ? Math.max(0, Math.round(s.trophiesCount))
+              : null,
+          items: Array.isArray(s.items)
+            ? s.items
+                .filter((it) => it && typeof it.name === 'string' && it.name.trim())
+                .map((it) => ({
+                  name: it.name.trim().slice(0, 80),
+                  count: typeof it.count === 'number' && Number.isFinite(it.count) ? Math.max(0, Math.round(it.count)) : 0,
+                }))
+            : [],
+          ...(typeof s.notes === 'string' && s.notes.trim() ? { notes: s.notes.slice(0, 300) } : {}),
+        }))
+    : undefined;
+
   return {
     version: CURRENT_DATA_VERSION,
     servers,
@@ -746,6 +821,8 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
     alertLogs,
     firedAlerts:
       raw.firedAlerts && typeof raw.firedAlerts === 'object' ? raw.firedAlerts : {},
+    ...(farmConfig ? { farmConfig } : {}),
+    ...(farmSessions ? { farmSessions } : {}),
   };
 }
 

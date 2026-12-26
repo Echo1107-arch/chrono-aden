@@ -54,6 +54,7 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,svg,woff,woff2}'],
+          globIgnores: ['ocr/**'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         },
         devOptions: {
@@ -76,6 +77,32 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+        },
+      },
+      // Copies offline Tesseract.js worker, WASM core, and RU/EN traineddata
+      // into dist/ocr/ for desktop Electron builds (excluded from PWA cache).
+      {
+        name: 'copy-desktop-ocr-assets',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const distOcr = path.resolve(__dirname, 'dist/ocr');
+          const files: [string, string][] = [
+            ['node_modules/tesseract.js/dist/worker.min.js', 'worker.min.js'],
+            ['node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js', 'tesseract-core-simd-lstm.wasm.js'],
+            ['node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js', 'tesseract-core-lstm.wasm.js'],
+            ['node_modules/@tesseract.js-data/rus/4.0.0_best_int/rus.traineddata.gz', 'rus.traineddata.gz'],
+            ['node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz', 'eng.traineddata.gz'],
+          ];
+          fs.mkdirSync(distOcr, {recursive: true});
+          for (const [srcRel, destName] of files) {
+            const srcAbs = path.resolve(__dirname, srcRel);
+            if (fs.existsSync(srcAbs)) {
+              fs.copyFileSync(srcAbs, path.join(distOcr, destName));
+            }
           }
         },
       },

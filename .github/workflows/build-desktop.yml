@@ -90,25 +90,38 @@ jobs:
             fi
           fi
 
+          NOTES_FILE="/tmp/release-notes-${VERSION}.md"
+          node desktop/extract-changelog.cjs "$VERSION" "$NOTES_FILE" || true
+
           if [ "$RELEASE_STATE" = "missing" ]; then
+            TITLE="Хронометр Адена ${TAG}"
+            EXTRA_FLAGS=()
             if [ "$IS_PRERELEASE" = "true" ]; then
-              echo "Creating draft beta/pre-release $TAG..."
+              TITLE="Хронометр Адена ${TAG} (Beta)"
+              EXTRA_FLAGS+=(--prerelease)
+            fi
+            if [ -s "$NOTES_FILE" ]; then
+              echo "Creating draft release $TAG with notes from desktop/CHANGELOG.md..."
               gh release create "$TAG" \
                 --draft \
-                --prerelease \
+                "${EXTRA_FLAGS[@]}" \
                 --target "$TARGET_SHA" \
-                --title "Хронометр Адена ${TAG} (Beta)" \
-                --generate-notes
+                --title "$TITLE" \
+                --notes-file "$NOTES_FILE"
             else
-              echo "Creating draft release $TAG..."
+              echo "Creating draft release $TAG with generated notes..."
               gh release create "$TAG" \
                 --draft \
+                "${EXTRA_FLAGS[@]}" \
                 --target "$TARGET_SHA" \
-                --title "Хронометр Адена ${TAG}" \
+                --title "$TITLE" \
                 --generate-notes
             fi
           else
             echo "Reusing existing draft release $TAG."
+            if [ -s "$NOTES_FILE" ]; then
+              gh release edit "$TAG" --notes-file "$NOTES_FILE"
+            fi
           fi
 
           echo "should_build=true" >> "$GITHUB_OUTPUT"
@@ -181,13 +194,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
         run: |
           set -euo pipefail
+          NOTES_FILE="/tmp/release-notes-${VERSION}.md"
+          node desktop/extract-changelog.cjs "$VERSION" "$NOTES_FILE" || true
+
+          NOTES_ARGS=()
+          if [ -s "$NOTES_FILE" ]; then
+            NOTES_ARGS=(--notes-file "$NOTES_FILE")
+          fi
+
           if [ "$IS_PRERELEASE" = "true" ]; then
-            gh release edit "$TAG" --draft=false --prerelease --latest=false
+            gh release edit "$TAG" --draft=false --prerelease --latest=false "${NOTES_ARGS[@]}"
             echo "Published pre-release $TAG (beta channel)."
           else
-            gh release edit "$TAG" --draft=false --prerelease=false --latest
+            gh release edit "$TAG" --draft=false --prerelease=false --latest "${NOTES_ARGS[@]}"
             echo "Published release $TAG as latest stable."
           fi

@@ -51,4 +51,6 @@ contextBridge.exposeInMainWorld('adenDesktop', {
       ipcRenderer.removeListener('aden:update-status', listener);
     };
   },
+  listCaptureWindows: () => ipcRenderer.invoke('aden:list-capture-windows'),
+  captureWindowFrame: (sourceId) => ipcRenderer.invoke('aden:capture-window-frame', sourceId),
 });

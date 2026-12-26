@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  BarChart3,
   CalendarClock,
   CalendarDays,
   Clock,
@@ -83,16 +84,23 @@ import type {
 import { CalendarView } from './views/CalendarView';
 import { type CharacterBoostKind, CharactersView } from './views/CharactersView';
 import { DataBackupView } from './views/DataBackupView';
+import { DEFAULT_FARM_CONFIG, FarmReportView } from './views/FarmReportView';
 import { OverviewView } from './views/OverviewView';
 import { ServersView } from './views/ServersView';
 import { SoundsView } from './views/SoundsView';
 import { TemplatesView } from './views/TemplatesView';
 import { TimersView } from './views/TimersView';
 
-const NAV_ITEMS: { id: ActiveView; label: string; icon: typeof LayoutDashboard }[] = [
+const NAV_ITEMS: {
+  id: ActiveView;
+  label: string;
+  icon: typeof LayoutDashboard;
+  desktopOnly?: boolean;
+}[] = [
   { id: 'overview', label: 'Обзор', icon: LayoutDashboard },
   { id: 'calendar', label: 'Неделя', icon: CalendarDays },
   { id: 'timers', label: 'Таймеры', icon: Clock },
+  { id: 'farm', label: 'Фарм-отчёт', icon: BarChart3, desktopOnly: true },
   { id: 'characters', label: 'Персонажи', icon: Users },
   { id: 'servers', label: 'Серверы', icon: Server },
   { id: 'sounds', label: 'Звуки и сигналы', icon: Volume2 },
@@ -104,6 +112,7 @@ const VIEW_TITLES: Record<ActiveView, string> = {
   overview: 'Обзор',
   calendar: 'Расписание на неделю',
   timers: 'Таймеры',
+  farm: 'Фарм-отчёт',
   characters: 'Персонажи',
   servers: 'Серверы и профили',
   sounds: 'Звуки и сигналы',
@@ -1536,7 +1545,7 @@ export default function App() {
         </div>
 
         <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter((item) => !item.desktopOnly || isDesktopApp()).map((item) => {
             const Icon = item.icon;
             const active = activeView === item.id;
             return (
@@ -1797,6 +1806,48 @@ export default function App() {
               onResetTimer={handleResetTimer}
               onTestSound={(timer) => void triggerTimerAudio(timer, true)}
               onBulkAction={handleBulkTimerAction}
+            />
+          )}
+
+          {activeView === 'farm' && isDesktopApp() && (
+            <FarmReportView
+              activeServerId={activeServer.id}
+              activeServerName={activeServer.name}
+              config={data.farmConfig ?? DEFAULT_FARM_CONFIG}
+              sessions={data.farmSessions ?? []}
+              onUpdateConfig={(patch) =>
+                setData((prev) => ({
+                  ...prev,
+                  farmConfig: {
+                    ...(prev.farmConfig ?? DEFAULT_FARM_CONFIG),
+                    ...patch,
+                  },
+                }))
+              }
+              onSaveSession={(record) =>
+                setData((prev) => ({
+                  ...prev,
+                  farmSessions: [record, ...(prev.farmSessions ?? [])].slice(0, 200),
+                }))
+              }
+              onDeleteSession={(sessionId) =>
+                setData((prev) => ({
+                  ...prev,
+                  farmSessions: (prev.farmSessions ?? []).filter((s) => s.id !== sessionId),
+                }))
+              }
+              onNotify={(title, subtitle, kind = 'info') =>
+                pushToast({ timerId: '', title, subtitle, kind })
+              }
+              onPlayFinishSound={() => {
+                if (!data.settings.globalMuted) {
+                  void playSound(
+                    data.settings.defaultSound,
+                    data.settings.globalVolume,
+                    data.settings.defaultSound,
+                  );
+                }
+              }}
             />
           )}
 
