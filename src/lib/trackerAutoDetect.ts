@@ -644,10 +644,10 @@ export async function autoDetectTrackerZones(
     }
     if (m) {
       zones.adena = clampRect(
-        m.x + m.w * 1.18,
-        m.y - m.h * 0.25,
-        m.w * 4.5,
-        m.h * 1.5,
+        m.x + m.w * 1.15,
+        m.y - m.h * 0.05,
+        m.w * 4.05,
+        m.h * 1.0,
         fw,
         fh,
       );
@@ -669,10 +669,10 @@ export async function autoDetectTrackerZones(
     }
     if (m) {
       zones.coins = clampRect(
-        m.x + m.w * 1.18,
-        m.y - m.h * 0.12,
-        m.w * 4.4,
-        m.h * 1.24,
+        m.x + m.w * 1.15,
+        m.y + m.h * 0.12,
+        m.w * 3.92,
+        m.h * 0.85,
         fw,
         fh,
       );

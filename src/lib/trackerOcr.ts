@@ -11,6 +11,7 @@ let workerInitPromise: Promise<TesseractWorker> | null = null;
 let workerEpoch = 0;
 let workerCallCount = 0;
 let lastWhitelist: string | null = null;
+let lastPsm: string | null = null;
 let ocrQueue: Promise<unknown> = Promise.resolve();
 let localOcrAvailableCache: boolean | null = null;
 
@@ -108,12 +109,14 @@ async function getTrackerWorker(expectedEpoch: number): Promise<TesseractWorker>
     cachedWorker = worker;
     workerCallCount = 0;
     lastWhitelist = null;
+    lastPsm = null;
     return worker;
   } catch (err) {
     if (workerInitPromise === promise) {
       workerInitPromise = null;
       cachedWorker = null;
       lastWhitelist = null;
+      lastPsm = null;
     }
     throw err;
   }
@@ -127,6 +130,7 @@ export async function terminateTrackerOcrWorker(): Promise<void> {
   workerInitPromise = null;
   workerCallCount = 0;
   lastWhitelist = null;
+  lastPsm = null;
   ocrQueue = Promise.resolve();
   try {
     if (worker) {
@@ -241,10 +245,258 @@ function preprocessNumericZone(
   }
 }
 
+/**
+ * Preprocessor tuned for Lineage 2 right-aligned HUD numeric bars (Adena, Einhasad Coins, EXP %).
+ * Strips horizontal UI bevel/border rows (e.g. top grey line at y=7 and bottom green EXP bar),
+ * strips vertical edge borders, crops tightly around the rightmost neutral-bright glyph cluster
+ * (removing wide empty gaps and stray coin icon pixels), erases the 1px black drop shadow,
+ * and upscales with an adaptive smooth linear ramp for crisp Tesseract LSTM segmentation.
+ */
+function preprocessHudCurrencyZone(
+  source: CanvasImageSource,
+  naturalW: number,
+  naturalH: number,
+  rect: NormalizedRect,
+): string {
+  const srcX = Math.max(0, Math.round(rect.x * naturalW));
+  const srcY = Math.max(0, Math.round(rect.y * naturalH));
+  const srcW = Math.max(6, Math.min(naturalW - srcX, Math.round(rect.w * naturalW)));
+  const srcH = Math.max(6, Math.min(naturalH - srcY, Math.round(rect.h * naturalH)));
+
+  const rawCanvas = document.createElement('canvas');
+  rawCanvas.width = srcW;
+  rawCanvas.height = srcH;
+  try {
+    const rawCtx = rawCanvas.getContext('2d', { willReadFrequently: true });
+    if (!rawCtx) return '';
+    rawCtx.drawImage(source, srcX, srcY, srcW, srcH, 0, 0, srcW, srcH);
+    const { data } = rawCtx.getImageData(0, 0, srcW, srcH);
+
+    const medianBg = estimateMedianLuminance(data);
+    const pxLum = (x: number, y: number): number => {
+      const i = (y * srcW + x) * 4;
+      return 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    };
+    const pxChroma = (x: number, y: number): number => {
+      const i = (y * srcW + x) * 4;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const mx = r >= g ? (r >= b ? r : b) : (g >= b ? g : b);
+      const mn = r <= g ? (r <= b ? r : b) : (g <= b ? g : b);
+      return mx - mn;
+    };
+
+    // 1. Mark horizontal UI border rows in top/bottom 32% and any bright green EXP bar rows
+    const rowExcluded = new Uint8Array(srcH);
+    const edgeBandY = Math.max(2, Math.floor(srcH * 0.34));
+    for (let y = 0; y < srcH; y += 1) {
+      let brightNeutral = 0;
+      let greenBar = 0;
+      let lumSum = 0;
+      for (let x = 0; x < srcW; x += 1) {
+        const i = (y * srcW + x) * 4;
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const mx = r >= g ? (r >= b ? r : b) : (g >= b ? g : b);
+        const mn = r <= g ? (r <= b ? r : b) : (g <= b ? g : b);
+        lumSum += lum;
+        if (lum >= medianBg + 20 && mx - mn <= 36) brightNeutral += 1;
+        if (g >= 120 && g - r >= 35 && g - b >= 35) greenBar += 1;
+      }
+      if (greenBar / srcW >= 0.4) {
+        rowExcluded[y] = 1;
+        continue;
+      }
+      if (y < edgeBandY || y >= srcH - edgeBandY) {
+        const meanLum = lumSum / srcW;
+        if (brightNeutral / srcW >= 0.55 && meanLum >= medianBg + 16) {
+          rowExcluded[y] = 1;
+        }
+      }
+    }
+
+    // 2. Find contiguous vertical band of non-excluded rows containing the middle of the bar
+    let y0 = 0;
+    while (y0 < srcH && rowExcluded[y0]) y0 += 1;
+    let y1 = srcH - 1;
+    while (y1 > y0 && rowExcluded[y1]) y1 -= 1;
+
+    // Also skip past any isolated thin border row separated inside top/bottom margin
+    const midY = (srcH >> 1);
+    for (let y = midY; y >= y0; y -= 1) {
+      if (rowExcluded[y]) {
+        y0 = y + 1;
+        break;
+      }
+    }
+    for (let y = midY; y <= y1; y += 1) {
+      if (rowExcluded[y]) {
+        y1 = y - 1;
+        break;
+      }
+    }
+    if (y1 - y0 < 5) {
+      y0 = 0;
+      y1 = srcH - 1;
+    }
+
+    // 3. Exclude thin vertical border columns near left/right edges
+    const activeH = Math.max(1, y1 - y0 + 1);
+    const edgeBandX = Math.max(2, Math.floor(srcW * 0.12));
+    let x0 = 0;
+    let x1 = srcW - 1;
+    for (let x = 0; x < edgeBandX && x < x1 - 8; x += 1) {
+      let bn = 0;
+      for (let y = y0; y <= y1; y += 1) {
+        if (pxLum(x, y) >= medianBg + 20 && pxChroma(x, y) <= 36) bn += 1;
+      }
+      if (bn / activeH >= 0.58) x0 = x + 1;
+    }
+    for (let x = srcW - 1; x >= srcW - edgeBandX && x > x0 + 8; x -= 1) {
+      let bn = 0;
+      for (let y = y0; y <= y1; y += 1) {
+        if (pxLum(x, y) >= medianBg + 20 && pxChroma(x, y) <= 36) bn += 1;
+      }
+      if (bn / activeH >= 0.58) x1 = x - 1;
+    }
+
+    // 4. Find horizontal clusters of neutral bright glyph pixels and keep the rightmost cluster
+    const fgLumThreshold = medianBg + 48;
+    const colHits = new Int32Array(srcW);
+    for (let x = x0; x <= x1; x += 1) {
+      let hits = 0;
+      for (let y = y0; y <= y1; y += 1) {
+        if (pxLum(x, y) >= fgLumThreshold && pxChroma(x, y) <= 44) hits += 1;
+      }
+      colHits[x] = hits;
+    }
+
+    const maxGap = Math.max(12, Math.round(activeH * 0.95));
+    let clusterEnd = -1;
+    let clusterStart = -1;
+    let curEnd = -1;
+    let curStart = -1;
+    let curHits = 0;
+    let gap = 0;
+
+    for (let x = x1; x >= x0; x -= 1) {
+      if (colHits[x] > 0) {
+        if (curEnd < 0) curEnd = x;
+        curStart = x;
+        curHits += colHits[x];
+        gap = 0;
+      } else if (curEnd >= 0) {
+        gap += 1;
+        if (gap > maxGap) {
+          if (curHits >= 4) {
+            clusterStart = curStart;
+            clusterEnd = curEnd;
+            break;
+          }
+          curEnd = -1;
+          curStart = -1;
+          curHits = 0;
+          gap = 0;
+        }
+      }
+    }
+    if (clusterEnd < 0 && curEnd >= 0 && curHits >= 4) {
+      clusterStart = curStart;
+      clusterEnd = curEnd;
+    }
+
+    let cropX0 = x0;
+    let cropX1 = x1;
+    let cropY0 = y0;
+    let cropY1 = y1;
+    let glyphPeak = medianBg + 120;
+
+    if (clusterStart >= 0 && clusterEnd >= clusterStart) {
+      let gMinY = y1;
+      let gMaxY = y0;
+      let maxSeen = medianBg;
+      for (let y = y0; y <= y1; y += 1) {
+        for (let x = clusterStart; x <= clusterEnd; x += 1) {
+          const lum = pxLum(x, y);
+          const chroma = pxChroma(x, y);
+          if (lum >= medianBg + 38 && chroma <= 48) {
+            if (y < gMinY) gMinY = y;
+            if (y > gMaxY) gMaxY = y;
+            if (lum > maxSeen) maxSeen = lum;
+          }
+        }
+      }
+      if (gMaxY >= gMinY + 3) {
+        const margin = 2;
+        cropX0 = Math.max(x0, clusterStart - margin);
+        cropX1 = Math.min(x1, clusterEnd + margin);
+        cropY0 = Math.max(y0, gMinY - margin);
+        cropY1 = Math.min(y1, gMaxY + margin);
+        glyphPeak = maxSeen;
+      }
+    }
+
+    const cropW = Math.max(4, cropX1 - cropX0 + 1);
+    const cropH = Math.max(4, cropY1 - cropY0 + 1);
+
+    // 5. Upscale tight crop sharply with generous white margin so Tesseract reads strokes effortlessly
+    const targetH = 68;
+    const scale = Math.max(2.5, Math.min(6, targetH / cropH));
+    const dstW = Math.max(28, Math.min(1200, Math.round(cropW * scale)));
+    const dstH = Math.max(36, Math.min(160, Math.round(cropH * scale)));
+    const pad = 16;
+
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = dstW + pad * 2;
+    outCanvas.height = dstH + pad * 2;
+    try {
+      const outCtx = outCanvas.getContext('2d', { willReadFrequently: true });
+      if (!outCtx) return '';
+      outCtx.fillStyle = '#FFFFFF';
+      outCtx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+      outCtx.imageSmoothingEnabled = true;
+      outCtx.imageSmoothingQuality = 'high';
+      outCtx.drawImage(rawCanvas, cropX0, cropY0, cropW, cropH, pad, pad, dstW, dstH);
+
+      const imageData = outCtx.getImageData(pad, pad, dstW, dstH);
+      const outData = imageData.data;
+
+      // Adaptive ramp: pixels <= lowT (bg + black drop shadow) -> pure white (255),
+      // pixels >= highT (bright glyph cores) -> pure black (0).
+      const highT = Math.min(medianBg + 128, Math.max(medianBg + 72, glyphPeak - 22));
+      const lowT = Math.min(highT - 30, medianBg + 30);
+      const span = Math.max(1, highT - lowT);
+
+      for (let i = 0; i < outData.length; i += 4) {
+        const lum = 0.299 * outData[i] + 0.587 * outData[i + 1] + 0.114 * outData[i + 2];
+        const t = (lum - lowT) / span;
+        const val = t <= 0 ? 255 : t >= 1 ? 0 : Math.round((1 - t) * 255);
+        outData[i] = val;
+        outData[i + 1] = val;
+        outData[i + 2] = val;
+        outData[i + 3] = 255;
+      }
+
+      outCtx.putImageData(imageData, pad, pad);
+      return outCanvas.toDataURL('image/png');
+    } finally {
+      outCanvas.width = 0;
+      outCanvas.height = 0;
+    }
+  } finally {
+    rawCanvas.width = 0;
+    rawCanvas.height = 0;
+  }
+}
+
 async function recognizePngWithWhitelist(
   png: string,
   whitelist: string,
   epoch: number,
+  psm = '7',
 ): Promise<string> {
   if (!png || epoch !== workerEpoch) return '';
 
@@ -254,18 +506,20 @@ async function recognizePngWithWhitelist(
     workerInitPromise = null;
     workerCallCount = 0;
     lastWhitelist = null;
+    lastPsm = null;
     await old.terminate().catch(() => undefined);
   }
 
   const worker = await getTrackerWorker(epoch);
   if (epoch !== workerEpoch) return '';
 
-  if (lastWhitelist !== whitelist) {
+  if (lastWhitelist !== whitelist || lastPsm !== psm) {
     await worker.setParameters({
       tessedit_char_whitelist: whitelist,
-      tessedit_pageseg_mode: '7' as never,
+      tessedit_pageseg_mode: psm as never,
     });
     lastWhitelist = whitelist;
+    lastPsm = psm;
   }
 
   workerCallCount += 1;
@@ -300,6 +554,17 @@ export function parseOcrExpPercent(text: string): number | null {
   return Number(n.toFixed(2));
 }
 
+export function parseOcrStrictInteger(text: string): number | null {
+  const s = normalizeOcrDigits(text);
+  const match = s.match(/\d[\d,.\s']*\d|\d+/);
+  if (!match) return null;
+  const digits = match[0].replace(/[^\d]/g, '');
+  if (!digits) return null;
+  const n = Number.parseInt(digits, 10);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return n;
+}
+
 export function parseOcrIntegerCount(text: string): number | null {
   const s = normalizeOcrDigits(text).toLowerCase();
   const sufMatch = s.match(/(\d+(?:[.,]\d+)?)\s*([kmb])/);
@@ -310,13 +575,7 @@ export function parseOcrIntegerCount(text: string): number | null {
       return Math.round(base * mul);
     }
   }
-  const match = s.match(/\d[\d,.\s']*\d|\d+/);
-  if (!match) return null;
-  const digits = match[0].replace(/[^\d]/g, '');
-  if (!digits) return null;
-  const n = Number.parseInt(digits, 10);
-  if (!Number.isFinite(n) || n < 0) return null;
-  return n;
+  return parseOcrStrictInteger(text);
 }
 
 export interface ConsumableSlotScanResult {
@@ -786,13 +1045,16 @@ function hasWideShot99PlusGlyphs(
 
 function getWhitelistForField(field: TrackerScanField): string {
   if (field === 'expPercent') return WHITELIST_PCT;
-  if (field === 'level' || field === 'expRaw') return WHITELIST_INT;
+  if (field === 'level' || field === 'expRaw' || field === 'adena' || field === 'coins') {
+    return WHITELIST_INT;
+  }
   return WHITELIST_COUNT;
 }
 
 function parseValueForField(field: TrackerScanField, text: string): number | null {
   if (field === 'level') return parseOcrLevel(text);
   if (field === 'expPercent') return parseOcrExpPercent(text);
+  if (field === 'adena' || field === 'coins') return parseOcrStrictInteger(text);
   return parseOcrIntegerCount(text);
 }
 
@@ -819,7 +1081,7 @@ export function captureFrameDataUrlFromVideo(video: HTMLVideoElement): string | 
 }
 
 type OcrJob =
-  | { key: string; kind: 'field'; png: string; whitelist: string }
+  | { key: string; kind: 'field'; png: string; fallbackPng?: string; fallbackPsm?: string; whitelist: string }
   | { key: string; kind: 'shot'; png: string; fallbackPng: string; wide99Fallback: boolean; whitelist: string }
   | { key: string; kind: 'consumable'; png: string; whitelist: string }
   | { key: string; kind: 'cooldown_sec'; png: string; whitelist: string };
@@ -885,6 +1147,23 @@ export async function scanTrackerZonesFromSource(
           wide99Fallback,
           whitelist: WHITELIST_SHOT_STACK,
         });
+        continue;
+      }
+      const isHudBarField = field === 'adena' || field === 'coins' || field === 'expPercent';
+      if (isHudBarField) {
+        const barPng = preprocessHudCurrencyZone(drawSource, naturalW, naturalH, rect);
+        const stdPng = preprocessNumericZone(drawSource, naturalW, naturalH, rect);
+        const primaryPng = barPng || stdPng;
+        if (primaryPng) {
+          jobs.push({
+            key: field,
+            kind: 'field',
+            png: primaryPng,
+            fallbackPng: stdPng && stdPng !== primaryPng ? stdPng : undefined,
+            fallbackPsm: field === 'adena' || field === 'coins' ? '8' : '7',
+            whitelist: getWhitelistForField(field),
+          });
+        }
         continue;
       }
       const png = preprocessNumericZone(drawSource, naturalW, naturalH, rect);
@@ -985,7 +1264,17 @@ export async function scanTrackerZonesFromSource(
 
       if (job.kind === 'field') {
         const field = job.key as TrackerScanField;
-        const parsed = parseValueForField(field, text);
+        let parsed = parseValueForField(field, text);
+        if (parsed === null && job.fallbackPng) {
+          const text2 = await recognizePngWithWhitelist(
+            job.fallbackPng,
+            job.whitelist,
+            epoch,
+            job.fallbackPsm ?? '7',
+          );
+          rawSamples[`${job.key}:fb`] = text2;
+          parsed = parseValueForField(field, text2);
+        }
         if (parsed !== null) {
           fields[field] = parsed;
           readCount += 1;
