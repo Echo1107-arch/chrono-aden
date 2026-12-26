@@ -1,5 +1,6 @@
 import type {
   BuiltInSoundId,
+  CharacterCombatType,
   CrestKey,
   EventTemplate,
   RepeatMode,
@@ -17,6 +18,60 @@ export const CHRONICLE_SHORT_LABELS: Record<ServerChronicle, string> = {
   main: 'Main',
   essence: 'Essence',
 };
+
+export const COIN_LABELS: Record<ServerChronicle, string> = {
+  main: 'Монеты Эйнхасад',
+  essence: 'L-монеты',
+};
+
+export const COIN_SHORT_LABELS: Record<ServerChronicle, string> = {
+  main: 'Эйнхасад',
+  essence: 'L-монеты',
+};
+
+export const COMBAT_TYPE_LABELS: Record<CharacterCombatType, string> = {
+  physical: 'Физ. класс',
+  magic: 'Маг. класс',
+  hybrid: 'Физ. + Маг.',
+};
+
+export interface ConsumablePresetItem {
+  name: string;
+  hasCooldownSweep?: boolean;
+}
+
+export const CONSUMABLE_PRESETS: string[] = [
+  'Зелье HP',
+  'Эликсир CP',
+  'Свиток баффа',
+  'Коктейль',
+  'Руда души',
+  'Руда духа',
+  'Свиток воскрешения',
+  'Свиток телепорта',
+];
+
+export const ARCANEWORLD_CONSUMABLE_PRESETS: ConsumablePresetItem[] = [
+  { name: 'Чудодейственный Коктейль', hasCooldownSweep: true },
+  { name: 'Зелье Опыта Бурлящей Энергии', hasCooldownSweep: true },
+  { name: 'Боевой Коктейль ArcaneWorld', hasCooldownSweep: true },
+  { name: 'Морозная Свежесть (1 Час) Ивент', hasCooldownSweep: true },
+  { name: 'Свиток Положительного Эффекта Аден ArcaneWorld', hasCooldownSweep: true },
+];
+
+export function isArcaneWorldServer(server: {
+  id?: string;
+  name?: string;
+  websiteUrl?: string;
+  defaultLoginUrl?: string;
+}): boolean {
+  return (
+    server.id === 'srv_arcaneworld_eu' ||
+    /arcaneworld/i.test(server.name ?? '') ||
+    /arcaneworld/i.test(server.websiteUrl ?? '') ||
+    /arcaneworld/i.test(server.defaultLoginUrl ?? '')
+  );
+}
 
 export const DEFAULT_KING_RUNE_BONUS: ServerBonusDefinition = {
   id: 'king_rune',

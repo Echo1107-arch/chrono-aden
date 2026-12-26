@@ -9,6 +9,11 @@ import type {
   AppSettings,
   Character,
   CharacterBoostStatus,
+  CharacterCombatType,
+  CharacterConsumableEntry,
+  CharacterTrackerSnapshot,
+  CharacterTrackerState,
+  ConsumableTrackingMode,
   EventTemplate,
   FarmReportConfig,
   FarmSessionMode,
@@ -18,6 +23,9 @@ import type {
   ServerChronicle,
   ServerProfile,
   TimerItem,
+  TrackerCaptureConfig,
+  TrackerCaptureZones,
+  TrackerScanField,
   WeeklySchedule,
 } from '../types';
 import { createId } from './format';
@@ -117,6 +125,36 @@ export function createStarterData(): AppDataState {
     customBoosts: {
       king_rune: { active: true, expiresAtMs: now + 18 * hour + 30 * min },
     },
+    tracker: {
+      combatType: 'physical',
+      expPercent: 64.25,
+      expRaw: null,
+      adena: 1_240_500_000,
+      coins: 420,
+      soulshots: 48_500,
+      soulshotsLowThreshold: 10_000,
+      spiritshots: 0,
+      consumables: [
+        { id: 'cns_valk_hp', name: 'Зелье HP', count: 320, lowThreshold: 50 },
+        { id: 'cns_valk_buff', name: 'Коктейль', count: 14, lowThreshold: 5 },
+        { id: 'cns_valk_ore', name: 'Руда души', count: 1200, lowThreshold: 200 },
+      ],
+      history: [
+        {
+          id: 'snap_valk_1',
+          recordedAtMs: now - 4 * hour,
+          level: 85,
+          expPercent: 58.1,
+          expRaw: null,
+          adena: 1_185_000_000,
+          coins: 420,
+          soulshots: 61_000,
+          spiritshots: null,
+          note: 'Старт фарма',
+        },
+      ],
+      updatedAtMs: now - 30 * min,
+    },
     notes: 'Основа, танк для осад и эпиков',
     createdAtMs: now - 3 * day,
   };
@@ -137,6 +175,35 @@ export function createStarterData(): AppDataState {
     kingRune: { active: true, expiresAtMs: now + 45 * min },
     customBoosts: {
       king_rune: { active: true, expiresAtMs: now + 45 * min },
+    },
+    tracker: {
+      combatType: 'magic',
+      expPercent: 31.8,
+      expRaw: null,
+      adena: 385_200_000,
+      coins: 150,
+      soulshots: 0,
+      spiritshots: 8_200,
+      spiritshotsLowThreshold: 15_000,
+      consumables: [
+        { id: 'cns_lum_ore', name: 'Руда духа', count: 950, lowThreshold: 200 },
+        { id: 'cns_lum_res', name: 'Свиток воскрешения', count: 12, lowThreshold: 5 },
+      ],
+      history: [
+        {
+          id: 'snap_lum_1',
+          recordedAtMs: now - 6 * hour,
+          level: 84,
+          expPercent: 24.5,
+          expRaw: null,
+          adena: 340_000_000,
+          coins: 150,
+          soulshots: null,
+          spiritshots: 19_500,
+          note: 'До инстансов',
+        },
+      ],
+      updatedAtMs: now - 15 * min,
     },
     notes: 'Окно баффа и фарма инстансов',
     createdAtMs: now - 2 * day,
@@ -517,6 +584,196 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
       ? raw.activeServerId
       : fallbackServerId;
 
+  const sanitizeCombatType = (val: unknown): CharacterCombatType | undefined =>
+    val === 'physical' || val === 'magic' || val === 'hybrid' ? val : undefined;
+
+  const sanitizeRect = (val: unknown): NormalizedRect | null => {
+    if (!val || typeof val !== 'object') return null;
+    const r = val as Record<string, unknown>;
+    const x = typeof r.x === 'number' && Number.isFinite(r.x) ? Math.max(0, Math.min(1, r.x)) : -1;
+    const y = typeof r.y === 'number' && Number.isFinite(r.y) ? Math.max(0, Math.min(1, r.y)) : -1;
+    const w = typeof r.w === 'number' && Number.isFinite(r.w) ? Math.max(0, Math.min(1 - Math.max(0, x), r.w)) : 0;
+    const h = typeof r.h === 'number' && Number.isFinite(r.h) ? Math.max(0, Math.min(1 - Math.max(0, y), r.h)) : 0;
+    if (x < 0 || y < 0 || w < 0.008 || h < 0.008) return null;
+    return { x, y, w, h };
+  };
+
+  const TRACKER_SCAN_FIELDS: TrackerScanField[] = [
+    'level',
+    'expPercent',
+    'expRaw',
+    'adena',
+    'coins',
+    'soulshots',
+    'spiritshots',
+  ];
+
+  const sanitizeCaptureConfig = (rawCfg: unknown): TrackerCaptureConfig | undefined => {
+    if (!rawCfg || typeof rawCfg !== 'object') return undefined;
+    const cfg = rawCfg as Record<string, unknown>;
+    const rawInterval = typeof cfg.intervalSec === 'number' && Number.isFinite(cfg.intervalSec)
+      ? Math.round(cfg.intervalSec)
+      : 5;
+    const intervalSec = Math.max(2, Math.min(300, rawInterval));
+    const sourceName =
+      typeof cfg.sourceName === 'string' && cfg.sourceName.trim()
+        ? cfg.sourceName.trim().slice(0, 120)
+        : undefined;
+    const zones: TrackerCaptureZones = {};
+    if (cfg.zones && typeof cfg.zones === 'object') {
+      const zObj = cfg.zones as Record<string, unknown>;
+      for (const field of TRACKER_SCAN_FIELDS) {
+        const rect = sanitizeRect(zObj[field]);
+        if (rect) zones[field] = rect;
+      }
+    }
+    const consumableZones: Record<string, NormalizedRect | null> = {};
+    if (cfg.consumableZones && typeof cfg.consumableZones === 'object') {
+      const czObj = cfg.consumableZones as Record<string, unknown>;
+      for (const [key, val] of Object.entries(czObj)) {
+        if (!key || key.length > 60) continue;
+        const rect = sanitizeRect(val);
+        if (rect) consumableZones[key] = rect;
+      }
+    }
+    const inventoryRect = sanitizeRect(cfg.inventoryRect);
+    const syncInventoryOnPoll = cfg.syncInventoryOnPoll === true;
+    return {
+      ...(sourceName ? { sourceName } : {}),
+      intervalSec,
+      enabled: false,
+      zones,
+      ...(Object.keys(consumableZones).length > 0 ? { consumableZones } : {}),
+      ...(inventoryRect ? { inventoryRect } : {}),
+      ...(syncInventoryOnPoll ? { syncInventoryOnPoll: true } : {}),
+    };
+  };
+
+  const sanitizeTracker = (rawTracker: unknown): CharacterTrackerState | undefined => {
+    if (!rawTracker || typeof rawTracker !== 'object') return undefined;
+    const t = rawTracker as Record<string, unknown>;
+    const nonNegInt = (v: unknown, max = 1_000_000_000_000_000): number =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(max, Math.round(v))) : 0;
+    const optNonNegInt = (v: unknown): number | undefined =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined;
+    const expPct =
+      typeof t.expPercent === 'number' && Number.isFinite(t.expPercent)
+        ? Math.max(0, Math.min(100, Number(t.expPercent.toFixed(4))))
+        : 0;
+    const expRaw =
+      typeof t.expRaw === 'number' && Number.isFinite(t.expRaw) && t.expRaw >= 0
+        ? Math.round(t.expRaw)
+        : null;
+    const consumables: CharacterConsumableEntry[] = Array.isArray(t.consumables)
+      ? t.consumables
+          .filter((item): item is Record<string, unknown> =>
+            Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).name === 'string'),
+          )
+          .map((item) => {
+            const name = String(item.name).trim().slice(0, 60);
+            const lowThreshold = optNonNegInt(item.lowThreshold);
+            const trackingMode: ConsumableTrackingMode | undefined =
+              item.trackingMode === 'auto' ||
+              item.trackingMode === 'slot_ocr' ||
+              item.trackingMode === 'inventory' ||
+              item.trackingMode === 'timer' ||
+              item.trackingMode === 'manual'
+                ? item.trackingMode
+                : undefined;
+            const linkedTimerId =
+              typeof item.linkedTimerId === 'string' && item.linkedTimerId.trim()
+                ? item.linkedTimerId.trim().slice(0, 80)
+                : undefined;
+            const consumePerCycle =
+              typeof item.consumePerCycle === 'number' &&
+              Number.isFinite(item.consumePerCycle) &&
+              item.consumePerCycle >= 1
+                ? Math.max(1, Math.min(9999, Math.round(item.consumePerCycle)))
+                : undefined;
+            const lastSyncedAtMs =
+              typeof item.lastSyncedAtMs === 'number' && Number.isFinite(item.lastSyncedAtMs)
+                ? item.lastSyncedAtMs
+                : undefined;
+            const lastSyncedSource: CharacterConsumableEntry['lastSyncedSource'] =
+              item.lastSyncedSource === 'slot_ocr' ||
+              item.lastSyncedSource === 'inventory' ||
+              item.lastSyncedSource === 'timer'
+                ? item.lastSyncedSource
+                : undefined;
+            return {
+              id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 60) : createId('cns'),
+              name,
+              count: nonNegInt(item.count),
+              ...(typeof lowThreshold === 'number' ? { lowThreshold } : {}),
+              ...(trackingMode ? { trackingMode } : {}),
+              ...(linkedTimerId ? { linkedTimerId, ...(typeof consumePerCycle === 'number' ? { consumePerCycle } : {}) } : typeof consumePerCycle === 'number' ? { consumePerCycle } : {}),
+              ...(item.trackCooldown === true ? { trackCooldown: true } : {}),
+              ...(typeof lastSyncedAtMs === 'number' ? { lastSyncedAtMs } : {}),
+              ...(lastSyncedSource ? { lastSyncedSource } : {}),
+            };
+          })
+          .filter((item) => item.name.length > 0)
+          .slice(0, 80)
+      : [];
+    const history: CharacterTrackerSnapshot[] = Array.isArray(t.history)
+      ? t.history
+          .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+          .slice(0, 50)
+          .map((s) => ({
+            id: typeof s.id === 'string' && s.id.trim() ? s.id.trim().slice(0, 60) : createId('snap'),
+            recordedAtMs:
+              typeof s.recordedAtMs === 'number' && Number.isFinite(s.recordedAtMs)
+                ? s.recordedAtMs
+                : Date.now(),
+            level:
+              typeof s.level === 'number' && Number.isFinite(s.level)
+                ? Math.max(1, Math.min(140, Math.round(s.level)))
+                : 80,
+            expPercent:
+              typeof s.expPercent === 'number' && Number.isFinite(s.expPercent)
+                ? Math.max(0, Math.min(100, Number(s.expPercent.toFixed(4))))
+                : 0,
+            expRaw:
+              typeof s.expRaw === 'number' && Number.isFinite(s.expRaw) && s.expRaw >= 0
+                ? Math.round(s.expRaw)
+                : null,
+            adena: nonNegInt(s.adena),
+            coins: nonNegInt(s.coins),
+            soulshots:
+              typeof s.soulshots === 'number' && Number.isFinite(s.soulshots)
+                ? Math.max(0, Math.round(s.soulshots))
+                : null,
+            spiritshots:
+              typeof s.spiritshots === 'number' && Number.isFinite(s.spiritshots)
+                ? Math.max(0, Math.round(s.spiritshots))
+                : null,
+            ...(typeof s.note === 'string' && s.note.trim() ? { note: s.note.trim().slice(0, 140) } : {}),
+          }))
+      : [];
+    const combatType = sanitizeCombatType(t.combatType);
+    const soulshotsLowThreshold = optNonNegInt(t.soulshotsLowThreshold);
+    const spiritshotsLowThreshold = optNonNegInt(t.spiritshotsLowThreshold);
+    const captureConfig = sanitizeCaptureConfig(t.captureConfig);
+    return {
+      ...(combatType ? { combatType } : {}),
+      expPercent: expPct,
+      expRaw,
+      adena: nonNegInt(t.adena),
+      coins: nonNegInt(t.coins),
+      soulshots: nonNegInt(t.soulshots),
+      ...(typeof soulshotsLowThreshold === 'number' ? { soulshotsLowThreshold } : {}),
+      spiritshots: nonNegInt(t.spiritshots),
+      ...(typeof spiritshotsLowThreshold === 'number' ? { spiritshotsLowThreshold } : {}),
+      consumables,
+      history,
+      ...(captureConfig ? { captureConfig } : {}),
+      updatedAtMs:
+        typeof t.updatedAtMs === 'number' && Number.isFinite(t.updatedAtMs)
+          ? t.updatedAtMs
+          : Date.now(),
+    };
+  };
+
   const characters: Character[] = Array.isArray(raw.characters)
     ? raw.characters
         .filter((c): c is Character => Boolean(c && typeof c.name === 'string'))
@@ -553,6 +810,7 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
           if (!customBoosts.king_rune && sanitizedKingRune.active) {
             customBoosts.king_rune = { ...sanitizedKingRune };
           }
+          const tracker = sanitizeTracker(c.tracker);
           return {
             id: typeof c.id === 'string' && c.id ? c.id : createId('char'),
             serverId: resolvedServerId,
@@ -584,6 +842,7 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
                 : { active: false, expiresAtMs: null },
             kingRune: sanitizedKingRune,
             customBoosts,
+            ...(tracker ? { tracker } : {}),
             notes: typeof c.notes === 'string' ? c.notes.slice(0, 300) : '',
             createdAtMs: typeof c.createdAtMs === 'number' ? c.createdAtMs : Date.now(),
           };
@@ -898,17 +1157,6 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
       }))
     : [];
 
-  const sanitizeRect = (val: unknown): NormalizedRect | null => {
-    if (!val || typeof val !== 'object') return null;
-    const r = val as Record<string, unknown>;
-    const x = typeof r.x === 'number' && Number.isFinite(r.x) ? Math.max(0, Math.min(1, r.x)) : -1;
-    const y = typeof r.y === 'number' && Number.isFinite(r.y) ? Math.max(0, Math.min(1, r.y)) : -1;
-    const w = typeof r.w === 'number' && Number.isFinite(r.w) ? Math.max(0, Math.min(1 - Math.max(0, x), r.w)) : 0;
-    const h = typeof r.h === 'number' && Number.isFinite(r.h) ? Math.max(0, Math.min(1 - Math.max(0, y), r.h)) : 0;
-    if (x < 0 || y < 0 || w < 0.01 || h < 0.01) return null;
-    return { x, y, w, h };
-  };
-
   const validMode = (m: unknown): FarmSessionMode =>
     m === 'after-reset' || m === 'live' ? m : 'start-finish';
 
@@ -1177,6 +1425,41 @@ export function mergeCharactersFromBackup(
       customBoosts: Object.fromEntries(
         Object.entries(ch.customBoosts ?? {}).map(([k, v]) => [k, { ...v }]),
       ),
+      ...(ch.tracker
+        ? {
+            tracker: {
+              ...ch.tracker,
+              consumables: ch.tracker.consumables.map((item) => ({ ...item })),
+              history: ch.tracker.history.map((snap) => ({ ...snap })),
+              ...(ch.tracker.captureConfig
+                ? {
+                    captureConfig: {
+                      ...ch.tracker.captureConfig,
+                      enabled: false,
+                      zones: Object.fromEntries(
+                        Object.entries(ch.tracker.captureConfig.zones ?? {}).map(([k, v]) => [
+                          k,
+                          v ? { ...v } : null,
+                        ]),
+                      ) as TrackerCaptureZones,
+                      ...(ch.tracker.captureConfig.consumableZones
+                        ? {
+                            consumableZones: Object.fromEntries(
+                              Object.entries(ch.tracker.captureConfig.consumableZones).map(
+                                ([k, v]) => [k, v ? { ...v } : null],
+                              ),
+                            ),
+                          }
+                        : {}),
+                      ...(ch.tracker.captureConfig.inventoryRect
+                        ? { inventoryRect: { ...ch.tracker.captureConfig.inventoryRect } }
+                        : {}),
+                    },
+                  }
+                : {}),
+            },
+          }
+        : {}),
     };
     if (charById.has(ch.id)) {
       updatedCount += 1;

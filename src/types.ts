@@ -84,6 +84,81 @@ export interface ServerProfile {
   createdAtMs: number;
 }
 
+export type CharacterCombatType = 'physical' | 'magic' | 'hybrid';
+
+export type ConsumableTrackingMode = 'auto' | 'slot_ocr' | 'inventory' | 'timer' | 'manual';
+
+export interface CharacterConsumableEntry {
+  id: string;
+  name: string;
+  count: number;
+  lowThreshold?: number;
+  trackingMode?: ConsumableTrackingMode;
+  linkedTimerId?: string;
+  consumePerCycle?: number;
+  trackCooldown?: boolean;
+  lastSyncedAtMs?: number;
+  lastSyncedSource?: 'slot_ocr' | 'inventory' | 'timer';
+}
+
+export interface CharacterTrackerSnapshot {
+  id: string;
+  recordedAtMs: number;
+  level: number;
+  expPercent: number;
+  expRaw?: number | null;
+  adena: number;
+  coins: number;
+  soulshots?: number | null;
+  spiritshots?: number | null;
+  note?: string;
+}
+
+export type TrackerScanField =
+  | 'level'
+  | 'expPercent'
+  | 'expRaw'
+  | 'adena'
+  | 'coins'
+  | 'soulshots'
+  | 'spiritshots';
+
+export interface TrackerCaptureZones {
+  level?: NormalizedRect | null;
+  expPercent?: NormalizedRect | null;
+  expRaw?: NormalizedRect | null;
+  adena?: NormalizedRect | null;
+  coins?: NormalizedRect | null;
+  soulshots?: NormalizedRect | null;
+  spiritshots?: NormalizedRect | null;
+}
+
+export interface TrackerCaptureConfig {
+  sourceName?: string;
+  intervalSec: number; // 2..300
+  enabled?: boolean;
+  zones: TrackerCaptureZones;
+  consumableZones?: Record<string, NormalizedRect | null>;
+  inventoryRect?: NormalizedRect | null;
+  syncInventoryOnPoll?: boolean;
+}
+
+export interface CharacterTrackerState {
+  combatType?: CharacterCombatType;
+  expPercent: number; // 0..100
+  expRaw?: number | null;
+  adena: number;
+  coins: number; // Einhasad coins (Main) or L-coins (Essence)
+  soulshots: number; // for physical / hybrid
+  soulshotsLowThreshold?: number;
+  spiritshots: number; // for magic / hybrid
+  spiritshotsLowThreshold?: number;
+  consumables: CharacterConsumableEntry[];
+  history: CharacterTrackerSnapshot[];
+  captureConfig?: TrackerCaptureConfig;
+  updatedAtMs: number;
+}
+
 export interface Character {
   id: string;
   serverId?: string;
@@ -99,6 +174,7 @@ export interface Character {
   premiumAccount?: CharacterBoostStatus;
   kingRune?: CharacterBoostStatus; // Legacy alias synced with customBoosts['king_rune']
   customBoosts?: Record<string, CharacterBoostStatus>;
+  tracker?: CharacterTrackerState;
   notes: string;
   createdAtMs: number;
 }
@@ -235,6 +311,7 @@ export type ActiveView =
   | 'overview'
   | 'calendar'
   | 'timers'
+  | 'tracker'
   | 'characters'
   | 'servers'
   | 'sounds'

@@ -14,6 +14,7 @@ import { isDesktopApp } from '../lib/storage';
 import type {
   Character,
   CharacterBoostStatus,
+  CharacterCombatType,
   CharacterSoundSetting,
   CrestKey,
   CustomAudioMeta,
@@ -57,6 +58,7 @@ export function CharacterModal({
   const [serverId, setServerId] = useState(activeServer.id);
   const [charClass, setCharClass] = useState('Рыцарь Феникса');
   const [level, setLevel] = useState(85);
+  const [combatType, setCombatType] = useState<'auto' | CharacterCombatType>('auto');
   const [colorHex, setColorHex] = useState(CHARACTER_COLORS[0]);
   const [crest, setCrest] = useState<CrestKey>('warrior');
   const [soundPreset, setSoundPreset] = useState<CharacterSoundSetting>('horn');
@@ -98,6 +100,7 @@ export function CharacterModal({
       setServerId(targetSrv.id);
       setCharClass(editingCharacter.charClass);
       setLevel(editingCharacter.level);
+      setCombatType(editingCharacter.tracker?.combatType ?? 'auto');
       setColorHex(editingCharacter.colorHex);
       setCrest(editingCharacter.crest);
       setSoundPreset(editingCharacter.soundPreset);
@@ -158,6 +161,7 @@ export function CharacterModal({
       setServerId(activeServer.id);
       setCharClass(getClassesForChronicle(activeServer.chronicle)[0] ?? '');
       setLevel(85);
+      setCombatType('auto');
       setColorHex(CHARACTER_COLORS[Math.floor(Math.random() * CHARACTER_COLORS.length)]);
       setCrest('warrior');
       setSoundPreset('chime');
@@ -291,6 +295,32 @@ export function CharacterModal({
       expiresAtMs: null,
     };
 
+    const existingTracker = editingCharacter?.tracker;
+    const nextTracker =
+      existingTracker || combatType !== 'auto'
+        ? {
+            expPercent: existingTracker?.expPercent ?? 0,
+            expRaw: existingTracker?.expRaw ?? null,
+            adena: existingTracker?.adena ?? 0,
+            coins: existingTracker?.coins ?? 0,
+            soulshots: existingTracker?.soulshots ?? 0,
+            ...(existingTracker?.soulshotsLowThreshold !== undefined
+              ? { soulshotsLowThreshold: existingTracker.soulshotsLowThreshold }
+              : {}),
+            spiritshots: existingTracker?.spiritshots ?? 0,
+            ...(existingTracker?.spiritshotsLowThreshold !== undefined
+              ? { spiritshotsLowThreshold: existingTracker.spiritshotsLowThreshold }
+              : {}),
+            consumables: existingTracker?.consumables ?? [],
+            history: existingTracker?.history ?? [],
+            ...(existingTracker?.captureConfig
+              ? { captureConfig: existingTracker.captureConfig }
+              : {}),
+            updatedAtMs: existingTracker?.updatedAtMs ?? Date.now(),
+            ...(combatType !== 'auto' ? { combatType } : {}),
+          }
+        : undefined;
+
     const result: Character = {
       id: charId,
       serverId: selectedServer.id,
@@ -306,6 +336,7 @@ export function CharacterModal({
       premiumAccount: buildPaStatus(),
       kingRune: syncedKingRune,
       customBoosts,
+      ...(nextTracker ? { tracker: nextTracker } : {}),
       notes: notes.trim().slice(0, 300),
       createdAtMs: editingCharacter ? editingCharacter.createdAtMs : Date.now(),
     };
@@ -411,6 +442,22 @@ export function CharacterModal({
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-[#0C0F14] border border-[#283344] rounded-md text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#9BA6B8] mb-1.5">
+              Тип зарядов в трекере
+            </label>
+            <select
+              value={combatType}
+              onChange={(e) => setCombatType(e.target.value as 'auto' | CharacterCombatType)}
+              className="w-full px-3 py-2 text-sm bg-[#0C0F14] border border-[#283344] rounded-md text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
+            >
+              <option value="auto">Определить автоматически по классу</option>
+              <option value="physical">Физ. класс — заряды души</option>
+              <option value="magic">Маг. класс — заряды духа</option>
+              <option value="hybrid">Гибрид — заряды души и духа</option>
+            </select>
           </div>
 
           <div className="space-y-3 pt-2 border-t border-[#202936]">

@@ -9,6 +9,7 @@ import {
   Pencil,
   Plus,
   Trash2,
+  TrendingUp,
   Volume2,
   VolumeX,
   X,
@@ -22,11 +23,21 @@ import {
   type BoostThresholds,
 } from '../lib/format';
 import { formatDateTimeInTz } from '../lib/schedule';
+import {
+  countLowStockItems,
+  formatCompactNumber,
+  formatExpPercent,
+  getCoinShortLabel,
+  getEffectiveCombatType,
+  showsSoulshots,
+  showsSpiritshots,
+} from '../lib/tracker';
 import type {
   Character,
   CharacterBoostStatus,
   CustomAudioMeta,
   ServerBonusDefinition,
+  ServerChronicle,
   TimerItem,
 } from '../types';
 
@@ -55,6 +66,7 @@ function loadLayoutMode(): CharacterLayoutMode {
 interface CharactersViewProps {
   nowMs: number;
   displayTimezone: string;
+  chronicle?: ServerChronicle;
   characters: Character[];
   timers: TimerItem[];
   customSounds: CustomAudioMeta[];
@@ -73,6 +85,7 @@ interface CharactersViewProps {
     mode?: 'add' | 'set',
   ) => void;
   onClearBoost: (charId: string, kind: CharacterBoostKind) => void;
+  onOpenTracker: (character: Character) => void;
   credentialCharIds?: Set<string>;
   onOpenCabinet?: (character: Character) => void;
 }
@@ -194,6 +207,7 @@ function formatBoostShort(
 export function CharactersView({
   nowMs,
   displayTimezone,
+  chronicle = 'main',
   characters,
   timers,
   customSounds,
@@ -207,9 +221,11 @@ export function CharactersView({
   onVolumeChange,
   onExtendBoost,
   onClearBoost,
+  onOpenTracker,
   credentialCharIds,
   onOpenCabinet,
 }: CharactersViewProps) {
+  const coinShortLabel = getCoinShortLabel(chronicle);
   const [layoutMode, setLayoutMode] = useState<CharacterLayoutMode>(() => loadLayoutMode());
 
   const handleChangeLayout = (mode: CharacterLayoutMode) => {
@@ -395,6 +411,96 @@ export function CharactersView({
                   })}
                 </div>
 
+                {/* Linked Tracker Summary */}
+                {(() => {
+                  const t = ch.tracker;
+                  const ct = getEffectiveCombatType(ch);
+                  const lowCount = countLowStockItems(ch);
+                  const hasSoul = showsSoulshots(ct);
+                  const hasSpirit = showsSpiritshots(ct);
+                  const soulPresent = (t?.soulshots ?? 0) > 0;
+                  const spiritPresent = (t?.spiritshots ?? 0) > 0;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => onOpenTracker(ch)}
+                      className={`w-full text-left bg-[#0C0F14]/70 hover:bg-[#101620] border rounded-md px-3 py-2.5 space-y-2 transition-colors ${
+                        lowCount > 0 ? 'border-[#6B3A1B]' : 'border-[#1E2633] hover:border-[#2F3B4D]'
+                      }`}
+                      title="Открыть трекер этого персонажа"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="inline-flex items-center gap-1.5 text-[#CBD5E1]">
+                          <TrendingUp className="w-3.5 h-3.5 text-[#D4A14A]" />
+                          <span>Опыт · Ур. {ch.level}</span>
+                        </span>
+                        <span className="font-mono font-semibold tabular-nums text-[#E6B862]">
+                          {formatExpPercent(t?.expPercent ?? 0)}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-[#151C26] rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-[#D4A14A]"
+                          style={{
+                            width: `${Math.max(0, Math.min(100, t?.expPercent ?? 0))}%`,
+                          }}
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums pt-0.5">
+                        <div className="flex items-center justify-between gap-1 text-[#8C98AB]">
+                          <span>Адена</span>
+                          <span className="text-[#E6E9EF]">{formatCompactNumber(t?.adena ?? 0)}</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-1 text-[#8C98AB]">
+                          <span className="truncate">{coinShortLabel}</span>
+                          <span className={chronicle === 'essence' ? 'text-[#7DD3FC]' : 'text-[#F3CA7A]'}>
+                            {formatCompactNumber(t?.coins ?? 0)}
+                          </span>
+                        </div>
+                        {hasSoul && (
+                          <div className="flex items-center justify-between gap-1 text-[#8C98AB]">
+                            <span className="truncate">Заряды Души</span>
+                            <span
+                              className={`inline-flex items-center gap-1 font-sans font-medium shrink-0 ${
+                                soulPresent ? 'text-[#34D399]' : 'text-[#F87171]'
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  soulPresent ? 'bg-[#34D399]' : 'bg-[#F87171]'
+                                }`}
+                              />
+                              {soulPresent ? 'Есть' : 'Нет'}
+                            </span>
+                          </div>
+                        )}
+                        {hasSpirit && (
+                          <div className="flex items-center justify-between gap-1 text-[#8C98AB]">
+                            <span className="truncate">Заряды Духа</span>
+                            <span
+                              className={`inline-flex items-center gap-1 font-sans font-medium shrink-0 ${
+                                spiritPresent ? 'text-[#34D399]' : 'text-[#F87171]'
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  spiritPresent ? 'bg-[#34D399]' : 'bg-[#F87171]'
+                                }`}
+                              />
+                              {spiritPresent ? 'Есть' : 'Нет'}
+                            </span>
+                          </div>
+                        )}
+                        {lowCount > 0 && (
+                          <div className="col-span-2 text-[10px] text-[#FB923C] pt-0.5">
+                            Мало запасов: {lowCount} поз.
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })()}
+
                 {ch.notes && (
                   <p className="text-xs text-[#9BA6B8] leading-relaxed">{ch.notes}</p>
                 )}
@@ -425,14 +531,23 @@ export function CharactersView({
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#1E2633]">
-                  <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenTracker(ch)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#221D12] hover:bg-[#2E2718] border border-[#6E5626] text-[#E6B862] rounded-md transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <TrendingUp className="w-3.5 h-3.5" />
+                      <span>Трекер</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => onTestSound(ch)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#E6E9EF] rounded-md transition-colors whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#E6E9EF] rounded-md transition-colors whitespace-nowrap shrink-0"
+                      title="Тест звука"
                     >
                       <Volume2 className="w-3.5 h-3.5 text-[#D4A14A]" />
-                      <span>Тест звука</span>
+                      <span className="hidden sm:inline">Тест</span>
                     </button>
                     {credentialCharIds?.has(ch.id) && onOpenCabinet && (
                       <button
@@ -595,11 +710,88 @@ export function CharactersView({
                   })}
                 </div>
 
+                <button
+                  type="button"
+                  onClick={() => onOpenTracker(ch)}
+                  className="w-full text-left pt-2 border-t border-[#1E2633] space-y-1.5 group"
+                  title="Открыть трекер персонажа"
+                >
+                  <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
+                    <span className="text-[#8C98AB] group-hover:text-[#CBD5E1] transition-colors">
+                      Опыт
+                    </span>
+                    <span className="text-[#E6B862]">
+                      {formatExpPercent(ch.tracker?.expPercent ?? 0)}
+                    </span>
+                  </div>
+                  <div className="w-full h-1 bg-[#0C0F14] rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#D4A14A]"
+                      style={{
+                        width: `${Math.max(0, Math.min(100, ch.tracker?.expPercent ?? 0))}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-[#7E8B9E]">
+                    <span>{formatCompactNumber(ch.tracker?.adena ?? 0)} ад.</span>
+                    <span className={chronicle === 'essence' ? 'text-[#7DD3FC]' : 'text-[#F3CA7A]'}>
+                      {formatCompactNumber(ch.tracker?.coins ?? 0)} {coinShortLabel}
+                    </span>
+                  </div>
+                  {(() => {
+                    const ct = getEffectiveCombatType(ch);
+                    const hasSoul = showsSoulshots(ct);
+                    const hasSpirit = showsSpiritshots(ct);
+                    const soulPresent = (ch.tracker?.soulshots ?? 0) > 0;
+                    const spiritPresent = (ch.tracker?.spiritshots ?? 0) > 0;
+                    if (!hasSoul && !hasSpirit) return null;
+                    return (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] pt-0.5">
+                        {hasSoul && (
+                          <span className="inline-flex items-center gap-1 text-[#8C98AB]">
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                soulPresent ? 'bg-[#34D399]' : 'bg-[#F87171]'
+                              }`}
+                            />
+                            <span>Заряды Души:</span>
+                            <span className={soulPresent ? 'text-[#34D399] font-medium' : 'text-[#F87171] font-medium'}>
+                              {soulPresent ? 'Есть' : 'Нет'}
+                            </span>
+                          </span>
+                        )}
+                        {hasSpirit && (
+                          <span className="inline-flex items-center gap-1 text-[#8C98AB]">
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                spiritPresent ? 'bg-[#34D399]' : 'bg-[#F87171]'
+                              }`}
+                            />
+                            <span>Заряды Духа:</span>
+                            <span className={spiritPresent ? 'text-[#34D399] font-medium' : 'text-[#F87171] font-medium'}>
+                              {spiritPresent ? 'Есть' : 'Нет'}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </button>
+
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1E2633]">
                   <span className="text-[11px] text-[#6F7E94] font-mono tabular-nums">
                     Таймеров: {activeCount}
                   </span>
                   <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onOpenTracker(ch)}
+                      className="p-1 text-[#D4A14A] hover:text-[#F3CA7A] hover:bg-[#2A2315] rounded transition-colors"
+                      title="Открыть трекер персонажа"
+                      aria-label="Открыть трекер"
+                    >
+                      <TrendingUp className="w-3.5 h-3.5" />
+                    </button>
                     {credentialCharIds?.has(ch.id) && onOpenCabinet && (
                       <button
                         type="button"
@@ -661,7 +853,7 @@ export function CharactersView({
               <span className="truncate">{bonusDefinitions[0].label}</span>
             )}
             <span className="text-right">Тайм.</span>
-            <span className="text-right w-[138px]">Действия</span>
+            <span className="text-right w-[166px]">Действия</span>
           </div>
           {characters.map((ch) => {
             const activeCount = timers.filter(
@@ -688,6 +880,42 @@ export function CharactersView({
                     <h3 className="text-sm font-medium text-[#F1F5F9] truncate">{ch.name}</h3>
                     <p className="text-[11px] text-[#7E8B9E] truncate">
                       {ch.charClass || 'Класс'} · {ch.server || 'Сервер'} · Ур. {ch.level}
+                    </p>
+                    <p className="hidden md:block text-[10px] font-mono tabular-nums text-[#8C98AB] truncate mt-0.5">
+                      <span className="text-[#E6B862]">{formatExpPercent(ch.tracker?.expPercent ?? 0)}</span>
+                      {' · '}
+                      <span>{formatCompactNumber(ch.tracker?.adena ?? 0)} ад.</span>
+                      {' · '}
+                      <span className={chronicle === 'essence' ? 'text-[#7DD3FC]' : 'text-[#F3CA7A]'}>
+                        {formatCompactNumber(ch.tracker?.coins ?? 0)} {coinShortLabel}
+                      </span>
+                      {(() => {
+                        const ct = getEffectiveCombatType(ch);
+                        const hasSoul = showsSoulshots(ct);
+                        const hasSpirit = showsSpiritshots(ct);
+                        const soulPresent = (ch.tracker?.soulshots ?? 0) > 0;
+                        const spiritPresent = (ch.tracker?.spiritshots ?? 0) > 0;
+                        return (
+                          <>
+                            {hasSoul && (
+                              <>
+                                {' · '}
+                                <span className={`font-sans ${soulPresent ? 'text-[#34D399]' : 'text-[#F87171]'}`}>
+                                  Заряды Души: {soulPresent ? 'Есть' : 'Нет'}
+                                </span>
+                              </>
+                            )}
+                            {hasSpirit && (
+                              <>
+                                {' · '}
+                                <span className={`font-sans ${spiritPresent ? 'text-[#34D399]' : 'text-[#F87171]'}`}>
+                                  Заряды Духа: {spiritPresent ? 'Есть' : 'Нет'}
+                                </span>
+                              </>
+                            )}
+                          </>
+                        );
+                      })()}
                     </p>
                   </div>
                 </div>
@@ -836,9 +1064,18 @@ export function CharactersView({
 
                 <div className="flex items-center justify-between md:justify-end gap-1">
                   <span className="text-[11px] font-mono tabular-nums text-[#6F7E94] md:hidden">
-                    Таймеров: {activeCount}
+                    {formatExpPercent(ch.tracker?.expPercent ?? 0)} · {formatCompactNumber(ch.tracker?.adena ?? 0)} ад. · Тайм: {activeCount}
                   </span>
                   <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onOpenTracker(ch)}
+                      className="p-1.5 text-[#D4A14A] hover:text-[#F3CA7A] hover:bg-[#2A2315] rounded transition-colors"
+                      title="Открыть трекер персонажа"
+                      aria-label="Открыть трекер"
+                    >
+                      <TrendingUp className="w-3.5 h-3.5" />
+                    </button>
                     {credentialCharIds?.has(ch.id) && onOpenCabinet && (
                       <button
                         type="button"

@@ -11,6 +11,7 @@ import {
   Plus,
   Server,
   SlidersHorizontal,
+  TrendingUp,
   Users,
   Volume2,
   VolumeX,
@@ -72,12 +73,14 @@ import {
   saveLocalData,
   stripEventGroupLabel,
 } from './lib/storage';
+import { applyTimerDeductionsToCharacters, countLowStockItems } from './lib/tracker';
 import type {
   ActiveView,
   AlertLogEntry,
   AppDataState,
   AppSettings,
   Character,
+  CharacterTrackerState,
   CustomAudioMeta,
   EventTemplate,
   ServerProfile,
@@ -92,6 +95,7 @@ import { ServersView } from './views/ServersView';
 import { SoundsView } from './views/SoundsView';
 import { TemplatesView } from './views/TemplatesView';
 import { TimersView } from './views/TimersView';
+import { TrackerView } from './views/TrackerView';
 
 const NAV_ITEMS: {
   id: ActiveView;
@@ -104,6 +108,7 @@ const NAV_ITEMS: {
   { id: 'timers', label: 'Таймеры', icon: Clock },
   { id: 'farm', label: 'Фарм-отчёт', icon: BarChart3, desktopOnly: true },
   { id: 'characters', label: 'Персонажи', icon: Users },
+  { id: 'tracker', label: 'Трекер', icon: TrendingUp },
   { id: 'servers', label: 'Серверы', icon: Server },
   { id: 'sounds', label: 'Звуки и сигналы', icon: Volume2 },
   { id: 'templates', label: 'Шаблоны L2', icon: CalendarClock },
@@ -114,6 +119,7 @@ const VIEW_TITLES: Record<ActiveView, string> = {
   overview: 'Обзор',
   calendar: 'Расписание на неделю',
   timers: 'Таймеры',
+  tracker: 'Трекер персонажей',
   farm: 'Фарм-отчёт',
   characters: 'Персонажи',
   servers: 'Серверы и профили',
@@ -136,6 +142,7 @@ export default function App() {
 
   const [charModalOpen, setCharModalOpen] = useState(false);
   const [editingCharacter, setEditingCharacter] = useState<Character | null>(null);
+  const [selectedTrackerCharId, setSelectedTrackerCharId] = useState<string | null>(null);
   const [credentialCharIds, setCredentialCharIds] = useState<Set<string>>(() => new Set());
   const [hasDesktopUpdate, setHasDesktopUpdate] = useState(false);
 
@@ -615,19 +622,48 @@ export default function App() {
         newLogs.length > 0 ||
         rolledTimers.size > 0
       ) {
-        setData((prev) => ({
-          ...prev,
-          firedAlerts: { ...prev.firedAlerts, ...newFired },
-          alertLogs: [...newLogs, ...prev.alertLogs].slice(0, 100),
-          timers:
-            rolledTimers.size > 0
-              ? prev.timers.map((t) =>
-                  rolledTimers.has(t.id)
-                    ? { ...t, targetTimeMs: rolledTimers.get(t.id)! }
-                    : t,
-                )
-              : prev.timers,
-        }));
+        const rolledIds = Array.from(rolledTimers.keys());
+        const previewDeductions =
+          rolledIds.length > 0
+            ? applyTimerDeductionsToCharacters(
+                current.characters,
+                current.timers,
+                rolledIds,
+                now,
+              )
+            : null;
+        if (previewDeductions?.changed) {
+          for (const ev of previewDeductions.events) {
+            pushToast({
+              timerId: '',
+              title: ev.isLow
+                ? `Мало: ${ev.consumableName} (${ev.charName})`
+                : `Списано: ${ev.consumableName} (−${ev.deducted})`,
+              subtitle: `${ev.charName} · таймер «${ev.timerTitle}» · осталось ${ev.remaining}`,
+              kind: ev.isLow ? 'lead' : 'info',
+            });
+          }
+        }
+        setData((prev) => {
+          const nextDed =
+            rolledIds.length > 0
+              ? applyTimerDeductionsToCharacters(prev.characters, prev.timers, rolledIds, now)
+              : null;
+          return {
+            ...prev,
+            firedAlerts: { ...prev.firedAlerts, ...newFired },
+            alertLogs: [...newLogs, ...prev.alertLogs].slice(0, 100),
+            timers:
+              rolledTimers.size > 0
+                ? prev.timers.map((t) =>
+                    rolledTimers.has(t.id)
+                      ? { ...t, targetTimeMs: rolledTimers.get(t.id)! }
+                      : t,
+                  )
+                : prev.timers,
+            characters: nextDed?.changed ? nextDed.characters : prev.characters,
+          };
+        });
       }
     }, 1000);
 
@@ -867,49 +903,77 @@ export default function App() {
   const handleResetTimer = (timerId: string) => {
     const now = Date.now();
     delete lastExpiredRepeatRef.current[timerId];
-    setData((prev) => ({
-      ...prev,
-      timers: prev.timers.map((t) => {
-        if (t.id !== timerId) return t;
-        const srvTz =
-          prev.servers.find((s) => s.id === t.serverId)?.defaultTimezone ??
-          prev.settings.serverTimezone;
-        if (
-          t.repeatMode === 'weekly_schedule' &&
-          t.weeklySchedule &&
-          t.weeklySchedule.slots.length > 0
-        ) {
-          const nextMs =
-            getNextWeeklyOccurrenceMs(
-              t.weeklySchedule,
-              now + 1000,
-              srvTz,
-            ) ?? now + Math.max(60, t.durationSec || 3600) * 1000;
+    const current = dataRef.current;
+    const previewDeductions = applyTimerDeductionsToCharacters(
+      current.characters,
+      current.timers,
+      [timerId],
+      now,
+    );
+    setData((prev) => {
+      const nextDed = applyTimerDeductionsToCharacters(
+        prev.characters,
+        prev.timers,
+        [timerId],
+        now,
+      );
+      return {
+        ...prev,
+        characters: nextDed.changed ? nextDed.characters : prev.characters,
+        timers: prev.timers.map((t) => {
+          if (t.id !== timerId) return t;
+          const srvTz =
+            prev.servers.find((s) => s.id === t.serverId)?.defaultTimezone ??
+            prev.settings.serverTimezone;
+          if (
+            t.repeatMode === 'weekly_schedule' &&
+            t.weeklySchedule &&
+            t.weeklySchedule.slots.length > 0
+          ) {
+            const nextMs =
+              getNextWeeklyOccurrenceMs(
+                t.weeklySchedule,
+                now + 1000,
+                srvTz,
+              ) ?? now + Math.max(60, t.durationSec || 3600) * 1000;
+            return {
+              ...t,
+              status: 'active',
+              targetTimeMs: nextMs,
+              pausedRemainingSec: 0,
+            };
+          }
+          if (t.alignToTopOfHour && t.repeatMode === 'hourly') {
+            const nextMs = getNextTopOfHourMs(now + 1000);
+            return {
+              ...t,
+              status: 'active',
+              targetTimeMs: nextMs,
+              durationSec: Math.max(60, Math.round((nextMs - now) / 1000)),
+              pausedRemainingSec: 0,
+            };
+          }
           return {
             ...t,
             status: 'active',
-            targetTimeMs: nextMs,
+            targetTimeMs: now + Math.max(60, t.durationSec || 3600) * 1000,
             pausedRemainingSec: 0,
           };
-        }
-        if (t.alignToTopOfHour && t.repeatMode === 'hourly') {
-          const nextMs = getNextTopOfHourMs(now + 1000);
-          return {
-            ...t,
-            status: 'active',
-            targetTimeMs: nextMs,
-            durationSec: Math.max(60, Math.round((nextMs - now) / 1000)),
-            pausedRemainingSec: 0,
-          };
-        }
-        return {
-          ...t,
-          status: 'active',
-          targetTimeMs: now + Math.max(60, t.durationSec || 3600) * 1000,
-          pausedRemainingSec: 0,
-        };
-      }),
-    }));
+        }),
+      };
+    });
+    if (previewDeductions.changed) {
+      for (const ev of previewDeductions.events) {
+        pushToast({
+          timerId: '',
+          title: ev.isLow
+            ? `Мало: ${ev.consumableName} (${ev.charName})`
+            : `Списано: ${ev.consumableName} (−${ev.deducted})`,
+          subtitle: `${ev.charName} · таймер «${ev.timerTitle}» · осталось ${ev.remaining}`,
+          kind: ev.isLow ? 'lead' : 'info',
+        });
+      }
+    }
   };
 
   const handleExtendTimer = (timerId: string, extraSec: number) => {
@@ -1115,6 +1179,33 @@ export default function App() {
         };
       }),
     }));
+  };
+
+  const handleUpdateCharacterTracker = (
+    charId: string,
+    tracker: CharacterTrackerState,
+    level?: number,
+  ) => {
+    setData((prev) => ({
+      ...prev,
+      characters: prev.characters.map((c) =>
+        c.id === charId
+          ? {
+              ...c,
+              ...(typeof level === 'number'
+                ? { level: Math.max(1, Math.min(140, Math.round(level))) }
+                : {}),
+              tracker,
+            }
+          : c,
+      ),
+    }));
+  };
+
+  const handleOpenCharacterTracker = (ch: Character) => {
+    setSelectedTrackerCharId(ch.id);
+    setActiveView('tracker');
+    setMobileMenuOpen(false);
   };
 
   const handleUpdateSettings = (patch: Partial<AppSettings>) => {
@@ -1451,6 +1542,10 @@ export default function App() {
   const activeExpiredCount = activeTimers.filter(
     (t) => t.status === 'active' && t.targetTimeMs <= nowMs,
   ).length;
+  const activeLowStockCount = activeCharacters.reduce(
+    (sum, ch) => sum + countLowStockItems(ch),
+    0,
+  );
 
   const navigate = (view: ActiveView) => {
     setActiveView(view);
@@ -1549,6 +1644,14 @@ export default function App() {
                 {item.id === 'timers' && activeExpiredCount > 0 && (
                   <span className="text-xs font-mono tabular-nums text-[#F87171]">
                     {activeExpiredCount}
+                  </span>
+                )}
+                {item.id === 'tracker' && activeLowStockCount > 0 && (
+                  <span
+                    className="text-xs font-mono tabular-nums text-[#FB923C]"
+                    title="Есть заряды или расходники ниже порога"
+                  >
+                    {activeLowStockCount}
                   </span>
                 )}
                 {item.id === 'data' && hasDesktopUpdate && (
@@ -1834,10 +1937,35 @@ export default function App() {
             />
           )}
 
+          {activeView === 'tracker' && (
+            <TrackerView
+              activeServer={activeServer}
+              characters={activeCharacters}
+              timers={activeTimers}
+              selectedCharId={selectedTrackerCharId}
+              displayTimezone={data.settings.displayTimezone}
+              onSelectChar={(charId) => setSelectedTrackerCharId(charId)}
+              onUpdateTracker={handleUpdateCharacterTracker}
+              onEditCharacter={(ch) => {
+                setEditingCharacter(ch);
+                setCharModalOpen(true);
+              }}
+              onAddCharacter={() => {
+                setEditingCharacter(null);
+                setCharModalOpen(true);
+              }}
+              onGoToCharacters={() => navigate('characters')}
+              onNotify={(title, subtitle, kind = 'info') =>
+                pushToast({ timerId: '', title, subtitle, kind })
+              }
+            />
+          )}
+
           {activeView === 'characters' && (
             <CharactersView
               nowMs={nowMs}
               displayTimezone={data.settings.displayTimezone}
+              chronicle={activeServer.chronicle}
               characters={activeCharacters}
               timers={activeTimers}
               customSounds={customSounds}
@@ -1859,6 +1987,7 @@ export default function App() {
               onVolumeChange={handleCharacterVolumeChange}
               onExtendBoost={handleExtendCharacterBoost}
               onClearBoost={handleClearCharacterBoost}
+              onOpenTracker={handleOpenCharacterTracker}
               credentialCharIds={credentialCharIds}
               onOpenCabinet={(ch) => void handleOpenCabinet(ch)}
             />
