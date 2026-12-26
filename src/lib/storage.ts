@@ -753,6 +753,9 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
   const validMode = (m: unknown): FarmSessionMode =>
     m === 'after-reset' || m === 'live' ? m : 'start-finish';
 
+  const validLiveInterval = (v: unknown): 5 | 10 | 30 | 60 =>
+    v === 5 || v === 30 || v === 60 ? v : 10;
+
   const farmConfig: FarmReportConfig | undefined =
     raw.farmConfig && typeof raw.farmConfig === 'object'
       ? {
@@ -762,11 +765,8 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
               : '',
           reportRect: sanitizeRect(raw.farmConfig.reportRect),
           itemsRect: sanitizeRect(raw.farmConfig.itemsRect),
-          mode: validMode(raw.farmConfig.mode),
-          liveIntervalSec:
-            raw.farmConfig.liveIntervalSec === 5 || raw.farmConfig.liveIntervalSec === 30
-              ? raw.farmConfig.liveIntervalSec
-              : 10,
+          mode: 'live',
+          liveIntervalSec: validLiveInterval(raw.farmConfig.liveIntervalSec),
           defaultDurationMin:
             typeof raw.farmConfig.defaultDurationMin === 'number' &&
             Number.isFinite(raw.farmConfig.defaultDurationMin)

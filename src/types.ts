@@ -202,7 +202,7 @@ export interface FarmReportConfig {
   reportRect: NormalizedRect | null;
   itemsRect: NormalizedRect | null;
   mode: FarmSessionMode;
-  liveIntervalSec: 5 | 10 | 30;
+  liveIntervalSec: 5 | 10 | 30 | 60;
   defaultDurationMin: number;
 }
 

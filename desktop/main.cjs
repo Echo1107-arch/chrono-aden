@@ -1273,7 +1273,7 @@ function registerIpcHandlers() {
           return aMatch - bMatch;
         });
 
-      return [...win32List, ...windowsList, ...screens];
+      return [...windowsList, ...win32List, ...screens];
     } catch {
       return [];
     }
@@ -1322,6 +1322,26 @@ function registerIpcHandlers() {
       mainWindow.isVisible();
     let prevOpacity = 1;
 
+    const isScreenTarget = sourceId.startsWith('screen:');
+    const regions =
+      typeof payload === 'object' && payload !== null && payload.regions && typeof payload.regions === 'object'
+        ? payload.regions
+        : null;
+
+    const cropNormalized = (img, size, rect) => {
+      if (!rect || typeof rect !== 'object') return undefined;
+      const rx = Number(rect.x);
+      const ry = Number(rect.y);
+      const rw = Number(rect.w);
+      const rh = Number(rect.h);
+      if (![rx, ry, rw, rh].every((n) => Number.isFinite(n))) return undefined;
+      const x = Math.max(0, Math.min(size.width - 10, Math.round(rx * size.width)));
+      const y = Math.max(0, Math.min(size.height - 10, Math.round(ry * size.height)));
+      const width = Math.max(10, Math.min(size.width - x, Math.round(rw * size.width)));
+      const height = Math.max(10, Math.min(size.height - y, Math.round(rh * size.height)));
+      return img.crop({ x, y, width, height }).toDataURL();
+    };
+
     try {
       if (canToggleOpacity) {
         try {
@@ -1333,40 +1353,65 @@ function registerIpcHandlers() {
         }
       }
 
-      const sources = await desktopCapturer.getSources({
-        types: ['screen', 'window'],
-        thumbnailSize: { width: 2560, height: 1440 },
+      const maxDisplay = screen.getAllDisplays().reduce(
+        (acc, d) => ({
+          w: Math.max(acc.w, Math.round((d.bounds?.width || 1920) * (d.scaleFactor || 1))),
+          h: Math.max(acc.h, Math.round((d.bounds?.height || 1080) * (d.scaleFactor || 1))),
+        }),
+        { w: 1920, h: 1080 },
+      );
+      const thumbW = Math.max(640, Math.min(regions ? 1920 : 2560, maxDisplay.w));
+      const thumbH = Math.max(360, Math.min(regions ? 1080 : 1440, maxDisplay.h));
+
+      let sources = await desktopCapturer.getSources({
+        types: [isScreenTarget ? 'screen' : 'window'],
+        thumbnailSize: { width: thumbW, height: thumbH },
         fetchWindowIcons: false,
       });
       const match = sources.find((s) => s.id === sourceId);
-      if (!match) {
+      const thumb = match ? match.thumbnail : null;
+      const matchName = match ? String(match.name || '').trim() : '';
+      const matchIsScreen = match ? match.id.startsWith('screen:') : isScreenTarget;
+      sources = [];
+
+      if (!match || !thumb) {
         return {
           ok: false,
           error: 'Выбранный источник не найден. Нажмите «Обновить окна» и выберите снова.',
         };
       }
-      if (match.thumbnail.isEmpty()) {
+      if (thumb.isEmpty()) {
         return {
           ok: false,
           error: 'Не удалось получить кадр. Убедитесь, что окно игры не свёрнуто в панель задач.',
         };
       }
-      const size = match.thumbnail.getSize();
+      const size = thumb.getSize();
       if (size.width < 100 || size.height < 100) {
         return {
           ok: false,
           error: 'Окно игры слишком мало или свёрнуто.',
         };
       }
-      const isScreen = match.id.startsWith('screen:');
+      const windowName = matchIsScreen ? `Весь экран: ${matchName}` : matchName;
+
+      if (regions && (regions.reportRect || regions.itemsRect)) {
+        return {
+          ok: true,
+          reportDataUrl: cropNormalized(thumb, size, regions.reportRect),
+          itemsDataUrl: cropNormalized(thumb, size, regions.itemsRect),
+          width: size.width,
+          height: size.height,
+          windowName,
+        };
+      }
+
       return {
         ok: true,
-        dataUrl: match.thumbnail.toDataURL(),
+        dataUrl: thumb.toDataURL(),
         width: size.width,
         height: size.height,
-        windowName: isScreen
-          ? `Весь экран: ${String(match.name || '').trim()}`
-          : String(match.name || '').trim(),
+        windowName,
       };
     } catch {
       return {

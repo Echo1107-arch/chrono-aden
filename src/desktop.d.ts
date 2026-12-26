@@ -82,6 +82,8 @@ export interface DesktopCaptureWindow {
 export interface DesktopCaptureFrameResult {
   ok: boolean;
   dataUrl?: string;
+  reportDataUrl?: string;
+  itemsDataUrl?: string;
   width?: number;
   height?: number;
   windowName?: string;
@@ -125,7 +127,16 @@ export interface AdenDesktopBridge {
   onUpdateStatus?: (callback: (state: DesktopUpdateState) => void) => () => void;
   listCaptureWindows?: () => Promise<DesktopCaptureWindow[]>;
   captureWindowFrame?: (
-    payload: string | { sourceId: string; hideSelf?: boolean },
+    payload:
+      | string
+      | {
+          sourceId: string;
+          hideSelf?: boolean;
+          regions?: {
+            reportRect?: { x: number; y: number; w: number; h: number } | null;
+            itemsRect?: { x: number; y: number; w: number; h: number } | null;
+          };
+        },
   ) => Promise<DesktopCaptureFrameResult>;
 }
 

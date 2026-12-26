@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
   CheckCircle2,
   Cpu,
@@ -9,6 +10,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  ScanSearch,
   Square,
   Trash2,
 } from 'lucide-react';
@@ -16,12 +18,15 @@ import { RegionCropModal } from '../components/RegionCropModal';
 import type { DesktopCaptureWindow } from '../desktop';
 import {
   computeFarmDelta,
+  detectFarmReportZones,
   formatFarmNumber,
   formatPerHour,
   formatPlayTimeMinutes,
   mergeFarmItems,
   parseGameReportText,
   parseItemsTableText,
+  recognizeRegionsFromDataUrl,
+  recognizeRegionsFromVideo,
   recognizeRegionText,
   terminateFarmOcrWorker,
 } from '../lib/farmOcr';
@@ -39,7 +44,7 @@ export const DEFAULT_FARM_CONFIG: FarmReportConfig = {
   sourceName: '',
   reportRect: null,
   itemsRect: null,
-  mode: 'start-finish',
+  mode: 'live',
   liveIntervalSec: 10,
   defaultDurationMin: 10,
 };
@@ -57,7 +62,7 @@ interface FarmReportViewProps {
 }
 
 const DURATION_PRESETS = [1, 3, 6, 10];
-const LIVE_INTERVAL_OPTIONS: (5 | 10 | 30)[] = [5, 10, 30];
+const LIVE_INTERVAL_OPTIONS: (5 | 10 | 30 | 60)[] = [5, 10, 30, 60];
 
 const MODE_LABELS: Record<FarmSessionMode, string> = {
   'start-finish': 'Старт → Финиш',
@@ -94,6 +99,8 @@ export function FarmReportView({
   const [cropOpen, setCropOpen] = useState(false);
   const [cropFrameUrl, setCropFrameUrl] = useState<string | null>(null);
   const [capturingFrame, setCapturingFrame] = useState(false);
+  const [autoDetecting, setAutoDetecting] = useState(false);
+  const [reportNotFoundModalOpen, setReportNotFoundModalOpen] = useState(false);
   const [ocrBusy, setOcrBusy] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -120,8 +127,25 @@ export function FarmReportView({
   const onNotifyRef = useRef(onNotify);
   const onPlayFinishSoundRef = useRef(onPlayFinishSound);
   const readSnapshotRef = useRef<
-    ((target: 'start' | 'end' | 'append-items', quiet?: boolean) => Promise<FarmReportSnapshot | null>) | null
+    ((
+      target: 'start' | 'end' | 'append-items',
+      quiet?: boolean,
+      preferLiveStream?: boolean,
+      rectOverride?: { reportRect?: NormalizedRect | null; itemsRect?: NormalizedRect | null },
+    ) => Promise<FarmReportSnapshot | null>) | null
   >(null);
+  const autoDetectRef = useRef<
+    ((options?: { silentSuccess?: boolean; preferLiveStream?: boolean }) => Promise<{
+      reportRect: NormalizedRect;
+      itemsRect: NormalizedRect | null;
+    } | null>) | null
+  >(null);
+  const emptyReportStreakRef = useRef<number>(0);
+  const autoRefindAttemptedRef = useRef<boolean>(false);
+
+  const streamRef = useRef<MediaStream | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamSourceIdRef = useRef<string>('');
 
   useEffect(() => {
     onNotifyRef.current = onNotify;
@@ -131,12 +155,46 @@ export function FarmReportView({
     onPlayFinishSoundRef.current = onPlayFinishSound;
   }, [onPlayFinishSound]);
 
-  // Release OCR WASM worker memory on unmount
+  const stopLiveStream = useCallback(() => {
+    const stream = streamRef.current;
+    streamRef.current = null;
+    streamSourceIdRef.current = '';
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore track stop errors
+        }
+      }
+    }
+    const video = videoRef.current;
+    videoRef.current = null;
+    if (video) {
+      try {
+        video.pause();
+        video.srcObject = null;
+        video.load();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  }, []);
+
+  // Release capture stream and OCR WASM worker memory on unmount
   useEffect(() => {
     return () => {
+      stopLiveStream();
       void terminateFarmOcrWorker();
     };
-  }, []);
+  }, [stopLiveStream]);
+
+  // Stop active capture stream whenever selected source changes
+  useEffect(() => {
+    if (streamSourceIdRef.current && streamSourceIdRef.current !== selectedSourceId) {
+      stopLiveStream();
+    }
+  }, [selectedSourceId, stopLiveStream]);
 
   const refreshWindows = useCallback(async () => {
     const bridge = window.adenDesktop;
@@ -153,10 +211,10 @@ export function FarmReportView({
           if (matched) return matched.id;
         }
         const gameRe = /arcane\s*world|lineage|l2/i;
-        const win32Game = list.find((w) => (w.kind === 'win32' || w.id.startsWith('win32:')) && gameRe.test(w.name));
         const windowGame = list.find((w) => w.kind === 'window' && gameRe.test(w.name));
+        const win32Game = list.find((w) => (w.kind === 'win32' || w.id.startsWith('win32:')) && gameRe.test(w.name));
         const firstScreen = list.find((w) => w.kind === 'screen' || w.id.startsWith('screen:'));
-        return win32Game?.id ?? windowGame?.id ?? firstScreen?.id ?? list[0]?.id ?? '';
+        return windowGame?.id ?? win32Game?.id ?? firstScreen?.id ?? list[0]?.id ?? '';
       });
     } catch {
       setErrorMsg('Не удалось получить список открытых окон.');
@@ -226,20 +284,177 @@ export function FarmReportView({
     if (frame) setCropFrameUrl(frame);
   };
 
+  const ensureLiveVideoStream = useCallback(
+    async (sourceId: string): Promise<HTMLVideoElement | null> => {
+      if (!sourceId.startsWith('window:')) return null;
+      if (!navigator.mediaDevices?.getUserMedia) return null;
+
+      const existing = streamRef.current;
+      const existingVideo = videoRef.current;
+      if (
+        existing &&
+        existingVideo &&
+        streamSourceIdRef.current === sourceId &&
+        existing.getVideoTracks().some((t) => t.readyState === 'live') &&
+        existingVideo.videoWidth >= 20
+      ) {
+        return existingVideo;
+      }
+
+      stopLiveStream();
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            mandatory: {
+              chromeMediaSource: 'desktop',
+              chromeMediaSourceId: sourceId,
+              maxWidth: 1920,
+              maxHeight: 1080,
+              maxFrameRate: 1,
+            },
+          } as unknown as MediaTrackConstraints,
+        });
+
+        const video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        video.srcObject = stream;
+
+        await new Promise<void>((resolve, reject) => {
+          const timeoutId = window.setTimeout(() => reject(new Error('timeout')), 3000);
+          video.onloadedmetadata = () => {
+            window.clearTimeout(timeoutId);
+            resolve();
+          };
+          video.onerror = () => {
+            window.clearTimeout(timeoutId);
+            reject(new Error('video error'));
+          };
+        });
+
+        await video.play();
+        if (video.videoWidth < 20 || video.videoHeight < 20) {
+          await new Promise((resolve) => window.setTimeout(resolve, 150));
+        }
+
+        if (video.videoWidth < 20 || video.videoHeight < 20) {
+          for (const t of stream.getTracks()) t.stop();
+          return null;
+        }
+
+        streamRef.current = stream;
+        videoRef.current = video;
+        streamSourceIdRef.current = sourceId;
+        return video;
+      } catch {
+        stopLiveStream();
+        return null;
+      }
+    },
+    [stopLiveStream],
+  );
+
+  const runAutoDetect = useCallback(
+    async (options?: {
+      silentSuccess?: boolean;
+      preferLiveStream?: boolean;
+    }): Promise<{ reportRect: NormalizedRect; itemsRect: NormalizedRect | null } | null> => {
+      if (!selectedSourceId) {
+        setErrorMsg('Сначала выберите окно игры из списка.');
+        return null;
+      }
+      setAutoDetecting(true);
+      setErrorMsg(null);
+      setOcrBusy('Автопоиск окна «Игровой отчет»…');
+      try {
+        let detected = null;
+
+        if (options?.preferLiveStream && selectedSourceId.startsWith('window:')) {
+          const video = await ensureLiveVideoStream(selectedSourceId);
+          if (video) {
+            detected = await detectFarmReportZones(video);
+          }
+        }
+
+        if (!detected) {
+          const frame = await captureCurrentFrame();
+          if (!frame) return null;
+          detected = await detectFarmReportZones(frame);
+        }
+
+        if (!detected.foundReport || !detected.reportRect) {
+          // Popup error is shown ONLY when the Game Report window itself is not found
+          setReportNotFoundModalOpen(true);
+          return null;
+        }
+
+        const nextItemsRect =
+          detected.foundItems && detected.itemsRect ? detected.itemsRect : config.itemsRect;
+
+        onUpdateConfig({
+          reportRect: detected.reportRect,
+          itemsRect: nextItemsRect,
+          ...(selectedWindow?.name ? { sourceName: selectedWindow.name } : {}),
+        });
+        emptyReportStreakRef.current = 0;
+        autoRefindAttemptedRef.current = false;
+        setReportNotFoundModalOpen(false);
+
+        if (!options?.silentSuccess) {
+          onNotifyRef.current(
+            'Окно «Игровой отчет» найдено',
+            detected.foundItems
+              ? 'Области отчёта и списка предметов обновлены.'
+              : 'Область отчёта обновлена (список предметов не найден — при необходимости выделите вручную).',
+            'info',
+          );
+        }
+        return {
+          reportRect: detected.reportRect,
+          itemsRect: nextItemsRect,
+        };
+      } catch (err) {
+        if (err instanceof Error && err.message === 'OCR worker terminated') {
+          return null;
+        }
+        setReportNotFoundModalOpen(true);
+        return null;
+      } finally {
+        setAutoDetecting(false);
+        setOcrBusy(null);
+      }
+    },
+    [captureCurrentFrame, config.itemsRect, ensureLiveVideoStream, onUpdateConfig, selectedSourceId, selectedWindow?.name],
+  );
+
+  useEffect(() => {
+    autoDetectRef.current = runAutoDetect;
+  }, [runAutoDetect]);
+
   const readSnapshotFromWindow = useCallback(
     async (
       target: 'start' | 'end' | 'append-items',
       quiet = false,
+      preferLiveStream = false,
+      rectOverride?: { reportRect?: NormalizedRect | null; itemsRect?: NormalizedRect | null },
     ): Promise<FarmReportSnapshot | null> => {
-      if (!config.reportRect && !config.itemsRect) {
+      const activeReportRect = rectOverride ? rectOverride.reportRect ?? null : config.reportRect;
+      const activeItemsRect = rectOverride ? rectOverride.itemsRect ?? null : config.itemsRect;
+
+      if (!activeReportRect && !activeItemsRect) {
         if (!quiet) {
-          setErrorMsg('Сначала нажмите «Настроить зоны захвата» и выделите «Игровой отчет» и список предметов.');
+          setErrorMsg('Нажмите «Автопоиск» или «Настроить зоны захвата», чтобы найти «Игровой отчет».');
         }
         return null;
       }
-
-      const dataUrl = await captureCurrentFrame();
-      if (!dataUrl) return null;
+      if (!selectedSourceId) {
+        if (!quiet) {
+          setErrorMsg('Сначала выберите окно игры из списка.');
+        }
+        return null;
+      }
 
       try {
         if (!quiet) {
@@ -248,33 +463,80 @@ export function FarmReportView({
               ? 'Дочитывание списка предметов…'
               : target === 'start'
                 ? 'Распознавание стартового отчёта…'
-                : 'Распознавание итогового отчёта…',
+                : 'Распознавание текущего отчёта…',
           );
         }
 
-        let reportData = {
-          exp: null as number | null,
-          adena: null as number | null,
-          trophiesCount: null as number | null,
-          playTimeMinutes: null as number | null,
+        let reportText = '';
+        let itemsText = '';
+        const skipReport = target === 'append-items';
+        const rects = {
+          reportRect: skipReport ? null : activeReportRect,
+          itemsRect: activeItemsRect,
         };
-        let parsedItems: FarmItemEntry[] = [];
 
-        if (target !== 'append-items' && config.reportRect) {
-          const text = await recognizeRegionText(dataUrl, config.reportRect, 'block');
-          reportData = parseGameReportText(text);
+        // Fast, zero-leak path during live sessions on standard window sources: read directly from a 1fps MediaStream
+        let captured = false;
+        if (preferLiveStream && selectedSourceId.startsWith('window:')) {
+          const video = await ensureLiveVideoStream(selectedSourceId);
+          if (video) {
+            const res = await recognizeRegionsFromVideo(video, rects, { skipReport });
+            reportText = res.reportText;
+            itemsText = res.itemsText;
+            captured = true;
+          }
         }
 
-        if (config.itemsRect) {
-          const itemsText = await recognizeRegionText(dataUrl, config.itemsRect, 'block');
-          parsedItems = parseItemsTableText(itemsText);
+        // Fallback path: single-type desktopCapturer with main-process region cropping (or Win32 PrintWindow)
+        if (!captured) {
+          const bridge = window.adenDesktop;
+          if (!bridge?.captureWindowFrame) {
+            if (!quiet) setErrorMsg('Захват окна доступен только в установленной десктоп-версии.');
+            return null;
+          }
+          const isWin32 = selectedSourceId.startsWith('win32:');
+          const isScreen = selectedSourceId.startsWith('screen:');
+          const res = await bridge.captureWindowFrame({
+            sourceId: selectedSourceId,
+            hideSelf: isWin32 ? false : isScreen,
+            regions: isWin32 ? undefined : rects,
+          });
+          if (!res.ok) {
+            if (!quiet) setErrorMsg(res.error || 'Не удалось захватить кадр окна игры.');
+            return null;
+          }
+          if (isWin32 && res.mostlyBlack && !quiet) {
+            setErrorMsg(
+              'PrintWindow вернул чёрный кадр (ограничение DirectX / античита). Переключитесь на обычное окно или «Весь экран».',
+            );
+          }
+
+          if (res.reportDataUrl || res.itemsDataUrl) {
+            if (!skipReport && res.reportDataUrl) {
+              reportText = await recognizeRegionText(res.reportDataUrl, null, 'block');
+            }
+            if (res.itemsDataUrl) {
+              itemsText = await recognizeRegionText(res.itemsDataUrl, null, 'block');
+            }
+          } else if (res.dataUrl) {
+            const parsed = await recognizeRegionsFromDataUrl(res.dataUrl, rects, { skipReport });
+            reportText = parsed.reportText;
+            itemsText = parsed.itemsText;
+          } else {
+            return null;
+          }
         }
+
+        const reportData = skipReport
+          ? { exp: null, adena: null, trophiesCount: null, playTimeMinutes: null }
+          : parseGameReportText(reportText);
+        const parsedItems: FarmItemEntry[] = config.itemsRect ? parseItemsTableText(itemsText) : [];
 
         const now = Date.now();
         let nextSnap: FarmReportSnapshot | null = null;
 
         if (target === 'append-items') {
-          const applyToEnd = config.mode === 'after-reset' || sessionState !== 'idle' || Boolean(endSnap);
+          const applyToEnd = sessionState !== 'idle' || Boolean(endSnap);
           if (applyToEnd) {
             setEndSnap((prev) => {
               const base = prev ?? createEmptySnapshot();
@@ -291,7 +553,7 @@ export function FarmReportView({
             });
           }
           if (!quiet) {
-            onNotify(
+            onNotifyRef.current(
               'Список предметов обновлён',
               `Найдено строк на кадре: ${parsedItems.length}`,
               'info',
@@ -312,7 +574,7 @@ export function FarmReportView({
         if (target === 'start') {
           setStartSnap(built);
           if (!quiet) {
-            onNotify(
+            onNotifyRef.current(
               'Старт снят',
               `Опыт: ${built.exp !== null ? formatFarmNumber(built.exp) : '—'} · Адена: ${built.adena !== null ? formatFarmNumber(built.adena) : '—'}`,
               'info',
@@ -320,7 +582,7 @@ export function FarmReportView({
           }
         } else {
           setEndSnap((prev) => {
-            if (!prev || target !== 'end' || config.mode !== 'live') return built;
+            if (!prev) return built;
             // In live polling, merge items so scrolled-off rows aren't lost
             return {
               ...built,
@@ -333,8 +595,31 @@ export function FarmReportView({
           });
           setLastPollAtMs(now);
           setPollCount((c) => c + 1);
+
+          // If the Game Report window was moved/closed during live polling, retry auto-detect once
+          if (rects.reportRect) {
+            const reportEmpty =
+              built.exp === null &&
+              built.adena === null &&
+              built.trophiesCount === null &&
+              built.playTimeMinutes === null;
+            if (!reportEmpty) {
+              emptyReportStreakRef.current = 0;
+              autoRefindAttemptedRef.current = false;
+            } else if (quiet) {
+              emptyReportStreakRef.current += 1;
+              if (emptyReportStreakRef.current >= 2 && !autoRefindAttemptedRef.current) {
+                autoRefindAttemptedRef.current = true;
+                void autoDetectRef.current?.({
+                  silentSuccess: true,
+                  preferLiveStream,
+                });
+              }
+            }
+          }
+
           if (!quiet) {
-            onNotify(
+            onNotifyRef.current(
               'Отчёт обновлён',
               `Опыт: ${built.exp !== null ? formatFarmNumber(built.exp) : '—'} · Адена: ${built.adena !== null ? formatFarmNumber(built.adena) : '—'}`,
               'info',
@@ -342,7 +627,10 @@ export function FarmReportView({
           }
         }
         return built;
-      } catch {
+      } catch (err) {
+        if (err instanceof Error && err.message === 'OCR worker terminated') {
+          return null;
+        }
         if (!quiet) {
           setErrorMsg('Ошибка распознавания текста. Проверьте, что окно «Игровой отчет» открыто и не перекрыто.');
         }
@@ -351,7 +639,7 @@ export function FarmReportView({
         if (!quiet) setOcrBusy(null);
       }
     },
-    [captureCurrentFrame, config.itemsRect, config.mode, config.reportRect, endSnap, onNotify, sessionState],
+    [config.itemsRect, config.reportRect, endSnap, ensureLiveVideoStream, selectedSourceId, sessionState],
   );
 
   useEffect(() => {
@@ -390,12 +678,14 @@ export function FarmReportView({
           window.clearInterval(tickRef.current);
           tickRef.current = null;
         }
+        stopLiveStream();
+        void terminateFarmOcrWorker();
         if (!finishedAlertPlayedRef.current) {
           finishedAlertPlayedRef.current = true;
           onPlayFinishSoundRef.current();
           onNotifyRef.current(
             'Фарм-сессия завершена',
-            'Время истекло — откройте «Игровой отчет» и снимите финиш.',
+            'Время истекло — движок OCR выгружен, можно сохранить отчёт.',
             'expired',
           );
         }
@@ -412,33 +702,33 @@ export function FarmReportView({
         tickRef.current = null;
       }
     };
-  }, [sessionState]);
+  }, [sessionState, stopLiveStream]);
 
   const hasCaptureZones = Boolean(config.reportRect || config.itemsRect);
 
-  // Live polling loop when mode === 'live' and sessionState === 'running'
+  // Live polling loop when sessionState === 'running'
   useEffect(() => {
-    if (config.mode !== 'live' || sessionState !== 'running') return;
+    if (sessionState !== 'running') return;
     if (!selectedSourceId || !hasCaptureZones) return;
 
     const intervalMs = config.liveIntervalSec * 1000;
     const id = window.setInterval(() => {
       if (livePollInFlightRef.current || !readSnapshotRef.current) return;
       livePollInFlightRef.current = true;
-      void readSnapshotRef.current('end', true).finally(() => {
+      void readSnapshotRef.current('end', true, true).finally(() => {
         livePollInFlightRef.current = false;
       });
     }, intervalMs);
 
     return () => window.clearInterval(id);
-  }, [config.liveIntervalSec, config.mode, hasCaptureZones, selectedSourceId, sessionState]);
+  }, [config.liveIntervalSec, hasCaptureZones, selectedSourceId, sessionState]);
 
   const handleStartSession = async () => {
     setErrorMsg(null);
     finishedAlertPlayedRef.current = false;
     const safeMin = Math.max(1, Math.min(720, Math.round(durationMin)));
     setDurationMin(safeMin);
-    onUpdateConfig({ defaultDurationMin: safeMin });
+    onUpdateConfig({ defaultDurationMin: safeMin, mode: 'live' });
 
     const now = Date.now();
     sessionTargetDurationSecRef.current = safeMin * 60;
@@ -451,8 +741,20 @@ export function FarmReportView({
     setPollCount(0);
     setLastPollAtMs(null);
 
-    if (config.mode !== 'after-reset' && !startSnap && selectedSourceId && (config.reportRect || config.itemsRect)) {
-      await readSnapshotFromWindow('start', false);
+    emptyReportStreakRef.current = 0;
+    autoRefindAttemptedRef.current = false;
+
+    let rectOverride: { reportRect?: NormalizedRect | null; itemsRect?: NormalizedRect | null } | undefined;
+    if (!config.reportRect && selectedSourceId) {
+      const detected = await runAutoDetect({ silentSuccess: true, preferLiveStream: true });
+      if (!detected) {
+        return;
+      }
+      rectOverride = detected;
+    }
+
+    if (!startSnap && selectedSourceId && (rectOverride?.reportRect || config.reportRect || config.itemsRect)) {
+      await readSnapshotFromWindow('start', false, true, rectOverride);
     }
 
     runSegmentStartMsRef.current = Date.now();
@@ -467,6 +769,7 @@ export function FarmReportView({
     const nextElapsed = Math.floor(accumulatedElapsedMsRef.current / 1000);
     setElapsedSec(nextElapsed);
     setRemainingSec(Math.max(0, sessionTargetDurationSecRef.current - nextElapsed));
+    stopLiveStream();
     setSessionState('paused');
   };
 
@@ -490,11 +793,13 @@ export function FarmReportView({
     setStartSnap(null);
     setEndSnap(null);
     finishedAlertPlayedRef.current = false;
+    stopLiveStream();
+    void terminateFarmOcrWorker();
   };
 
   const delta = useMemo(
-    () => computeFarmDelta(startSnap, endSnap, config.mode),
-    [config.mode, endSnap, startSnap],
+    () => computeFarmDelta(startSnap, endSnap, 'live'),
+    [endSnap, startSnap],
   );
 
   const effectiveDurationSec = Math.max(1, elapsedSec || durationMin * 60);
@@ -513,7 +818,7 @@ export function FarmReportView({
     const record: FarmSessionRecord = {
       id: createId('farm'),
       serverId: activeServerId,
-      mode: config.mode,
+      mode: 'live',
       startedAtMs: sessionStartedAtMs ?? now - effectiveDurationSec * 1000,
       endedAtMs: now,
       durationSec: Math.max(60, elapsedSec > 0 ? elapsedSec : durationMin * 60),
@@ -523,16 +828,18 @@ export function FarmReportView({
       items: delta.items,
     };
     onSaveSession(record);
-    onNotify(
-      'Сессия сохранена',
-      `${formatFarmNumber(record.exp)} опыта · ${formatFarmNumber(record.adena)} аден`,
-      'info',
-    );
     accumulatedElapsedMsRef.current = 0;
     runSegmentStartMsRef.current = null;
     setSessionState('idle');
     setSessionStartedAtMs(null);
     activeStartRef.current = null;
+    stopLiveStream();
+    void terminateFarmOcrWorker();
+    onNotify(
+      'Сессия сохранена',
+      `${formatFarmNumber(record.exp)} опыта · ${formatFarmNumber(record.adena)} аден · память OCR освобождена`,
+      'info',
+    );
   };
 
   const updateSnapNumber = (
@@ -615,7 +922,7 @@ export function FarmReportView({
               Захват окна «Игровой отчет»
             </h2>
             <p className="text-xs text-[#8C98AB] mt-0.5">
-              Локальное офлайн-распознавание (RU/EN) без доступа к памяти игры. Работает в режиме «В окне» / «Без рамки», даже если окно игры на заднем плане (не свёрнуто).
+              Локальное офлайн-распознавание (RU/EN) в режиме живого опроса без доступа к памяти игры. Движок OCR автоматически выгружается из памяти после завершения, сохранения или сброса сессии.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -630,8 +937,17 @@ export function FarmReportView({
             </button>
             <button
               type="button"
+              onClick={() => void runAutoDetect()}
+              disabled={!selectedSourceId || capturingFrame || autoDetecting}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#1A2A40] hover:bg-[#223654] border border-[#5B8DEF]/50 text-[#BFD4FB] rounded-md transition-colors disabled:opacity-40"
+            >
+              <ScanSearch className={`w-3.5 h-3.5 ${autoDetecting ? 'animate-pulse' : ''}`} />
+              <span>{autoDetecting ? 'Поиск…' : 'Автопоиск'}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => void openRegionCropper()}
-              disabled={!selectedSourceId || capturingFrame}
+              disabled={!selectedSourceId || capturingFrame || autoDetecting}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#D4A14A] hover:bg-[#E2B361] text-[#111317] rounded-md transition-colors disabled:opacity-40"
             >
               <Crop className="w-3.5 h-3.5" />
@@ -657,6 +973,29 @@ export function FarmReportView({
                   <option value="">Нет доступных источников — нажмите «Обновить окна»</option>
                 ) : (
                   <>
+                    {windows.some(
+                      (w) =>
+                        w.kind !== 'win32' &&
+                        w.kind !== 'screen' &&
+                        !w.id.startsWith('win32:') &&
+                        !w.id.startsWith('screen:'),
+                    ) && (
+                      <optgroup label="Окна приложений (рекомендуемый)">
+                        {windows
+                          .filter(
+                            (w) =>
+                              w.kind !== 'win32' &&
+                              w.kind !== 'screen' &&
+                              !w.id.startsWith('win32:') &&
+                              !w.id.startsWith('screen:'),
+                          )
+                          .map((win) => (
+                            <option key={win.id} value={win.id}>
+                              {win.name}
+                            </option>
+                          ))}
+                      </optgroup>
+                    )}
                     {windows.some((w) => w.kind === 'win32' || w.id.startsWith('win32:')) && (
                       <optgroup label="Окна Windows (PrintWindow — фоновый захват)">
                         {windows
@@ -672,29 +1011,6 @@ export function FarmReportView({
                       <optgroup label="Весь экран (резервный способ)">
                         {windows
                           .filter((w) => w.kind === 'screen' || w.id.startsWith('screen:'))
-                          .map((win) => (
-                            <option key={win.id} value={win.id}>
-                              {win.name}
-                            </option>
-                          ))}
-                      </optgroup>
-                    )}
-                    {windows.some(
-                      (w) =>
-                        w.kind !== 'win32' &&
-                        w.kind !== 'screen' &&
-                        !w.id.startsWith('win32:') &&
-                        !w.id.startsWith('screen:'),
-                    ) && (
-                      <optgroup label="Окна приложений">
-                        {windows
-                          .filter(
-                            (w) =>
-                              w.kind !== 'win32' &&
-                              w.kind !== 'screen' &&
-                              !w.id.startsWith('win32:') &&
-                              !w.id.startsWith('screen:'),
-                          )
                           .map((win) => (
                             <option key={win.id} value={win.id}>
                               {win.name}
@@ -756,35 +1072,11 @@ export function FarmReportView({
         )}
       </section>
 
-      {/* Session Timer & Mode Control */}
+      {/* Session Timer & Polling Interval */}
       <section className="bg-[#131820] border border-[#232C3A] rounded-lg p-5 space-y-4">
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-          {/* Mode switch */}
-          <div className="space-y-1.5">
-            <span className="block text-[11px] text-[#7E8B9E] uppercase tracking-wider">
-              Режим подсчёта
-            </span>
-            <div className="inline-flex rounded-md border border-[#283344] bg-[#0C0F14] p-0.5">
-              {(['start-finish', 'after-reset', 'live'] as FarmSessionMode[]).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => onUpdateConfig({ mode: m })}
-                  disabled={sessionState === 'running'}
-                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors disabled:opacity-60 ${
-                    config.mode === m
-                      ? 'bg-[#D4A14A] text-[#111317]'
-                      : 'text-[#9BA6B8] hover:text-[#F1F5F9]'
-                  }`}
-                >
-                  {MODE_LABELS[m]}
-                </button>
-              ))}
-            </div>
-          </div>
-
+        <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
           {/* Duration & Interval */}
-          <div className="flex flex-wrap items-end gap-3">
+          <div className="flex flex-wrap items-end gap-5">
             <div className="space-y-1.5">
               <span className="block text-[11px] text-[#7E8B9E] uppercase tracking-wider">
                 Интервал замера (мин)
@@ -833,29 +1125,27 @@ export function FarmReportView({
               </div>
             </div>
 
-            {config.mode === 'live' && (
-              <div className="space-y-1.5">
-                <span className="block text-[11px] text-[#7E8B9E] uppercase tracking-wider">
-                  Интервал опроса
-                </span>
-                <div className="flex items-center gap-1">
-                  {LIVE_INTERVAL_OPTIONS.map((sec) => (
-                    <button
-                      key={sec}
-                      type="button"
-                      onClick={() => onUpdateConfig({ liveIntervalSec: sec })}
-                      className={`px-2.5 py-1.5 text-xs rounded border transition-colors ${
-                        config.liveIntervalSec === sec
-                          ? 'bg-[#132033] border-[#5B8DEF]/70 text-[#93B8F8]'
-                          : 'bg-[#0C0F14] border-[#263141] text-[#9BA6B8] hover:text-[#F1F5F9]'
-                      }`}
-                    >
-                      {sec} с
-                    </button>
-                  ))}
-                </div>
+            <div className="space-y-1.5">
+              <span className="block text-[11px] text-[#7E8B9E] uppercase tracking-wider">
+                Интервал живого опроса
+              </span>
+              <div className="flex items-center gap-1">
+                {LIVE_INTERVAL_OPTIONS.map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => onUpdateConfig({ liveIntervalSec: sec })}
+                    className={`px-2.5 py-1.5 text-xs rounded border transition-colors ${
+                      config.liveIntervalSec === sec
+                        ? 'bg-[#132033] border-[#5B8DEF]/70 text-[#93B8F8]'
+                        : 'bg-[#0C0F14] border-[#263141] text-[#9BA6B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {sec} с
+                  </button>
+                ))}
               </div>
-            )}
+            </div>
           </div>
         </div>
 
@@ -880,7 +1170,7 @@ export function FarmReportView({
             </div>
             <div className="text-xs text-[#8C98AB] space-y-0.5">
               <p>Прошло: <span className="font-mono tabular-nums text-[#CBD5E1]">{formatCountdown(elapsedSec * 1000)}</span></p>
-              {config.mode === 'live' && pollCount > 0 && (
+              {pollCount > 0 && (
                 <p>
                   Опросов: <span className="font-mono tabular-nums text-[#CBD5E1]">{pollCount}</span>
                   {lastPollAtMs ? ` · в ${new Date(lastPollAtMs).toLocaleTimeString('ru-RU')}` : ''}
@@ -922,17 +1212,15 @@ export function FarmReportView({
               </button>
             )}
 
-            {config.mode !== 'after-reset' && (
-              <button
-                type="button"
-                disabled={Boolean(ocrBusy) || !selectedSourceId || !zonesConfigured}
-                onClick={() => void readSnapshotFromWindow('start')}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#CBD5E1] rounded-md transition-colors disabled:opacity-40"
-              >
-                <Camera className="w-3.5 h-3.5 text-[#E6B862]" />
-                <span>Снять старт</span>
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={Boolean(ocrBusy) || !selectedSourceId || !zonesConfigured}
+              onClick={() => void readSnapshotFromWindow('start')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#CBD5E1] rounded-md transition-colors disabled:opacity-40"
+            >
+              <Camera className="w-3.5 h-3.5 text-[#E6B862]" />
+              <span>Снять старт</span>
+            </button>
 
             <button
               type="button"
@@ -941,7 +1229,7 @@ export function FarmReportView({
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#CBD5E1] rounded-md transition-colors disabled:opacity-40"
             >
               <Camera className="w-3.5 h-3.5 text-[#34D399]" />
-              <span>{config.mode === 'after-reset' ? 'Считать отчёт' : 'Снять финиш'}</span>
+              <span>Снять сейчас</span>
             </button>
 
             <button
@@ -1047,64 +1335,58 @@ export function FarmReportView({
 
       {/* Editable Start / Finish Values */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {config.mode !== 'after-reset' && (
-          <section className="bg-[#131820] border border-[#232C3A] rounded-lg p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-display font-semibold text-[#F1F5F9]">
-                Начальный снимок (Старт)
-              </h3>
-              {startSnap && (
-                <span className="text-[11px] font-mono text-[#7E8B9E]">
-                  {new Date(startSnap.capturedAtMs).toLocaleTimeString('ru-RU')}
-                </span>
-              )}
-            </div>
-            <div className="grid grid-cols-3 gap-2.5">
-              <label className="text-[11px] text-[#8C98AB]">
-                Опыт
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={startSnap?.exp ?? ''}
-                  onChange={(e) => updateSnapNumber('start', 'exp', e.target.value)}
-                  placeholder="0"
-                  className="mt-1 w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#0C0F14] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
-                />
-              </label>
-              <label className="text-[11px] text-[#8C98AB]">
-                Адена
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={startSnap?.adena ?? ''}
-                  onChange={(e) => updateSnapNumber('start', 'adena', e.target.value)}
-                  placeholder="0"
-                  className="mt-1 w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#0C0F14] border border-[#283344] rounded text-[#E6B862] focus:outline-none focus:border-[#D4A14A]"
-                />
-              </label>
-              <label className="text-[11px] text-[#8C98AB]">
-                Трофеи (шт.)
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={startSnap?.trophiesCount ?? ''}
-                  onChange={(e) => updateSnapNumber('start', 'trophiesCount', e.target.value)}
-                  placeholder="0"
-                  className="mt-1 w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#0C0F14] border border-[#283344] rounded text-[#CBD5E1] focus:outline-none focus:border-[#D4A14A]"
-                />
-              </label>
-            </div>
-          </section>
-        )}
-
-        <section
-          className={`bg-[#131820] border border-[#232C3A] rounded-lg p-4 space-y-3 ${
-            config.mode === 'after-reset' ? 'lg:col-span-2' : ''
-          }`}
-        >
+        <section className="bg-[#131820] border border-[#232C3A] rounded-lg p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-display font-semibold text-[#F1F5F9]">
-              {config.mode === 'after-reset' ? 'Итоговый отчёт (после Сброса)' : 'Конечный снимок (Финиш)'}
+              Начальный снимок (Старт)
+            </h3>
+            {startSnap && (
+              <span className="text-[11px] font-mono text-[#7E8B9E]">
+                {new Date(startSnap.capturedAtMs).toLocaleTimeString('ru-RU')}
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-2.5">
+            <label className="text-[11px] text-[#8C98AB]">
+              Опыт
+              <input
+                type="text"
+                inputMode="numeric"
+                value={startSnap?.exp ?? ''}
+                onChange={(e) => updateSnapNumber('start', 'exp', e.target.value)}
+                placeholder="0"
+                className="mt-1 w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#0C0F14] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
+              />
+            </label>
+            <label className="text-[11px] text-[#8C98AB]">
+              Адена
+              <input
+                type="text"
+                inputMode="numeric"
+                value={startSnap?.adena ?? ''}
+                onChange={(e) => updateSnapNumber('start', 'adena', e.target.value)}
+                placeholder="0"
+                className="mt-1 w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#0C0F14] border border-[#283344] rounded text-[#E6B862] focus:outline-none focus:border-[#D4A14A]"
+              />
+            </label>
+            <label className="text-[11px] text-[#8C98AB]">
+              Трофеи (шт.)
+              <input
+                type="text"
+                inputMode="numeric"
+                value={startSnap?.trophiesCount ?? ''}
+                onChange={(e) => updateSnapNumber('start', 'trophiesCount', e.target.value)}
+                placeholder="0"
+                className="mt-1 w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#0C0F14] border border-[#283344] rounded text-[#CBD5E1] focus:outline-none focus:border-[#D4A14A]"
+              />
+            </label>
+          </div>
+        </section>
+
+        <section className="bg-[#131820] border border-[#232C3A] rounded-lg p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-display font-semibold text-[#F1F5F9]">
+              Текущий снимок (Финиш)
             </h3>
             {endSnap && (
               <span className="text-[11px] font-mono text-[#7E8B9E]">
@@ -1201,10 +1483,7 @@ export function FarmReportView({
               <tbody className="divide-y divide-[#1E2633]">
                 {endSnap.items.map((item, idx) => {
                   const diffEntry = delta.items.find((d) => d.name === item.name);
-                  const sessionCount =
-                    config.mode === 'after-reset' || !startSnap
-                      ? item.count
-                      : (diffEntry?.count ?? 0);
+                  const sessionCount = !startSnap ? item.count : (diffEntry?.count ?? 0);
                   return (
                     <tr key={`${item.name}_${idx}`} className="hover:bg-[#171E29]">
                       <td className="px-5 py-2">
@@ -1341,17 +1620,84 @@ export function FarmReportView({
         initialItemsRect={config.itemsRect}
         capturing={capturingFrame}
         onRefreshFrame={() => void refreshCropFrame()}
-        onClose={() => setCropOpen(false)}
+        onClose={() => {
+          setCropOpen(false);
+          setCropFrameUrl(null);
+        }}
         onSave={(reportRect: NormalizedRect | null, itemsRect: NormalizedRect | null) => {
           onUpdateConfig({
             reportRect,
             itemsRect,
             sourceName: selectedWindow?.name ?? config.sourceName,
           });
+          emptyReportStreakRef.current = 0;
+          autoRefindAttemptedRef.current = false;
           setCropOpen(false);
-          onNotify('Зоны захвата сохранены', 'Теперь можно снимать старт и финиш одним кликом.', 'info');
+          setCropFrameUrl(null);
+          onNotify('Зоны захвата сохранены', 'Теперь можно запускать живой опрос.', 'info');
         }}
       />
+
+      {reportNotFoundModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="report-not-found-title"
+        >
+          <div className="w-full max-w-md rounded-lg border border-[#5B252B] bg-[#131820] p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[#2B171A] border border-[#5B252B]">
+                <AlertTriangle className="h-5 w-5 text-[#F87171]" />
+              </div>
+              <div className="space-y-1">
+                <h3
+                  id="report-not-found-title"
+                  className="text-sm font-display font-semibold text-[#F1F5F9]"
+                >
+                  Окно «Игровой отчет» не найдено
+                </h3>
+                <p className="text-xs leading-relaxed text-[#9BA6B8]">
+                  Откройте в игре «Персонажи → Игровой отчет», убедитесь, что окно не перекрыто другими окнами и не свёрнуто, затем повторите автопоиск или выделите область вручную.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#232C3A]">
+              <button
+                type="button"
+                onClick={() => setReportNotFoundModalOpen(false)}
+                className="px-3 py-1.5 text-xs font-medium rounded-md border border-[#2C3748] bg-[#1A212C] hover:bg-[#232D3C] text-[#CBD5E1] transition-colors"
+              >
+                Закрыть
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setReportNotFoundModalOpen(false);
+                  void openRegionCropper();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#D4A14A]/50 bg-[#262016] hover:bg-[#332B1E] text-[#E6B862] transition-colors"
+              >
+                <Crop className="w-3.5 h-3.5" />
+                <span>Выделить вручную</span>
+              </button>
+              <button
+                type="button"
+                disabled={autoDetecting}
+                onClick={() => {
+                  setReportNotFoundModalOpen(false);
+                  void runAutoDetect();
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-[#D4A14A] hover:bg-[#E2B361] text-[#111317] transition-colors disabled:opacity-50"
+              >
+                <ScanSearch className="w-3.5 h-3.5" />
+                <span>Повторить автопоиск</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
