@@ -378,7 +378,8 @@ export function FarmReportView({
           }
         }
 
-        if (!detected) {
+        // If the live MediaStream frame wasn't ready or missed the panel, retry once with a fresh captured frame
+        if (!detected || !detected.foundReport || !detected.reportRect) {
           const frame = await captureCurrentFrame();
           if (!frame) return null;
           detected = await detectFarmReportZones(frame);
@@ -419,7 +420,12 @@ export function FarmReportView({
         if (err instanceof Error && err.message === 'OCR worker terminated') {
           return null;
         }
-        setReportNotFoundModalOpen(true);
+        const detail = err instanceof Error && err.message ? err.message : '';
+        setErrorMsg(
+          detail
+            ? `Ошибка автопоиска: ${detail}`
+            : 'Не удалось выполнить автопоиск окна «Игровой отчет». Попробуйте ещё раз или выделите область вручную.',
+        );
         return null;
       } finally {
         setAutoDetecting(false);

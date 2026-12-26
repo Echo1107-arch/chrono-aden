@@ -381,16 +381,33 @@ function normalizeAnchorText(raw: string): string {
 
 function classifyReportLine(norm: string): { kind: ReportAnchorKind; weight: number } | null {
   if (!norm || norm.length > 48 || CHAT_NOISE_RE.test(norm)) return null;
-  if (/игров[\p{L}]*\s*отчет|game\s*report/iu.test(norm)) return { kind: 'title', weight: 4.5 };
-  if (/общее\s*время|время\s*в\s*игре|total\s*time/iu.test(norm)) return { kind: 'playTime', weight: 3.2 };
-  if (/(?:^|[^\p{L}])(?:сброс|reset)(?:$|[^\p{L}])/iu.test(norm)) {
+  if (/игров[\p{L}]*\s*отч[её]т|[\p{L}]{3,}ой\s+отч[её]т|game\s*report/iu.test(norm)) {
+    return { kind: 'title', weight: 4.5 };
+  }
+  if (/(?:общ[\p{L}]*\s*врем|врем[\p{L}]*\s*в\s*игр|total\s*time)/iu.test(norm)) {
+    return { kind: 'playTime', weight: 3.2 };
+  }
+  if (/(?:^|[^\p{L}])в\s*игре(?:$|[^\p{L}])/iu.test(norm)) {
+    return { kind: 'playTime', weight: 1.8 };
+  }
+  if (/(?:^|[^\p{L}])(?:сброс|с6рос|c6poc|reset)(?:$|[^\p{L}])/iu.test(norm)) {
     return { kind: 'resetBtn', weight: 2.6 };
   }
-  if (/(?:^|[^\p{L}])(?:отчет|report)(?:$|[^\p{L}])/iu.test(norm)) return { kind: 'reportWord', weight: 2.2 };
-  if (/(?:^|[^\p{L}])(?:опыт|exp)(?:$|[^\p{L}])/iu.test(norm)) return { kind: 'exp', weight: 2.2 };
-  if (/(?:^|[^\p{L}])(?:адены|адена|аден|adena)(?:$|[^\p{L}])/iu.test(norm)) return { kind: 'adena', weight: 2.2 };
-  if (/трофе[йия]?|\btroph/iu.test(norm)) return { kind: 'trophies', weight: 2.2 };
-  if (/^персонаж|^character/iu.test(norm)) return { kind: 'chars', weight: 1.0 };
+  if (/(?:^|[^\p{L}])(?:отч[её]т|report)(?:$|[^\p{L}])/iu.test(norm)) {
+    return { kind: 'reportWord', weight: 2.2 };
+  }
+  if (/(?:^|[^\p{L}])(?:опыт|exp)(?:$|[^\p{L}])/iu.test(norm)) {
+    return { kind: 'exp', weight: 2.2 };
+  }
+  if (/(?:^|[^\p{L}])(?:адены|адена|аден|адеч|adena)(?:$|[^\p{L}])/iu.test(norm)) {
+    return { kind: 'adena', weight: 2.2 };
+  }
+  if (/трофе[йия]?|\btroph/iu.test(norm)) {
+    return { kind: 'trophies', weight: 2.2 };
+  }
+  if (/^персонаж|^character/iu.test(norm)) {
+    return { kind: 'chars', weight: 1.0 };
+  }
   return null;
 }
 
@@ -454,9 +471,9 @@ export function detectZonesFromOcrLines(
     if (seed.kind === 'chars') continue;
     const cluster = reportAnchors.filter(
       (a) =>
-        Math.abs(a.cx - seed.cx) <= 0.11 &&
-        a.cy >= seed.cy - 0.16 &&
-        a.cy <= seed.cy + 0.28,
+        Math.abs(a.cx - seed.cx) <= 0.12 &&
+        a.cy >= seed.cy - 0.20 &&
+        a.cy <= seed.cy + 0.36,
     );
     const distinctKinds = new Set<ReportAnchorKind>();
     let score = 0;
@@ -512,8 +529,8 @@ export function detectZonesFromOcrLines(
     if (y1 - y0 < Math.max(0.16, lh * 11)) {
       y1 = y0 + Math.max(0.16, lh * 11);
     }
-    if (y1 - y0 > 0.36) {
-      y1 = y0 + 0.36;
+    if (y1 - y0 > 0.45) {
+      y1 = y0 + 0.45;
     }
 
     reportRect = clampRect(cx - cappedHalfW, y0, cx + cappedHalfW, y1);
@@ -531,7 +548,11 @@ export function detectZonesFromOcrLines(
   });
   const qtyHeaders = lines.filter((l) => {
     const n = normalizeAnchorText(l.text);
-    return !CHAT_NOISE_RE.test(n) && /(?:кол[\s-]*во|(?:^|[^\p{L}])(?:qty|count)(?:$|[^\p{L}]))/iu.test(n) && n.length <= 20;
+    return (
+      !CHAT_NOISE_RE.test(n) &&
+      /(?:кол[\s—–-]*во|(?:^|[^\p{L}])(?:qty|count)(?:$|[^\p{L}]))/iu.test(n) &&
+      n.length <= 20
+    );
   });
   const closeButtons = lines.filter((l) => {
     const n = normalizeAnchorText(l.text);
@@ -617,6 +638,59 @@ const DETECT_OUTPUT = {
   blocks: true,
 } as const;
 
+function renderInvertedGrayPng(
+  invertedLuma: Uint8Array,
+  width: number,
+  height: number,
+  center: number,
+  contrast: number,
+): string {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+    const imageData = ctx.createImageData(width, height);
+    const data = imageData.data;
+    for (let i = 0, p = 0; i < invertedLuma.length; i += 1, p += 4) {
+      const lum = (invertedLuma[i] - center) * contrast + center;
+      const clamped = lum <= 0 ? 0 : lum >= 255 ? 255 : Math.round(lum);
+      data[p] = clamped;
+      data[p + 1] = clamped;
+      data[p + 2] = clamped;
+      data[p + 3] = 255;
+    }
+    ctx.putImageData(imageData, 0, 0);
+    return canvas.toDataURL('image/png');
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+function extractOcrLines(
+  res: { data?: { blocks?: Array<{ paragraphs?: Array<{ lines?: Array<{ bbox?: { x0: number; y0: number; x1: number; y1: number }; text?: string }> }> }> | null } } | null | undefined,
+): OcrLineCandidate[] {
+  const lines: OcrLineCandidate[] = [];
+  const blocks = res?.data?.blocks ?? [];
+  for (const block of blocks) {
+    for (const paragraph of block.paragraphs ?? []) {
+      for (const line of paragraph.lines ?? []) {
+        if (!line.bbox || !line.text) continue;
+        lines.push({
+          text: line.text,
+          x0: line.bbox.x0,
+          y0: line.bbox.y0,
+          x1: line.bbox.x1,
+          y1: line.bbox.y1,
+        });
+      }
+    }
+  }
+  return lines;
+}
+
 export async function detectFarmReportZones(
   source: string | HTMLVideoElement,
 ): Promise<DetectedFarmZones> {
@@ -641,15 +715,21 @@ export async function detectFarmReportZones(
     return { foundReport: false, foundItems: false, reportRect: null, itemsRect: null };
   }
 
-  // Downscale gently to max 1600px wide for fast sparse OCR with low RAM footprint
-  const scale = Math.min(1, 1600 / naturalW);
+  // Keep 1080p frames pixel-crisp (1.0x), cap huge 2K/4K frames at 2200px, and gently upscale small windows
+  // so Lineage 2's thin ~11px Cyrillic bitmap fonts stay legible for sparse full-frame OCR.
+  const scale =
+    naturalW < 1500
+      ? Math.min(1.5, 1720 / naturalW)
+      : naturalW > 2200
+        ? 2200 / naturalW
+        : 1;
   const dstW = Math.max(100, Math.round(naturalW * scale));
   const dstH = Math.max(100, Math.round(naturalH * scale));
 
   const canvas = document.createElement('canvas');
   canvas.width = dstW;
   canvas.height = dstH;
-  let preparedPng = '';
+  let invertedLuma: Uint8Array | null = null;
   try {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) {
@@ -661,18 +741,11 @@ export async function detectFarmReportZones(
 
     const imageData = ctx.getImageData(0, 0, dstW, dstH);
     const data = imageData.data;
-    for (let i = 0; i < data.length; i += 4) {
-      // Invert dark L2 panels and gently boost contrast for crisp text anchors
-      let lum = 255 - (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
-      lum = (lum - 140) * 1.45 + 140;
-      const clamped = Math.max(0, Math.min(255, Math.round(lum)));
-      data[i] = clamped;
-      data[i + 1] = clamped;
-      data[i + 2] = clamped;
-      data[i + 3] = 255;
+    const gray = new Uint8Array(dstW * dstH);
+    for (let i = 0, p = 0; i < gray.length; i += 1, p += 4) {
+      gray[i] = Math.round(255 - (0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]));
     }
-    ctx.putImageData(imageData, 0, 0);
-    preparedPng = canvas.toDataURL('image/png');
+    invertedLuma = gray;
   } finally {
     canvas.width = 0;
     canvas.height = 0;
@@ -680,52 +753,50 @@ export async function detectFarmReportZones(
   }
 
   return enqueueOcrTask(async (epoch) => {
-    if (!preparedPng || epoch !== workerEpoch) {
-      return { foundReport: false, foundItems: false, reportRect: null, itemsRect: null };
-    }
-    if (cachedWorker && workerCallCount >= WORKER_MAX_CALLS_BEFORE_RECYCLE) {
-      const old = cachedWorker;
-      cachedWorker = null;
-      workerInitPromise = null;
-      workerCallCount = 0;
-      lastPsm = null;
-      await old.terminate().catch(() => undefined);
-    }
-
-    const worker = await getFarmOcrWorker(epoch);
-    if (epoch !== workerEpoch) {
-      return { foundReport: false, foundItems: false, reportRect: null, itemsRect: null };
-    }
-
-    if (lastPsm !== 'sparse') {
-      await worker.setParameters({ tessedit_pageseg_mode: '11' as never });
-      lastPsm = 'sparse';
-    }
-
-    workerCallCount += 1;
-    const res = await worker.recognize(preparedPng, {}, DETECT_OUTPUT);
-    if (epoch !== workerEpoch) {
-      return { foundReport: false, foundItems: false, reportRect: null, itemsRect: null };
-    }
-
-    const lines: OcrLineCandidate[] = [];
-    const blocks = res?.data?.blocks ?? [];
-    for (const block of blocks) {
-      for (const paragraph of block.paragraphs ?? []) {
-        for (const line of paragraph.lines ?? []) {
-          if (!line.bbox || !line.text) continue;
-          lines.push({
-            text: line.text,
-            x0: line.bbox.x0,
-            y0: line.bbox.y0,
-            x1: line.bbox.x1,
-            y1: line.bbox.y1,
-          });
-        }
+    try {
+      if (!invertedLuma || epoch !== workerEpoch) {
+        return { foundReport: false, foundItems: false, reportRect: null, itemsRect: null };
       }
-    }
+      if (cachedWorker && workerCallCount >= WORKER_MAX_CALLS_BEFORE_RECYCLE) {
+        const old = cachedWorker;
+        cachedWorker = null;
+        workerInitPromise = null;
+        workerCallCount = 0;
+        lastPsm = null;
+        await old.terminate().catch(() => undefined);
+      }
 
-    return detectZonesFromOcrLines(lines, dstW, dstH);
+      const worker = await getFarmOcrWorker(epoch);
+      if (epoch !== workerEpoch) {
+        return { foundReport: false, foundItems: false, reportRect: null, itemsRect: null };
+      }
+
+      if (lastPsm !== 'sparse') {
+        await worker.setParameters({ tessedit_pageseg_mode: '11' as never });
+        lastPsm = 'sparse';
+      }
+
+      // Pass 1: tuned for dark brown L2 UI panels at native crisp resolution
+      const pass1Png = renderInvertedGrayPng(invertedLuma, dstW, dstH, 165, 1.75);
+      workerCallCount += 1;
+      const res1 = await worker.recognize(pass1Png, {}, DETECT_OUTPUT);
+      if (epoch !== workerEpoch) {
+        return { foundReport: false, foundItems: false, reportRect: null, itemsRect: null };
+      }
+      const det1 = detectZonesFromOcrLines(extractOcrLines(res1), dstW, dstH);
+      if (det1.foundReport) return det1;
+
+      // Pass 2 fallback: stronger contrast threshold for dimmer text or semi-transparent panels over bright scenes
+      const pass2Png = renderInvertedGrayPng(invertedLuma, dstW, dstH, 190, 2.1);
+      workerCallCount += 1;
+      const res2 = await worker.recognize(pass2Png, {}, DETECT_OUTPUT);
+      if (epoch !== workerEpoch) {
+        return { foundReport: false, foundItems: false, reportRect: null, itemsRect: null };
+      }
+      return detectZonesFromOcrLines(extractOcrLines(res2), dstW, dstH);
+    } finally {
+      invertedLuma = null;
+    }
   });
 }
 
