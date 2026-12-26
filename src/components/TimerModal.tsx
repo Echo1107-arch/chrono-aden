@@ -335,10 +335,18 @@ export function TimerModal({
         return;
       }
       const cleaned = normalizeWeeklySlots(weeklySlots);
+      const existingSchedule = editingTimer?.weeklySchedule ?? initialDraft?.weeklySchedule;
       finalWeeklySchedule = {
         slots: cleaned,
         timezoneMode: weeklySourceTz === 'local' ? 'local' : 'server',
         sourceTimezone: weeklySourceTz,
+        ...(existingSchedule?.intervalWeeks && existingSchedule.intervalWeeks > 1
+          ? { intervalWeeks: existingSchedule.intervalWeeks }
+          : {}),
+        ...(existingSchedule?.anchorDate ? { anchorDate: existingSchedule.anchorDate } : {}),
+        ...(existingSchedule?.skipRanges && existingSchedule.skipRanges.length > 0
+          ? { skipRanges: existingSchedule.skipRanges.map((r) => ({ ...r })) }
+          : {}),
       };
       const nextMs = getNextWeeklyOccurrenceMs(
         finalWeeklySchedule,

@@ -23,13 +23,14 @@ import type {
 import { createId } from './format';
 import type { ExportedCustomAudio } from './customAudioDb';
 import {
+  cloneWeeklySchedule,
   getNextTopOfHourMs,
   getNextWeeklyOccurrenceMs,
   normalizeWeeklySlots,
 } from './schedule';
 
 const STORAGE_KEY = 'aden_chronometer_v1';
-export const CURRENT_DATA_VERSION = 3;
+export const CURRENT_DATA_VERSION = 4;
 export const DEFAULT_LOGIN_URL = 'https://arcaneworld.net/login';
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -66,6 +67,7 @@ export const DEMO_TIMER_IDS = [
   'aw-maintenance-restart',
   'aw-olympiad',
   'aw-siege',
+  'aw-fafurion',
   'aw-valakas',
   'aw-snowball-alpaca',
 ] as const;
@@ -169,13 +171,7 @@ export function createStarterData(): AppDataState {
         repeatMode: tpl.repeatMode,
         repeatIntervalSec: tpl.repeatIntervalSec,
         ...(isTopOfHour ? { alignToTopOfHour: true } : {}),
-        weeklySchedule: tpl.weeklySchedule
-          ? {
-              slots: [...tpl.weeklySchedule.slots],
-              timezoneMode: 'server',
-              sourceTimezone: tpl.weeklySchedule.sourceTimezone ?? 'utc+3',
-            }
-          : undefined,
+        weeklySchedule: cloneWeeklySchedule(tpl.weeklySchedule, 'utc+3'),
         leadAlertMinutes: [...tpl.leadAlertMinutes],
         soundPreset: tpl.recommendedSound,
         alertEnabled: true,
@@ -203,15 +199,7 @@ export function cloneDefaultTemplates(): EventTemplate[] {
   return EVENT_TEMPLATES.map((tpl) => ({
     ...tpl,
     leadAlertMinutes: [...tpl.leadAlertMinutes],
-    weeklySchedule: tpl.weeklySchedule
-      ? {
-          slots: tpl.weeklySchedule.slots.map((s) => ({ ...s })),
-          timezoneMode: tpl.weeklySchedule.timezoneMode,
-          ...(tpl.weeklySchedule.sourceTimezone
-            ? { sourceTimezone: tpl.weeklySchedule.sourceTimezone }
-            : {}),
-        }
-      : undefined,
+    weeklySchedule: cloneWeeklySchedule(tpl.weeklySchedule),
   }));
 }
 
@@ -303,9 +291,10 @@ export function saveLocalData(state: AppDataState, syncDesktop = true): void {
   }
 }
 
-const EVENT_GROUP_LABEL_RE = /(?:межсерверные|внутрисерверные)\s+(?:pvp[\s-]*)?ивенты\s*[:\-–—]?\s*/gi;
+export const EVENT_GROUP_LABEL_RE =
+  /(?:(?:межсерверные|внутрисерверные)\s+(?:pvp[\s-]*)?ивенты|эпические\s+драконы[\s-]+боссы)\s*[:\-–—]?\s*/gi;
 
-function stripEventGroupLabel(text: string): string {
+export function stripEventGroupLabel(text: string): string {
   const cleaned = text.replace(EVENT_GROUP_LABEL_RE, '').replace(/\s{2,}/g, ' ').trim();
   return cleaned || text.trim();
 }
@@ -325,8 +314,54 @@ function isThreeOneLeadEvent(id: string | undefined, cleanTitle: string): boolea
   return LEAD_3_1_TITLE_RE.test(cleanTitle);
 }
 
+const ISO_DATE_CHECK_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function sanitizeScheduleExtras(rawSchedule: WeeklySchedule | undefined): Pick<
+  WeeklySchedule,
+  'intervalWeeks' | 'anchorDate' | 'skipRanges'
+> {
+  if (!rawSchedule) return {};
+  const intervalWeeks =
+    typeof rawSchedule.intervalWeeks === 'number' &&
+    Number.isFinite(rawSchedule.intervalWeeks) &&
+    rawSchedule.intervalWeeks > 1
+      ? Math.min(52, Math.round(rawSchedule.intervalWeeks))
+      : undefined;
+  const anchorDate =
+    typeof rawSchedule.anchorDate === 'string' && ISO_DATE_CHECK_RE.test(rawSchedule.anchorDate)
+      ? rawSchedule.anchorDate
+      : undefined;
+  const skipRanges = Array.isArray(rawSchedule.skipRanges)
+    ? rawSchedule.skipRanges
+        .filter(
+          (r) =>
+            r &&
+            typeof r === 'object' &&
+            typeof r.startDate === 'string' &&
+            ISO_DATE_CHECK_RE.test(r.startDate) &&
+            typeof r.endDate === 'string' &&
+            ISO_DATE_CHECK_RE.test(r.endDate) &&
+            r.endDate >= r.startDate,
+        )
+        .slice(0, 20)
+        .map((r) => ({
+          startDate: r.startDate,
+          endDate: r.endDate,
+          ...(typeof r.reason === 'string' && r.reason.trim()
+            ? { reason: stripEventGroupLabel(r.reason).slice(0, 120) }
+            : {}),
+        }))
+    : undefined;
+  return {
+    ...(intervalWeeks ? { intervalWeeks } : {}),
+    ...(anchorDate ? { anchorDate } : {}),
+    ...(skipRanges && skipRanges.length > 0 ? { skipRanges } : {}),
+  };
+}
+
 function sanitizeState(raw: Partial<AppDataState>): AppDataState {
   const shouldMigrateLeadAlertsV3 = typeof raw.version !== 'number' || raw.version < 3;
+  const shouldMigrateScheduleV4 = typeof raw.version !== 'number' || raw.version < 4;
   const settings: AppSettings = {
     globalVolume:
       typeof raw.settings?.globalVolume === 'number'
@@ -557,6 +592,11 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
 
   const validCharIds = new Set(characters.map((c) => c.id));
 
+  const awById = new Map(ARCANEWORLD_EVENT_TEMPLATES.map((t) => [t.id, t]));
+  const awByCleanTitle = new Map(
+    ARCANEWORLD_EVENT_TEMPLATES.map((t) => [stripEventGroupLabel(t.title).toLowerCase(), t]),
+  );
+
   const timers: TimerItem[] = Array.isArray(raw.timers)
     ? raw.timers
         .filter((t): t is TimerItem => Boolean(t && typeof t.title === 'string'))
@@ -570,7 +610,7 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
                 (typeof t.id === 'string' &&
                   (t.id.startsWith('tmr_aw-') || t.id.startsWith('aw-'))) ||
                 (typeof t.notes === 'string' &&
-                  (t.notes.includes('ArcaneWorld') || t.notes.includes('GMT+3')));
+                  (t.notes.includes('ArcaneWorld') || t.notes.includes('GMT+3') || t.notes.includes('UTC+03:00')));
               const sourceTz =
                 tzMode === 'local'
                   ? 'local'
@@ -584,10 +624,42 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
                 slots: cleaned,
                 timezoneMode: tzMode,
                 sourceTimezone: sourceTz,
+                ...sanitizeScheduleExtras(t.weeklySchedule),
               };
             }
           }
-          const weeklyRepeat = t.repeatMode === 'weekly_schedule' && weeklySchedule;
+
+          const cleanTimerTitle = stripEventGroupLabel(t.title).slice(0, 80);
+          const baseTimerId = typeof t.id === 'string' && t.id.startsWith('tmr_') ? t.id.slice(4) : t.id;
+          const matchedAwTpl =
+            (typeof baseTimerId === 'string' ? awById.get(baseTimerId) : undefined) ??
+            awByCleanTitle.get(cleanTimerTitle.toLowerCase());
+
+          let timerNotes = typeof t.notes === 'string' ? stripEventGroupLabel(t.notes).slice(0, 300) : '';
+          if (shouldMigrateScheduleV4 && matchedAwTpl?.weeklySchedule) {
+            if (matchedAwTpl.id === 'aw-siege') {
+              weeklySchedule = cloneWeeklySchedule(matchedAwTpl.weeklySchedule, 'utc+3');
+              timerNotes = matchedAwTpl.description;
+            } else if (weeklySchedule && matchedAwTpl.weeklySchedule.skipRanges?.length) {
+              const existingKeys = new Set(
+                (weeklySchedule.skipRanges ?? []).map((r) => `${r.startDate}_${r.endDate}`),
+              );
+              const mergedSkips = [...(weeklySchedule.skipRanges ?? [])];
+              for (const sr of matchedAwTpl.weeklySchedule.skipRanges) {
+                const key = `${sr.startDate}_${sr.endDate}`;
+                if (!existingKeys.has(key)) {
+                  mergedSkips.push({ ...sr });
+                  existingKeys.add(key);
+                }
+              }
+              weeklySchedule = { ...weeklySchedule, skipRanges: mergedSkips };
+              timerNotes = matchedAwTpl.description;
+            }
+          }
+
+          const weeklyRepeat =
+            (t.repeatMode === 'weekly_schedule' || (shouldMigrateScheduleV4 && matchedAwTpl?.id === 'aw-siege')) &&
+            weeklySchedule;
           const isAlpacaTimer =
             (typeof t.id === 'string' && t.id.includes('aw-snowball-alpaca')) ||
             /снежн\S*\s+альпак/i.test(t.title);
@@ -612,7 +684,6 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
             typeof t.serverId === 'string' && serverMap.has(t.serverId)
               ? t.serverId
               : fallbackServerId;
-          const cleanTimerTitle = stripEventGroupLabel(t.title).slice(0, 80);
           return {
             id: typeof t.id === 'string' && t.id ? t.id : createId('tmr'),
             serverId: resolvedTimerServerId,
@@ -629,7 +700,7 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
                 : typeof t.durationSec === 'number'
                   ? Math.max(0, t.durationSec)
                   : 3600,
-            repeatMode: t.repeatMode || 'none',
+            repeatMode: weeklyRepeat ? 'weekly_schedule' : t.repeatMode || 'none',
             repeatIntervalSec: typeof t.repeatIntervalSec === 'number' ? Math.max(0, t.repeatIntervalSec) : 0,
             ...(alignToTopOfHour ? { alignToTopOfHour: true } : {}),
             weeklySchedule,
@@ -643,11 +714,54 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
             alertEnabled: typeof t.alertEnabled === 'boolean' ? t.alertEnabled : true,
             status: t.status === 'paused' || t.status === 'completed' ? t.status : 'active',
             pausedRemainingSec: typeof t.pausedRemainingSec === 'number' ? Math.max(0, t.pausedRemainingSec) : 0,
-            notes: typeof t.notes === 'string' ? t.notes.slice(0, 300) : '',
+            notes: timerNotes,
             createdAtMs: typeof t.createdAtMs === 'number' ? t.createdAtMs : Date.now(),
           };
         })
     : [];
+
+  // Auto-add Фафурион timer once during v4 migration for existing ArcaneWorld servers
+  if (shouldMigrateScheduleV4) {
+    const fafurionTpl = awById.get('aw-fafurion');
+    if (fafurionTpl?.weeklySchedule) {
+      const now = Date.now();
+      for (const srv of servers) {
+        const srvTimers = timers.filter((tm) => tm.serverId === srv.id);
+        const hasAwEvents = srvTimers.some(
+          (tm) =>
+            tm.id.startsWith('tmr_aw-') ||
+            /^(?:осады|валакас|захват\s+флага|катакомбы)$/i.test(tm.title),
+        );
+        const hasFafurion = srvTimers.some(
+          (tm) => tm.id === 'tmr_aw-fafurion' || /фафурион/i.test(tm.title),
+        );
+        if (hasAwEvents && !hasFafurion) {
+          const cloned = cloneWeeklySchedule(fafurionTpl.weeklySchedule, 'utc+3');
+          const nextMs = getNextWeeklyOccurrenceMs(cloned, now, 'utc+3') ?? now + 86400 * 1000;
+          timers.push({
+            id: `tmr_aw-fafurion_${srv.id}`,
+            serverId: srv.id,
+            title: fafurionTpl.title,
+            category: fafurionTpl.category,
+            scope: 'global',
+            characterIds: [],
+            targetTimeMs: nextMs,
+            durationSec: Math.max(60, Math.round((nextMs - now) / 1000)),
+            repeatMode: 'weekly_schedule',
+            repeatIntervalSec: 0,
+            weeklySchedule: cloned,
+            leadAlertMinutes: [...fafurionTpl.leadAlertMinutes],
+            soundPreset: fafurionTpl.recommendedSound,
+            alertEnabled: true,
+            status: 'active',
+            pausedRemainingSec: 0,
+            notes: fafurionTpl.description,
+            createdAtMs: now,
+          });
+        }
+      }
+    }
+  }
 
   const templates: EventTemplate[] = Array.isArray(raw.templates)
     ? raw.templates
@@ -664,7 +778,7 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
                 (typeof tpl.id === 'string' &&
                   (tpl.id.startsWith('aw-') || tpl.id === 'tpl-daily-reset')) ||
                 (typeof tpl.description === 'string' &&
-                  (tpl.description.includes('ArcaneWorld') || tpl.description.includes('GMT+3')));
+                  (tpl.description.includes('ArcaneWorld') || tpl.description.includes('GMT+3') || tpl.description.includes('UTC+03:00')));
               const sourceTz =
                 tzMode === 'local'
                   ? 'local'
@@ -678,10 +792,40 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
                 slots: cleaned,
                 timezoneMode: tzMode,
                 sourceTimezone: sourceTz,
+                ...sanitizeScheduleExtras(tpl.weeklySchedule),
               };
             }
           }
           const cleanTplTitle = stripEventGroupLabel(tpl.title).slice(0, 80);
+          const matchedAwTpl =
+            (typeof tpl.id === 'string' ? awById.get(tpl.id) : undefined) ??
+            awByCleanTitle.get(cleanTplTitle.toLowerCase());
+          let tplDesc =
+            typeof tpl.description === 'string'
+              ? stripEventGroupLabel(tpl.description).slice(0, 300)
+              : '';
+
+          if (shouldMigrateScheduleV4 && matchedAwTpl?.weeklySchedule) {
+            if (matchedAwTpl.id === 'aw-siege') {
+              weeklySchedule = cloneWeeklySchedule(matchedAwTpl.weeklySchedule, 'utc+3');
+              tplDesc = matchedAwTpl.description;
+            } else if (weeklySchedule && matchedAwTpl.weeklySchedule.skipRanges?.length) {
+              const existingKeys = new Set(
+                (weeklySchedule.skipRanges ?? []).map((r) => `${r.startDate}_${r.endDate}`),
+              );
+              const mergedSkips = [...(weeklySchedule.skipRanges ?? [])];
+              for (const sr of matchedAwTpl.weeklySchedule.skipRanges) {
+                const key = `${sr.startDate}_${sr.endDate}`;
+                if (!existingKeys.has(key)) {
+                  mergedSkips.push({ ...sr });
+                  existingKeys.add(key);
+                }
+              }
+              weeklySchedule = { ...weeklySchedule, skipRanges: mergedSkips };
+              tplDesc = matchedAwTpl.description;
+            }
+          }
+
           return {
             id: typeof tpl.id === 'string' && tpl.id ? tpl.id : createId('tpl'),
             ...(typeof tpl.serverId === 'string' && serverMap.has(tpl.serverId)
@@ -720,14 +864,29 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
               typeof tpl.recommendedSound === 'string'
                 ? tpl.recommendedSound
                 : 'chime',
-            description:
-              typeof tpl.description === 'string'
-                ? tpl.description.slice(0, 300)
-                : '',
+            description: tplDesc,
             ...(tpl.hidden === true ? { hidden: true } : {}),
           };
         })
     : cloneDefaultTemplates();
+
+  // Ensure aw-fafurion template exists after v4 migration
+  if (shouldMigrateScheduleV4 && !templates.some((tpl) => tpl.id === 'aw-fafurion')) {
+    const fafurionTpl = awById.get('aw-fafurion');
+    if (fafurionTpl) {
+      const valakasIdx = templates.findIndex((tpl) => tpl.id === 'aw-valakas');
+      const clonedTpl: EventTemplate = {
+        ...fafurionTpl,
+        leadAlertMinutes: [...fafurionTpl.leadAlertMinutes],
+        weeklySchedule: cloneWeeklySchedule(fafurionTpl.weeklySchedule, 'utc+3'),
+      };
+      if (valakasIdx >= 0) {
+        templates.splice(valakasIdx, 0, clonedTpl);
+      } else {
+        templates.push(clonedTpl);
+      }
+    }
+  }
 
   const alertLogs: AlertLogEntry[] = Array.isArray(raw.alertLogs)
     ? raw.alertLogs.slice(0, 100).map((log) => ({
@@ -772,6 +931,7 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
             Number.isFinite(raw.farmConfig.defaultDurationMin)
               ? Math.max(1, Math.min(720, Math.round(raw.farmConfig.defaultDurationMin)))
               : 10,
+          unlimitedDuration: Boolean(raw.farmConfig.unlimitedDuration),
         }
       : undefined;
 

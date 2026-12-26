@@ -266,12 +266,39 @@ function cropRowIconDataUrl(
   }
 }
 
+function estimateMedianLuminance(data: Uint8ClampedArray): number {
+  const hist = new Uint32Array(256);
+  const step = Math.max(4, Math.floor(data.length / 16000) * 4);
+  let total = 0;
+  for (let i = 0; i < data.length; i += step) {
+    const lum = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+    hist[lum <= 0 ? 0 : lum >= 255 ? 255 : lum] += 1;
+    total += 1;
+  }
+  if (total === 0) return 128;
+  const target = total >> 1;
+  let acc = 0;
+  for (let v = 0; v < 256; v += 1) {
+    acc += hist[v];
+    if (acc >= target) return v;
+  }
+  return 128;
+}
+
+interface PreprocessOptions {
+  invertDarkBg?: boolean;
+  contrastBoost?: number;
+  trimLeadingIconColumn?: boolean;
+  /** Tune scaling & adaptive contrast for L2's small 8px "Опыт / 1,198,043 Exp" report text. */
+  reportPass?: 'primary' | 'strong';
+}
+
 function preprocessSourceRect(
   source: CanvasImageSource,
   naturalWidth: number,
   naturalHeight: number,
   rect: NormalizedRect | null,
-  options?: { invertDarkBg?: boolean; contrastBoost?: number; trimLeadingIconColumn?: boolean },
+  options?: PreprocessOptions,
 ): string {
   const safeRect = rect ?? { x: 0, y: 0, w: 1, h: 1 };
   const srcX = Math.max(0, Math.round(safeRect.x * naturalWidth));
@@ -279,9 +306,21 @@ function preprocessSourceRect(
   const srcW = Math.max(10, Math.min(naturalWidth - srcX, Math.round(safeRect.w * naturalWidth)));
   const srcH = Math.max(10, Math.min(naturalHeight - srcY, Math.round(safeRect.h * naturalHeight)));
 
-  // Moderate upscale capped at 1200px per side keeps glyphs sharp without ballooning WASM RAM
-  const baseScale = srcW < 300 ? 2 : srcW < 600 ? 1.5 : 1;
-  const maxDimScale = Math.min(1, 1200 / Math.max(srcW * baseScale, srcH * baseScale));
+  const isReport = Boolean(options?.reportPass);
+  // Report panel's "Опыт" / "1,198,043 Exp" is ~8px tall; 3x upscale puts it right in LSTM's sweet spot.
+  const baseScale = isReport
+    ? srcW < 340
+      ? 3
+      : srcW < 600
+        ? 2
+        : 1.25
+    : srcW < 300
+      ? 2
+      : srcW < 600
+        ? 1.5
+        : 1;
+  const maxSide = isReport ? 1400 : 1200;
+  const maxDimScale = Math.min(1, maxSide / Math.max(srcW * baseScale, srcH * baseScale));
   const scale = Math.max(0.5, baseScale * maxDimScale);
   const dstW = Math.max(10, Math.round(srcW * scale));
   const dstH = Math.max(10, Math.round(srcH * scale));
@@ -300,22 +339,31 @@ function preprocessSourceRect(
     const imageData = ctx.getImageData(0, 0, dstW, dstH);
     const data = imageData.data;
     const invert = options?.invertDarkBg ?? true;
-    const contrast = options?.contrastBoost ?? 1.55;
 
     // Mask out L2's left item-icon column before inversion so icons aren't read as leading glyphs
     const iconCutX = options?.trimLeadingIconColumn
       ? (detectIconColumnBounds(data, dstW, dstH, scale)?.maskEndX ?? 0)
       : 0;
 
-    // Estimate average luminance to only invert truly dark L2 UI panels
-    let lumSum = 0;
-    const sampleStep = Math.max(4, Math.floor(data.length / 8000) * 4);
-    let samples = 0;
-    for (let i = 0; i < data.length; i += sampleStep) {
-      lumSum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-      samples += 1;
+    // Median luminance accurately captures the flat dark-brown L2 panel background
+    const medianBgLum = estimateMedianLuminance(data);
+    const shouldInvert = invert && medianBgLum < 130;
+
+    let pivot = 145;
+    let contrast = options?.contrastBoost ?? 1.55;
+    if (options?.reportPass && shouldInvert) {
+      const bgInv = 255 - medianBgLum;
+      if (options.reportPass === 'strong') {
+        pivot = Math.max(95, Math.min(205, bgInv - 40));
+        contrast = 2.8;
+      } else {
+        pivot = Math.max(90, Math.min(195, bgInv - 58));
+        contrast = 2.25;
+      }
+    } else if (options?.reportPass) {
+      pivot = options.reportPass === 'strong' ? 165 : 150;
+      contrast = options.reportPass === 'strong' ? 2.4 : 2.0;
     }
-    const shouldInvert = invert && samples > 0 && lumSum / samples < 130;
 
     for (let y = 0; y < dstH; y += 1) {
       const rowOff = y * dstW * 4;
@@ -332,8 +380,8 @@ function preprocessSourceRect(
         if (shouldInvert) {
           lum = 255 - lum;
         }
-        lum = (lum - 145) * contrast + 145;
-        const clamped = Math.max(0, Math.min(255, Math.round(lum)));
+        lum = (lum - pivot) * contrast + pivot;
+        const clamped = lum <= 0 ? 0 : lum >= 255 ? 255 : Math.round(lum);
         data[i] = clamped;
         data[i + 1] = clamped;
         data[i + 2] = clamped;
@@ -584,6 +632,57 @@ export async function recognizeItemsWithIconsFromDataUrl(
   return enqueueOcrTask((epoch) => recognizeItemsCaptureWithIcons(capture, epoch));
 }
 
+function mergeReportOcrTexts(primaryText: string, secondaryText: string): string {
+  const p1 = parseGameReportText(primaryText);
+  const p2 = parseGameReportText(secondaryText);
+  const exp = p1.exp ?? p2.exp;
+  const adena = p1.adena ?? p2.adena;
+  const trophies = p1.trophiesCount ?? p2.trophiesCount;
+  const mins = p1.playTimeMinutes ?? p2.playTimeMinutes;
+  const out: string[] = [];
+  if (exp !== null) out.push(`Опыт\n${exp} Exp`);
+  if (adena !== null) out.push(`Адены\n${adena} аден`);
+  if (trophies !== null) out.push(`Трофеи\n${trophies} шт.`);
+  if (mins !== null) out.push(`Общее время в игре\n${mins} мин.`);
+  return out.length > 0 ? out.join('\n') : primaryText;
+}
+
+async function recognizeReportWithFallback(
+  primaryPng: string,
+  strongPng: string,
+  epoch: number,
+): Promise<string> {
+  if (!primaryPng) return '';
+  const text1 = await recognizePreparedPng(primaryPng, 'block', epoch);
+  if (epoch !== workerEpoch) return '';
+  if (parseGameReportText(text1).exp !== null || !strongPng) {
+    return text1;
+  }
+  const text2 = await recognizePreparedPng(strongPng, 'block', epoch);
+  if (epoch !== workerEpoch) return text1;
+  return mergeReportOcrTexts(text1, text2);
+}
+
+export async function recognizeReportTextFromDataUrl(
+  dataUrl: string,
+  rect: NormalizedRect | null = null,
+): Promise<string> {
+  const img = await loadImage(dataUrl);
+  let primaryPng = '';
+  let strongPng = '';
+  try {
+    primaryPng = preprocessSourceRect(img, img.naturalWidth, img.naturalHeight, rect, {
+      reportPass: 'primary',
+    });
+    strongPng = preprocessSourceRect(img, img.naturalWidth, img.naturalHeight, rect, {
+      reportPass: 'strong',
+    });
+  } finally {
+    releaseImage(img);
+  }
+  return enqueueOcrTask((epoch) => recognizeReportWithFallback(primaryPng, strongPng, epoch));
+}
+
 export async function recognizeRegionsFromVideo(
   video: HTMLVideoElement,
   rects: { reportRect?: NormalizedRect | null; itemsRect?: NormalizedRect | null },
@@ -596,16 +695,21 @@ export async function recognizeRegionsFromVideo(
   }
 
   // Snapshot the tiny regions synchronously before awaiting OCR so the frame stays consistent
-  const reportPng =
-    !options?.skipReport && rects.reportRect
-      ? preprocessSourceRect(video, naturalW, naturalH, rects.reportRect)
-      : '';
+  const shouldReadReport = !options?.skipReport && Boolean(rects.reportRect);
+  const reportPrimaryPng = shouldReadReport
+    ? preprocessSourceRect(video, naturalW, naturalH, rects.reportRect!, { reportPass: 'primary' })
+    : '';
+  const reportStrongPng = shouldReadReport
+    ? preprocessSourceRect(video, naturalW, naturalH, rects.reportRect!, { reportPass: 'strong' })
+    : '';
   const itemsCapture = rects.itemsRect
     ? prepareItemsCapture(video, naturalW, naturalH, expandItemsRectForIcons(rects.itemsRect))
     : null;
 
   return enqueueOcrTask(async (epoch) => {
-    const reportText = reportPng ? await recognizePreparedPng(reportPng, 'block', epoch) : '';
+    const reportText = reportPrimaryPng
+      ? await recognizeReportWithFallback(reportPrimaryPng, reportStrongPng, epoch)
+      : '';
     const items = await recognizeItemsCaptureWithIcons(itemsCapture, epoch);
     return { reportText, items };
   });
@@ -617,11 +721,25 @@ export async function recognizeRegionsFromDataUrl(
   options?: { skipReport?: boolean },
 ): Promise<{ reportText: string; items: FarmItemEntry[] }> {
   const img = await loadImage(dataUrl);
-  let reportPng = '';
+  let reportPrimaryPng = '';
+  let reportStrongPng = '';
   let itemsCapture: PreparedItemsCapture | null = null;
   try {
     if (!options?.skipReport && rects.reportRect) {
-      reportPng = preprocessSourceRect(img, img.naturalWidth, img.naturalHeight, rects.reportRect);
+      reportPrimaryPng = preprocessSourceRect(
+        img,
+        img.naturalWidth,
+        img.naturalHeight,
+        rects.reportRect,
+        { reportPass: 'primary' },
+      );
+      reportStrongPng = preprocessSourceRect(
+        img,
+        img.naturalWidth,
+        img.naturalHeight,
+        rects.reportRect,
+        { reportPass: 'strong' },
+      );
     }
     if (rects.itemsRect) {
       itemsCapture = prepareItemsCapture(
@@ -636,7 +754,9 @@ export async function recognizeRegionsFromDataUrl(
   }
 
   return enqueueOcrTask(async (epoch) => {
-    const reportText = reportPng ? await recognizePreparedPng(reportPng, 'block', epoch) : '';
+    const reportText = reportPrimaryPng
+      ? await recognizeReportWithFallback(reportPrimaryPng, reportStrongPng, epoch)
+      : '';
     const items = await recognizeItemsCaptureWithIcons(itemsCapture, epoch);
     return { reportText, items };
   });
@@ -1116,16 +1236,44 @@ function parseIntegerToken(raw: string): number | null {
   return Number.isFinite(num) && num >= 0 ? num : null;
 }
 
+function normalizeDigitLookalikes(text: string): string {
+  // Replace O/o/О/о -> 0 and I/l/| -> 1 only when adjacent to digits or numeric separators
+  // so multi-digit numbers like "1,198,O43" aren't truncated to "1198".
+  let s = text;
+  for (let pass = 0; pass < 2; pass += 1) {
+    s = s
+      .replace(/(?<=[\d,.])[OoОо](?=[\d,.\s]|$)/g, '0')
+      .replace(/(?<=^|[\s,.\d])[OoОо](?=[\d,.])/g, '0')
+      .replace(/(?<=[\d,.])[Il|](?=[\d,.\s]|$)/g, '1')
+      .replace(/(?<=^|[\s,.\d])[Il|](?=[\d,.])/g, '1');
+  }
+  return s;
+}
+
 function extractFirstNumber(text: string): number | null {
-  const match = text.match(/\d[\d,.\s'’\u00A0]*\d|\d+/);
+  const prepared = normalizeDigitLookalikes(text);
+  const match = prepared.match(/\d[\d,.\s'’\u00A0]*\d|\d+/);
   if (!match) return null;
   return parseIntegerToken(match[0]);
 }
+
+const OTHER_REPORT_FIELD_RE =
+  /(?:аден|адеч|adena|трофе|troph|шт\.?|pcs|общ[\p{L}]*\s*врем|врем[\p{L}]*\s*в\s*игр|мин\.?|сброс|с6рос|c6poc|reset|отч[её]т|персонаж)/iu;
+
+const EXP_KEYWORD_RE =
+  /(?:^|[^\p{L}])(?:[оo0]\s*[пnл][ыььийъ][тг]|ольг|[eе][xх][pр]|exp)(?:$|[^\p{L}])/iu;
+
+const EXP_UNIT_RE =
+  /\d[\d,.\s'’\u00A0OoОоIl|]*\s*(?:[eе][xх][pр]|ехр|еxp|exр|eхр|exr)(?:$|[^\p{L}])/iu;
+
+const ADENA_KEYWORD_RE = /(?:^|[^\p{L}])(?:адены|адена|аден|адеч|adena)(?:$|[^\p{L}])/iu;
+const ADENA_UNIT_RE = /[\d,.\sOoОоIl|]+\s*(?:аден|адеч|adena)/iu;
 
 function findNumberAfterKeyword(
   lines: string[],
   keywordRe: RegExp,
   fallbackValueRe?: RegExp,
+  options?: { allowPlainNumberAfterKeyword?: boolean },
 ): number | null {
   for (let i = 0; i < lines.length; i += 1) {
     if (!keywordRe.test(lines[i])) continue;
@@ -1133,11 +1281,22 @@ function findNumberAfterKeyword(
     const sameLineMatch = lines[i].replace(keywordRe, ' ');
     const sameVal = extractFirstNumber(sameLineMatch);
     if (sameVal !== null) return sameVal;
-    // Otherwise check the very next non-empty line (L2 centers label above value!)
-    for (let j = i + 1; j < Math.min(lines.length, i + 3); j += 1) {
-      if (fallbackValueRe && !fallbackValueRe.test(lines[j])) continue;
-      const nextVal = extractFirstNumber(lines[j]);
-      if (nextVal !== null) return nextVal;
+    // Otherwise prefer the unit-confirmed line below (L2 centers label above value)
+    if (fallbackValueRe) {
+      for (let j = i + 1; j < Math.min(lines.length, i + 3); j += 1) {
+        if (!fallbackValueRe.test(lines[j])) continue;
+        const nextVal = extractFirstNumber(lines[j]);
+        if (nextVal !== null) return nextVal;
+      }
+    }
+    // If the trailing unit (e.g. "Exp") was misread as Cyrillic/garbled or dropped,
+    // still accept the standalone number directly underneath the matched label line.
+    if (options?.allowPlainNumberAfterKeyword ?? !fallbackValueRe) {
+      for (let j = i + 1; j < Math.min(lines.length, i + 3); j += 1) {
+        if (OTHER_REPORT_FIELD_RE.test(lines[j])) break;
+        const nextVal = extractFirstNumber(lines[j]);
+        if (nextVal !== null) return nextVal;
+      }
     }
   }
   if (fallbackValueRe) {
@@ -1162,22 +1321,40 @@ export function parseGameReportText(rawText: string): {
     .map((line) => line.replace(/\s+/g, ' ').trim())
     .filter(Boolean);
 
-  const exp = findNumberAfterKeyword(
-    lines,
-    /(?:опыт|exp\b)/i,
-    /[\d,.\s]+\s*exp\b/i,
-  );
+  let exp = findNumberAfterKeyword(lines, EXP_KEYWORD_RE, EXP_UNIT_RE, {
+    allowPlainNumberAfterKeyword: true,
+  });
 
-  const adena = findNumberAfterKeyword(
-    lines,
-    /(?:адены|адена|adena)/i,
-    /[\d,.\s]+\s*(?:аден|adena)/i,
-  );
+  const adena = findNumberAfterKeyword(lines, ADENA_KEYWORD_RE, ADENA_UNIT_RE, {
+    allowPlainNumberAfterKeyword: true,
+  });
+
+  // Positional fallback for L2's fixed report layout ("Опыт" / value is always right above "Адены")
+  if (exp === null) {
+    const adenaIdx = lines.findIndex((l) => ADENA_KEYWORD_RE.test(l) || ADENA_UNIT_RE.test(l));
+    if (adenaIdx > 0) {
+      for (let k = adenaIdx - 1; k >= Math.max(0, adenaIdx - 3); k -= 1) {
+        const candidate = lines[k];
+        if (OTHER_REPORT_FIELD_RE.test(candidate)) continue;
+        // Require the line to be mostly numeric (optional short OCR tail for "Exp")
+        const digitCount = (candidate.match(/\d/g) ?? []).length;
+        if (digitCount === 0) continue;
+        const letterCount = (candidate.replace(/exp|ехр/gi, '').match(/[\p{L}]/gu) ?? []).length;
+        if (letterCount > 5) continue;
+        const val = extractFirstNumber(candidate);
+        if (val !== null) {
+          exp = val;
+          break;
+        }
+      }
+    }
+  }
 
   const trophiesCount = findNumberAfterKeyword(
     lines,
-    /(?:трофе[йия]?|troph)/i,
-    /\d+\s*(?:шт|pcs)/i,
+    /(?:трофе[йия]?|troph)/iu,
+    /\d+\s*(?:шт|pcs)/iu,
+    { allowPlainNumberAfterKeyword: true },
   );
 
   // Parse "0 д. 2 ч. 48 мин." or partial variants like "2 ч. 48 мин." / "48 мин."

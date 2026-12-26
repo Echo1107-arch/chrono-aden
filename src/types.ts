@@ -34,10 +34,19 @@ export interface WeeklySlot {
   time: string; // HH:MM (24h)
 }
 
+export interface ScheduleSkipRange {
+  startDate: string; // YYYY-MM-DD (inclusive, in schedule's effective timezone)
+  endDate: string; // YYYY-MM-DD (inclusive, in schedule's effective timezone)
+  reason?: string;
+}
+
 export interface WeeklySchedule {
   slots: WeeklySlot[];
   timezoneMode: 'server' | 'local';
   sourceTimezone?: string; // Anchored TZ key (e.g. 'utc+3', 'utc+2', 'local') so global dropdown changes never shift existing timers
+  intervalWeeks?: number; // e.g. 2 for biweekly events such as Осады
+  anchorDate?: string; // YYYY-MM-DD date inside an active week (e.g. '2026-12-28')
+  skipRanges?: ScheduleSkipRange[]; // Temporary date-range cancellations (inclusive)
 }
 
 export type TimerStatus = 'active' | 'paused' | 'completed';
@@ -205,6 +214,7 @@ export interface FarmReportConfig {
   mode: FarmSessionMode;
   liveIntervalSec: 5 | 10 | 30 | 60;
   defaultDurationMin: number;
+  unlimitedDuration?: boolean;
 }
 
 export interface AppDataState {

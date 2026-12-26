@@ -1,4 +1,4 @@
-import type { WeeklySchedule, WeeklySlot } from '../types';
+import type { ScheduleSkipRange, WeeklySchedule, WeeklySlot } from '../types';
 
 /** Day indices follow JS Date convention: 0 = Sun, 1 = Mon, ..., 6 = Sat */
 export const WEEKDAYS_MON_FIRST: { value: number; short: string; full: string }[] = [
@@ -241,6 +241,148 @@ export function getNextTopOfHourMs(afterMs: number): number {
   return Math.floor(afterMs / hourMs) * hourMs + hourMs;
 }
 
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+export function formatIsoDate(year: number, month0: number, day: number): string {
+  const d = new Date(Date.UTC(year, month0, day));
+  const yy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function parseIsoDateUtcDay(isoDate: string | undefined): number | null {
+  if (!isoDate) return null;
+  const m = ISO_DATE_RE.exec(isoDate.trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month0 = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const ms = Date.UTC(year, month0, day);
+  if (!Number.isFinite(ms)) return null;
+  return Math.floor(ms / 86400000);
+}
+
+function getMondayUtcDayFromParts(year: number, month0: number, day: number): number {
+  const dt = new Date(Date.UTC(year, month0, day));
+  const dayNum = Math.floor(dt.getTime() / 86400000);
+  const monOffset = (dt.getUTCDay() + 6) % 7; // Mon=0 .. Sun=6
+  return dayNum - monOffset;
+}
+
+export function isWeeklyWeekActive(
+  schedule: WeeklySchedule | undefined,
+  year: number,
+  month0: number,
+  day: number,
+): boolean {
+  const interval = schedule?.intervalWeeks ?? 1;
+  if (!schedule || interval <= 1 || !schedule.anchorDate) return true;
+  const anchorDay = parseIsoDateUtcDay(schedule.anchorDate);
+  if (anchorDay === null) return true;
+  const anchorDt = new Date(anchorDay * 86400000);
+  const anchorMon = getMondayUtcDayFromParts(
+    anchorDt.getUTCFullYear(),
+    anchorDt.getUTCMonth(),
+    anchorDt.getUTCDate(),
+  );
+  const curMon = getMondayUtcDayFromParts(year, month0, day);
+  const diffWeeks = Math.round((curMon - anchorMon) / 7);
+  return ((diffWeeks % interval) + interval) % interval === 0;
+}
+
+export function getMatchingSkipRange(
+  schedule: WeeklySchedule | undefined,
+  isoDate: string,
+): ScheduleSkipRange | null {
+  const ranges = schedule?.skipRanges;
+  if (!ranges || ranges.length === 0) return null;
+  for (const r of ranges) {
+    if (r.startDate && r.endDate && isoDate >= r.startDate && isoDate <= r.endDate) {
+      return r;
+    }
+  }
+  return null;
+}
+
+export function isOccurrenceSkippedByDate(
+  schedule: WeeklySchedule | undefined,
+  year: number,
+  month0: number,
+  day: number,
+): ScheduleSkipRange | null {
+  return getMatchingSkipRange(schedule, formatIsoDate(year, month0, day));
+}
+
+export function cloneWeeklySchedule(
+  schedule: WeeklySchedule | undefined,
+  fallbackTz?: string,
+): WeeklySchedule | undefined {
+  if (!schedule) return undefined;
+  return {
+    slots: schedule.slots.map((s) => ({ ...s })),
+    timezoneMode: schedule.timezoneMode,
+    ...(schedule.timezoneMode === 'local'
+      ? { sourceTimezone: 'local' }
+      : schedule.sourceTimezone || fallbackTz
+        ? { sourceTimezone: schedule.sourceTimezone ?? fallbackTz }
+        : {}),
+    ...(typeof schedule.intervalWeeks === 'number' && schedule.intervalWeeks > 1
+      ? { intervalWeeks: Math.round(schedule.intervalWeeks) }
+      : {}),
+    ...(typeof schedule.anchorDate === 'string' && ISO_DATE_RE.test(schedule.anchorDate)
+      ? { anchorDate: schedule.anchorDate }
+      : {}),
+    ...(Array.isArray(schedule.skipRanges) && schedule.skipRanges.length > 0
+      ? {
+          skipRanges: schedule.skipRanges.map((r) => ({
+            startDate: r.startDate,
+            endDate: r.endDate,
+            ...(r.reason ? { reason: r.reason } : {}),
+          })),
+        }
+      : {}),
+  };
+}
+
+export interface CalendarWeekDay {
+  year: number;
+  month0: number;
+  day: number;
+  weekday: number;
+  isoDate: string;
+}
+
+/** Returns Mon..Sun calendar dates in tzKey for (current week + weekOffset). */
+export function getWeekDaysForOffset(
+  nowMs: number,
+  tzKey: string | undefined,
+  weekOffset: number,
+): CalendarWeekDay[] {
+  const offset = getTimezoneOffsetMinutes(tzKey);
+  const p = getZonedParts(nowMs, offset);
+  const monOffset = (p.weekday + 6) % 7; // Mon=0 .. Sun=6
+  const baseMonStart = new Date(Date.UTC(p.year, p.month0, p.day - monOffset + weekOffset * 7));
+  const days: CalendarWeekDay[] = [];
+  for (let i = 0; i < 7; i += 1) {
+    const dt = new Date(
+      Date.UTC(
+        baseMonStart.getUTCFullYear(),
+        baseMonStart.getUTCMonth(),
+        baseMonStart.getUTCDate() + i,
+      ),
+    );
+    days.push({
+      year: dt.getUTCFullYear(),
+      month0: dt.getUTCMonth(),
+      day: dt.getUTCDate(),
+      weekday: dt.getUTCDay(),
+      isoDate: formatIsoDate(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()),
+    });
+  }
+  return days;
+}
+
 export function getNextWeeklyOccurrenceMs(
   schedule: WeeklySchedule | undefined,
   afterMs: number,
@@ -260,17 +402,9 @@ export function getNextWeeklyOccurrenceMs(
     const parsed = parseTimeHHMM(slot.time);
     if (!parsed) continue;
     let deltaDays = (slot.weekday - baseParts.weekday + 7) % 7;
-    let candidate = zonedWallToEpochMs(
-      baseParts.year,
-      baseParts.month0,
-      baseParts.day + deltaDays,
-      parsed.hour,
-      parsed.minute,
-      offsetMinutes,
-    );
-    if (candidate <= afterMs) {
-      deltaDays += 7;
-      candidate = zonedWallToEpochMs(
+    // Scan up to 80 weeks so biweekly cadences and temporary holiday skips always find the next valid run
+    for (let weekStep = 0; weekStep < 80; weekStep += 1) {
+      const candidate = zonedWallToEpochMs(
         baseParts.year,
         baseParts.month0,
         baseParts.day + deltaDays,
@@ -278,9 +412,19 @@ export function getNextWeeklyOccurrenceMs(
         parsed.minute,
         offsetMinutes,
       );
-    }
-    if (best === null || candidate < best) {
-      best = candidate;
+      if (candidate > afterMs) {
+        const cp = getZonedParts(candidate, offsetMinutes);
+        if (
+          isWeeklyWeekActive(schedule, cp.year, cp.month0, cp.day) &&
+          !isOccurrenceSkippedByDate(schedule, cp.year, cp.month0, cp.day)
+        ) {
+          if (best === null || candidate < best) {
+            best = candidate;
+          }
+          break;
+        }
+      }
+      deltaDays += 7;
     }
   }
 
@@ -360,7 +504,11 @@ export function formatWeeklyScheduleSummary(
     parts.push(`${dayLabel} · ${timesKey}`);
   }
 
-  return parts.join('; ');
+  const baseSummary = parts.join('; ');
+  if (schedule.intervalWeeks && schedule.intervalWeeks > 1) {
+    return `Раз в ${schedule.intervalWeeks} нед. · ${baseSummary}`;
+  }
+  return baseSummary;
 }
 
 export function formatOccurrenceShortRu(

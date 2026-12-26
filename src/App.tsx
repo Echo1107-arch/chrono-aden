@@ -44,6 +44,7 @@ import {
   resolveSoundLabel,
 } from './lib/format';
 import {
+  cloneWeeklySchedule,
   formatClockInTz,
   getLocalTimezoneLabel,
   getNextTopOfHourMs,
@@ -69,6 +70,7 @@ import {
   mergeBackupData,
   mergeCharactersFromBackup,
   saveLocalData,
+  stripEventGroupLabel,
 } from './lib/storage';
 import type {
   ActiveView,
@@ -671,16 +673,7 @@ export default function App() {
         : ARCANEWORLD_EVENT_TEMPLATES;
 
     return selectedTemplates.map((tpl) => {
-      const scheduleWithTz = tpl.weeklySchedule
-        ? {
-            slots: [...tpl.weeklySchedule.slots],
-            timezoneMode: tpl.weeklySchedule.timezoneMode,
-            sourceTimezone:
-              tpl.weeklySchedule.timezoneMode === 'local'
-                ? 'local'
-                : (tpl.weeklySchedule.sourceTimezone ?? 'utc+3'),
-          }
-        : undefined;
+      const scheduleWithTz = cloneWeeklySchedule(tpl.weeklySchedule, 'utc+3');
       const isTopOfHour = Boolean(tpl.alignToTopOfHour && tpl.repeatMode === 'hourly');
       const nextMs =
         getNextWeeklyOccurrenceMs(scheduleWithTz, now, 'utc+3') ??
@@ -688,7 +681,7 @@ export default function App() {
       return {
         id: createId('tmr'),
         serverId,
-        title: tpl.title,
+        title: stripEventGroupLabel(tpl.title),
         category: tpl.category,
         scope: isGlobal ? 'global' : targetCharIds.length > 1 ? 'multi' : 'single',
         characterIds: isGlobal ? [] : targetCharIds,
@@ -820,6 +813,8 @@ export default function App() {
   const handleSaveTimer = (timer: TimerItem) => {
     const normalized: TimerItem = {
       ...timer,
+      title: stripEventGroupLabel(timer.title).slice(0, 80),
+      notes: stripEventGroupLabel(timer.notes).slice(0, 300),
       serverId: timer.serverId ?? activeServer.id,
     };
     setData((prev) => {
@@ -1204,16 +1199,7 @@ export default function App() {
       repeatMode: tpl.repeatMode,
       repeatIntervalSec: tpl.repeatIntervalSec,
       ...(isTopOfHour ? { alignToTopOfHour: true } : {}),
-      weeklySchedule: tpl.weeklySchedule
-        ? {
-            slots: [...tpl.weeklySchedule.slots],
-            timezoneMode: tpl.weeklySchedule.timezoneMode,
-            sourceTimezone:
-              tpl.weeklySchedule.timezoneMode === 'local'
-                ? 'local'
-                : (tpl.weeklySchedule.sourceTimezone ?? activeServer.defaultTimezone),
-          }
-        : undefined,
+      weeklySchedule: cloneWeeklySchedule(tpl.weeklySchedule, activeServer.defaultTimezone),
       leadAlertMinutes: [...tpl.leadAlertMinutes],
       soundPreset: tpl.recommendedSound,
       alertEnabled: true,
@@ -1262,19 +1248,24 @@ export default function App() {
   };
 
   const handleSaveTemplate = (template: EventTemplate) => {
+    const cleaned: EventTemplate = {
+      ...template,
+      title: stripEventGroupLabel(template.title).slice(0, 80),
+      description: stripEventGroupLabel(template.description).slice(0, 300),
+    };
     setData((prev) => {
-      const exists = prev.templates.some((t) => t.id === template.id);
+      const exists = prev.templates.some((t) => t.id === cleaned.id);
       return {
         ...prev,
         templates: exists
-          ? prev.templates.map((t) => (t.id === template.id ? template : t))
-          : [template, ...prev.templates],
+          ? prev.templates.map((t) => (t.id === cleaned.id ? cleaned : t))
+          : [cleaned, ...prev.templates],
       };
     });
     pushToast({
       timerId: '',
       title: 'Шаблон сохранён',
-      subtitle: template.title,
+      subtitle: cleaned.title,
       kind: 'info',
     });
   };
@@ -1283,17 +1274,9 @@ export default function App() {
     const copy: EventTemplate = {
       ...source,
       id: createId('tpl'),
-      title: `${source.title} (копия)`.slice(0, 80),
+      title: stripEventGroupLabel(`${source.title} (копия)`).slice(0, 80),
       leadAlertMinutes: [...source.leadAlertMinutes],
-      weeklySchedule: source.weeklySchedule
-        ? {
-            slots: source.weeklySchedule.slots.map((s) => ({ ...s })),
-            timezoneMode: source.weeklySchedule.timezoneMode,
-            ...(source.weeklySchedule.sourceTimezone
-              ? { sourceTimezone: source.weeklySchedule.sourceTimezone }
-              : {}),
-          }
-        : undefined,
+      weeklySchedule: cloneWeeklySchedule(source.weeklySchedule),
       hidden: undefined,
     };
     setData((prev) => {

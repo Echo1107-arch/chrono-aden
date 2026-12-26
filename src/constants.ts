@@ -264,9 +264,22 @@ export function getClassesForChronicle(chronicle?: ServerChronicle): string[] {
   return chronicle === 'essence' ? L2_CLASSES_ESSENCE : L2_CLASSES_MAIN;
 }
 
+const AW_HOLIDAY_SKIP_WEEK = {
+  startDate: '2026-12-28',
+  endDate: '2027-01-03',
+  reason: 'Новогодние каникулы на ArcaneWorld GoD',
+};
+
+const AW_HOLIDAY_SKIP_END = {
+  startDate: '2027-01-03',
+  endDate: '2027-01-04',
+  reason: 'Новогодние каникулы на ArcaneWorld GoD',
+};
+
 /**
- * Schedule sourced verbatim from the user's weekly calendar screenshot (21–27 Dec 2026, UTC+03:00 / MSK)
- * plus Snowball Showdown: Снежная Альпака (hourly event).
+ * Schedule sourced from ArcaneWorld GoD EU weekly calendar (UTC+03:00 / MSK),
+ * including biweekly Осады (anchored 28.12.2026 02:00), Фафурион (Mon 03:10),
+ * and temporary holiday cancellations for 28.12.2026 – 04.01.2027 only.
  */
 export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
   {
@@ -373,10 +386,11 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
       ],
       timezoneMode: 'server',
       sourceTimezone: 'utc+3',
+      skipRanges: [{ ...AW_HOLIDAY_SKIP_WEEK }],
     },
     leadAlertMinutes: [15, 5, 1],
     recommendedSound: 'gong',
-    description: 'Пн, Ср в 22:10; Вт, Чт в 02:30 (МСК / UTC+03:00).',
+    description: 'Пн, Ср в 22:10; Вт, Чт в 02:30 (МСК / UTC+03:00). Отмена 28.12–03.01.',
   },
   {
     id: 'aw-pvp-capture-point',
@@ -394,10 +408,11 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
       ],
       timezoneMode: 'server',
       sourceTimezone: 'utc+3',
+      skipRanges: [{ ...AW_HOLIDAY_SKIP_WEEK }],
     },
     leadAlertMinutes: [15, 5, 1],
     recommendedSound: 'pulse',
-    description: 'Вт, Чт в 22:10; Ср, Пт в 02:30 (МСК / UTC+03:00).',
+    description: 'Вт, Чт в 22:10; Ср, Пт в 02:30 (МСК / UTC+03:00). Отмена 28.12–03.01.',
   },
   {
     id: 'aw-pvp-battle-four',
@@ -415,10 +430,11 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
       ],
       timezoneMode: 'server',
       sourceTimezone: 'utc+3',
+      skipRanges: [{ ...AW_HOLIDAY_SKIP_WEEK }],
     },
     leadAlertMinutes: [3, 1],
     recommendedSound: 'pulse',
-    description: 'Вт, Чт в 22:35; Ср, Пт в 02:55 (МСК / UTC+03:00).',
+    description: 'Вт, Чт в 22:35; Ср, Пт в 02:55 (МСК / UTC+03:00). Отмена 28.12–03.01.',
   },
   {
     id: 'aw-pvp-throne-battle',
@@ -436,10 +452,11 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
       ],
       timezoneMode: 'server',
       sourceTimezone: 'utc+3',
+      skipRanges: [{ ...AW_HOLIDAY_SKIP_WEEK }],
     },
     leadAlertMinutes: [3, 1],
     recommendedSound: 'horn',
-    description: 'Вт, Чт в 23:00; Ср, Пт в 03:20 (МСК / UTC+03:00).',
+    description: 'Вт, Чт в 23:00; Ср, Пт в 03:20 (МСК / UTC+03:00). Отмена 28.12–03.01.',
   },
   {
     id: 'aw-maintenance-restart',
@@ -468,10 +485,11 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
       slots: [{ weekday: 6, time: '20:00' }],
       timezoneMode: 'server',
       sourceTimezone: 'utc+3',
+      skipRanges: [{ ...AW_HOLIDAY_SKIP_WEEK }],
     },
     leadAlertMinutes: [30, 15, 5],
     recommendedSound: 'horn',
-    description: 'Сб в 20:00 (МСК / UTC+03:00).',
+    description: 'Сб в 20:00 (МСК / UTC+03:00). Отмена 28.12–03.01.',
   },
   {
     id: 'aw-siege',
@@ -481,17 +499,37 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
     repeatMode: 'weekly_schedule',
     repeatIntervalSec: 0,
     weeklySchedule: {
-      slots: [{ weekday: 0, time: '21:00' }],
+      slots: [{ weekday: 1, time: '02:00' }],
       timezoneMode: 'server',
       sourceTimezone: 'utc+3',
+      intervalWeeks: 2,
+      anchorDate: '2026-12-28',
+      skipRanges: [{ ...AW_HOLIDAY_SKIP_END }],
     },
     leadAlertMinutes: [60, 15, 5],
     recommendedSound: 'horn',
-    description: 'Вс в 21:00 (МСК / UTC+03:00).',
+    description: 'Раз в 2 недели, Пн в 02:00 (МСК / UTC+03:00). Отмена 03.01–04.01.',
+  },
+  {
+    id: 'aw-fafurion',
+    title: 'Фафурион',
+    category: 'boss',
+    defaultDurationSec: 24 * 3600,
+    repeatMode: 'weekly_schedule',
+    repeatIntervalSec: 0,
+    weeklySchedule: {
+      slots: [{ weekday: 1, time: '03:10' }],
+      timezoneMode: 'server',
+      sourceTimezone: 'utc+3',
+      skipRanges: [{ ...AW_HOLIDAY_SKIP_END }],
+    },
+    leadAlertMinutes: [60, 15, 5, 1],
+    recommendedSound: 'gong',
+    description: 'Пн в 03:10 (МСК / UTC+03:00). Отмена 03.01–04.01.',
   },
   {
     id: 'aw-valakas',
-    title: 'Эпические драконы-боссы: Валакас',
+    title: 'Валакас',
     category: 'boss',
     defaultDurationSec: 24 * 3600,
     repeatMode: 'weekly_schedule',
@@ -500,10 +538,11 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
       slots: [{ weekday: 0, time: '22:10' }],
       timezoneMode: 'server',
       sourceTimezone: 'utc+3',
+      skipRanges: [{ ...AW_HOLIDAY_SKIP_END }],
     },
     leadAlertMinutes: [60, 15, 5, 1],
     recommendedSound: 'gong',
-    description: 'Вс в 22:10 (МСК / UTC+03:00).',
+    description: 'Вс в 22:10 (МСК / UTC+03:00). Отмена 03.01–04.01.',
   },
   {
     id: 'aw-snowball-alpaca',

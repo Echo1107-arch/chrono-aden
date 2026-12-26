@@ -35,7 +35,7 @@ import {
   recognizeItemsWithIconsFromDataUrl,
   recognizeRegionsFromDataUrl,
   recognizeRegionsFromVideo,
-  recognizeRegionText,
+  recognizeReportTextFromDataUrl,
   terminateFarmOcrWorker,
 } from '../lib/farmOcr';
 import { createId, formatCountdown } from '../lib/format';
@@ -55,6 +55,7 @@ export const DEFAULT_FARM_CONFIG: FarmReportConfig = {
   mode: 'live',
   liveIntervalSec: 10,
   defaultDurationMin: 10,
+  unlimitedDuration: false,
 };
 
 interface FarmReportViewProps {
@@ -114,6 +115,9 @@ export function FarmReportView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [durationMin, setDurationMin] = useState<number>(config.defaultDurationMin || 60);
+  const [unlimitedDuration, setUnlimitedDuration] = useState<boolean>(
+    Boolean(config.unlimitedDuration),
+  );
   const [sessionState, setSessionState] = useState<'idle' | 'running' | 'paused' | 'finished'>('idle');
   const [sessionStartedAtMs, setSessionStartedAtMs] = useState<number | null>(null);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
@@ -133,6 +137,7 @@ export function FarmReportView({
   const accumulatedElapsedMsRef = useRef<number>(0);
   const runSegmentStartMsRef = useRef<number | null>(null);
   const sessionTargetDurationSecRef = useRef<number>(Math.max(1, config.defaultDurationMin || 60) * 60);
+  const unlimitedDurationRef = useRef<boolean>(Boolean(config.unlimitedDuration));
   const onNotifyRef = useRef(onNotify);
   const onPlayFinishSoundRef = useRef(onPlayFinishSound);
   const readSnapshotRef = useRef<
@@ -163,6 +168,10 @@ export function FarmReportView({
   useEffect(() => {
     onPlayFinishSoundRef.current = onPlayFinishSound;
   }, [onPlayFinishSound]);
+
+  useEffect(() => {
+    unlimitedDurationRef.current = unlimitedDuration;
+  }, [unlimitedDuration]);
 
   const stopLiveStream = useCallback(() => {
     const stream = streamRef.current;
@@ -518,7 +527,7 @@ export function FarmReportView({
 
           if (res.reportDataUrl || res.itemsDataUrl) {
             if (!skipReport && res.reportDataUrl) {
-              reportText = await recognizeRegionText(res.reportDataUrl, null, 'block');
+              reportText = await recognizeReportTextFromDataUrl(res.reportDataUrl, null);
             }
             if (res.itemsDataUrl) {
               parsedItems = await recognizeItemsWithIconsFromDataUrl(res.itemsDataUrl, null);
@@ -672,10 +681,14 @@ export function FarmReportView({
       const totalElapsedMs =
         accumulatedElapsedMsRef.current + (segStart !== null ? Math.max(0, Date.now() - segStart) : 0);
       const nextElapsed = Math.floor(totalElapsedMs / 1000);
+      setElapsedSec((prev) => (prev === nextElapsed ? prev : nextElapsed));
+
+      if (unlimitedDurationRef.current) {
+        return;
+      }
+
       const targetSec = Math.max(1, sessionTargetDurationSecRef.current);
       const nextRemaining = Math.max(0, targetSec - nextElapsed);
-
-      setElapsedSec((prev) => (prev === nextElapsed ? prev : nextElapsed));
       setRemainingSec((prev) => (prev === nextRemaining ? prev : nextRemaining));
 
       if (nextRemaining <= 0) {
@@ -735,7 +748,12 @@ export function FarmReportView({
     finishedAlertPlayedRef.current = false;
     const safeMin = Math.max(1, Math.min(720, Math.round(durationMin)));
     setDurationMin(safeMin);
-    onUpdateConfig({ defaultDurationMin: safeMin, mode: 'live' });
+    unlimitedDurationRef.current = unlimitedDuration;
+    onUpdateConfig({
+      mode: 'live',
+      unlimitedDuration,
+      ...(unlimitedDuration ? {} : { defaultDurationMin: safeMin }),
+    });
 
     const now = Date.now();
     sessionTargetDurationSecRef.current = safeMin * 60;
@@ -775,7 +793,9 @@ export function FarmReportView({
     }
     const nextElapsed = Math.floor(accumulatedElapsedMsRef.current / 1000);
     setElapsedSec(nextElapsed);
-    setRemainingSec(Math.max(0, sessionTargetDurationSecRef.current - nextElapsed));
+    if (!unlimitedDurationRef.current) {
+      setRemainingSec(Math.max(0, sessionTargetDurationSecRef.current - nextElapsed));
+    }
     stopLiveStream();
     setSessionState('paused');
   };
@@ -783,6 +803,27 @@ export function FarmReportView({
   const handleResumeSession = () => {
     runSegmentStartMsRef.current = Date.now();
     setSessionState('running');
+  };
+
+  const handleStopSession = () => {
+    if (runSegmentStartMsRef.current !== null) {
+      accumulatedElapsedMsRef.current += Math.max(0, Date.now() - runSegmentStartMsRef.current);
+      runSegmentStartMsRef.current = null;
+    }
+    const nextElapsed = Math.floor(accumulatedElapsedMsRef.current / 1000);
+    setElapsedSec(nextElapsed);
+    if (tickRef.current !== null) {
+      window.clearInterval(tickRef.current);
+      tickRef.current = null;
+    }
+    stopLiveStream();
+    void terminateFarmOcrWorker();
+    setSessionState('finished');
+    onNotifyRef.current(
+      'Фарм-сессия остановлена',
+      'Опрос остановлен, движок OCR выгружен — можно сохранить отчёт.',
+      'info',
+    );
   };
 
   const handleResetSession = () => {
@@ -809,10 +850,12 @@ export function FarmReportView({
     [endSnap, startSnap],
   );
 
-  const effectiveDurationSec = Math.max(1, elapsedSec || durationMin * 60);
+  const effectiveDurationSec = unlimitedDuration
+    ? Math.max(1, elapsedSec)
+    : Math.max(1, elapsedSec || durationMin * 60);
   const hourlyMultiplier = 3600 / effectiveDurationSec;
   const recalcBaseLabel =
-    elapsedSec > 0
+    elapsedSec > 0 || unlimitedDuration
       ? `по фактическому времени (${formatCountdown(elapsedSec * 1000)})`
       : `по интервалу ${durationMin} мин`;
 
@@ -828,7 +871,9 @@ export function FarmReportView({
       mode: 'live',
       startedAtMs: sessionStartedAtMs ?? now - effectiveDurationSec * 1000,
       endedAtMs: now,
-      durationSec: Math.max(60, elapsedSec > 0 ? elapsedSec : durationMin * 60),
+      durationSec: unlimitedDuration
+        ? Math.max(1, elapsedSec)
+        : Math.max(60, elapsedSec > 0 ? elapsedSec : durationMin * 60),
       exp: delta.exp,
       adena: delta.adena,
       trophiesCount: delta.trophiesCount,
@@ -1072,13 +1117,16 @@ export function FarmReportView({
                     type="button"
                     disabled={sessionState === 'running'}
                     onClick={() => {
+                      setUnlimitedDuration(false);
+                      unlimitedDurationRef.current = false;
                       setDurationMin(min);
                       sessionTargetDurationSecRef.current = min * 60;
                       const elapsed = Math.floor(accumulatedElapsedMsRef.current / 1000);
                       setRemainingSec(sessionState === 'paused' ? Math.max(0, min * 60 - elapsed) : min * 60);
+                      onUpdateConfig({ unlimitedDuration: false, defaultDurationMin: min });
                     }}
                     className={`px-2.5 py-1.5 text-xs rounded border transition-colors disabled:opacity-50 ${
-                      durationMin === min
+                      !unlimitedDuration && durationMin === min
                         ? 'bg-[#1F2734] border-[#D4A14A]/60 text-[#E6B862]'
                         : 'bg-[#0C0F14] border-[#263141] text-[#9BA6B8] hover:text-[#F1F5F9]'
                     }`}
@@ -1086,6 +1134,22 @@ export function FarmReportView({
                     {min} мин
                   </button>
                 ))}
+                <button
+                  type="button"
+                  disabled={sessionState === 'running'}
+                  onClick={() => {
+                    setUnlimitedDuration(true);
+                    unlimitedDurationRef.current = true;
+                    onUpdateConfig({ unlimitedDuration: true });
+                  }}
+                  className={`px-2.5 py-1.5 text-xs rounded border transition-colors disabled:opacity-50 ${
+                    unlimitedDuration
+                      ? 'bg-[#1F2734] border-[#D4A14A]/60 text-[#E6B862]'
+                      : 'bg-[#0C0F14] border-[#263141] text-[#9BA6B8] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  До отключения
+                </button>
                 <label className="inline-flex items-center gap-1.5 pl-1 text-xs text-[#8C98AB]">
                   <span>Свой:</span>
                   <input
@@ -1096,10 +1160,13 @@ export function FarmReportView({
                     value={durationMin}
                     onChange={(e) => {
                       const val = Math.max(1, Math.min(720, Number(e.target.value) || 1));
+                      setUnlimitedDuration(false);
+                      unlimitedDurationRef.current = false;
                       setDurationMin(val);
                       sessionTargetDurationSecRef.current = val * 60;
                       const elapsed = Math.floor(accumulatedElapsedMsRef.current / 1000);
                       setRemainingSec(sessionState === 'paused' ? Math.max(0, val * 60 - elapsed) : val * 60);
+                      onUpdateConfig({ unlimitedDuration: false, defaultDurationMin: val });
                     }}
                     className="w-16 px-2 py-1.5 text-xs font-mono tabular-nums bg-[#0C0F14] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A] disabled:opacity-50"
                     aria-label="Свой интервал замера в минутах"
@@ -1138,7 +1205,13 @@ export function FarmReportView({
           <div className="flex items-baseline gap-4">
             <div>
               <span className="block text-[11px] text-[#7E8B9E]">
-                {sessionState === 'finished' ? 'Время вышло' : 'Осталось'}
+                {sessionState === 'finished'
+                  ? unlimitedDuration
+                    ? 'Остановлено'
+                    : 'Время вышло'
+                  : unlimitedDuration
+                    ? 'Прошло (до отключения)'
+                    : 'Осталось'}
               </span>
               <span
                 className={`font-mono text-3xl font-semibold tabular-nums ${
@@ -1149,11 +1222,13 @@ export function FarmReportView({
                       : 'text-[#F1F5F9]'
                 }`}
               >
-                {formatCountdown(remainingSec * 1000)}
+                {formatCountdown((unlimitedDuration ? elapsedSec : remainingSec) * 1000)}
               </span>
             </div>
             <div className="text-xs text-[#8C98AB] space-y-0.5">
-              <p>Прошло: <span className="font-mono tabular-nums text-[#CBD5E1]">{formatCountdown(elapsedSec * 1000)}</span></p>
+              {!unlimitedDuration && (
+                <p>Прошло: <span className="font-mono tabular-nums text-[#CBD5E1]">{formatCountdown(elapsedSec * 1000)}</span></p>
+              )}
               {pollCount > 0 && (
                 <p>
                   Опросов: <span className="font-mono tabular-nums text-[#CBD5E1]">{pollCount}</span>
@@ -1193,6 +1268,16 @@ export function FarmReportView({
               >
                 <Play className="w-3.5 h-3.5" />
                 <span>Продолжить</span>
+              </button>
+            )}
+            {unlimitedDuration && (sessionState === 'running' || sessionState === 'paused') && (
+              <button
+                type="button"
+                onClick={handleStopSession}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#2B171A] hover:bg-[#3A1E22] border border-[#7F2D36] text-[#FCA5A5] rounded-md transition-colors"
+              >
+                <Square className="w-3 h-3" />
+                <span>Остановить</span>
               </button>
             )}
 
