@@ -207,12 +207,16 @@ interface MatchResult {
 
 /**
  * Coarse-to-fine multi-scale RGB ZNCC template matcher.
+ * - Uses pixel-exact search when the search window is compact (e.g. bottom status bar or top-left panel).
+ * - Keeps Top-K spatially distinct coarse peaks before pixel-by-pixel refinement so a noisy 3D scene
+ *   never shadows a true HUD icon on the coarse grid.
  */
 function findTemplateInFrame(
   frame: RawPatch,
   refImg: HTMLImageElement,
   def: TemplateCropDef,
   scales: number[],
+  exactSearch = false,
 ): MatchResult | null {
   const regions: NormalizedRect[] = def.preferredRegions?.length
     ? def.preferredRegions
@@ -222,19 +226,27 @@ function findTemplateInFrame(
   let bestScore = -1;
 
   for (const scale of scales) {
-    const tw = Math.max(10, Math.round(def.w * scale));
-    const th = Math.max(10, Math.round(def.h * scale));
+    const tw = Math.max(8, Math.round(def.w * scale));
+    const th = Math.max(8, Math.round(def.h * scale));
     if (tw >= frame.w || th >= frame.h) continue;
 
     const patch = extractPatch(refImg, def.x, def.y, def.w, def.h, tw, th);
     if (!patch) continue;
 
-    const coarseStride = tw >= 22 || th >= 22 ? 2 : 1;
+    // Never subsample masked thin-border templates (like the ornate gold level frame)
+    const coarseStride = def.mask
+      ? tw >= 36 && th >= 36
+        ? 2
+        : 1
+      : tw >= 24 && th >= 24
+        ? 2
+        : 1;
     const coarseTpl = compileTemplate(patch, def.mask, coarseStride);
-    const fineTpl = compileTemplate(patch, def.mask, 1);
+    const fineTpl = coarseStride === 1 ? coarseTpl : compileTemplate(patch, def.mask, 1);
     if (!coarseTpl || !fineTpl) continue;
 
-    const step = Math.max(2, Math.round(Math.min(tw, th) * 0.14));
+    const minPeakDist = Math.max(8, Math.round(Math.min(tw, th) * 0.6));
+    const maxPeaks = 10;
 
     for (const region of regions) {
       const startX = Math.max(0, Math.floor(region.x * frame.w));
@@ -243,49 +255,85 @@ function findTemplateInFrame(
       const endY = Math.min(frame.h - th, Math.ceil((region.y + region.h) * frame.h) - th);
       if (endX < startX || endY < startY) continue;
 
-      let localBestX = -1;
-      let localBestY = -1;
-      let localBestScore = -1;
+      const area = (endX - startX + 1) * (endY - startY + 1);
+      const useExact = exactSearch || area <= 95_000;
+
+      if (useExact) {
+        for (let y = startY; y <= endY; y += 1) {
+          for (let x = startX; x <= endX; x += 1) {
+            const s = scoreAt(frame, fineTpl, x, y);
+            if (s > bestScore) {
+              bestScore = s;
+              best = { x, y, w: tw, h: th, scale, score: s };
+            }
+          }
+        }
+        continue;
+      }
+
+      const step = def.mask
+        ? 2
+        : Math.max(2, Math.min(3, Math.round(Math.min(tw, th) * 0.12)));
+      const coarseFloor = def.minScore - 0.24;
+      const peaks: Array<{ x: number; y: number; s: number }> = [];
 
       for (let y = startY; y <= endY; y += step) {
         for (let x = startX; x <= endX; x += step) {
           const s = scoreAt(frame, coarseTpl, x, y);
-          if (s > localBestScore) {
-            localBestScore = s;
-            localBestX = x;
-            localBestY = y;
+          if (s < coarseFloor) continue;
+          if (peaks.length >= maxPeaks && s <= peaks[peaks.length - 1].s) continue;
+
+          // Merge with an existing nearby peak if close, otherwise insert sorted
+          let merged = false;
+          for (let i = 0; i < peaks.length; i += 1) {
+            if (
+              Math.abs(peaks[i].x - x) <= minPeakDist &&
+              Math.abs(peaks[i].y - y) <= minPeakDist
+            ) {
+              if (s > peaks[i].s) {
+                peaks[i] = { x, y, s };
+                peaks.sort((a, b) => b.s - a.s);
+              }
+              merged = true;
+              break;
+            }
+          }
+          if (!merged) {
+            peaks.push({ x, y, s });
+            peaks.sort((a, b) => b.s - a.s);
+            if (peaks.length > maxPeaks) peaks.length = maxPeaks;
           }
         }
       }
 
-      if (localBestX < 0 || localBestScore < def.minScore - 0.18) continue;
+      // Fine pixel-by-pixel refinement around every top coarse peak
+      for (const peak of peaks) {
+        const rx0 = Math.max(startX, peak.x - step - 1);
+        const ry0 = Math.max(startY, peak.y - step - 1);
+        const rx1 = Math.min(endX, peak.x + step + 1);
+        const ry1 = Math.min(endY, peak.y + step + 1);
 
-      // Fine pixel-by-pixel refinement around coarse peak
-      const rx0 = Math.max(startX, localBestX - step - 1);
-      const ry0 = Math.max(startY, localBestY - step - 1);
-      const rx1 = Math.min(endX, localBestX + step + 1);
-      const ry1 = Math.min(endY, localBestY + step + 1);
-
-      for (let y = ry0; y <= ry1; y += 1) {
-        for (let x = rx0; x <= rx1; x += 1) {
-          const s = scoreAt(frame, fineTpl, x, y);
-          if (s > bestScore) {
-            bestScore = s;
-            best = {
-              x,
-              y,
-              w: tw,
-              h: th,
-              scale,
-              score: s,
-            };
+        for (let y = ry0; y <= ry1; y += 1) {
+          for (let x = rx0; x <= rx1; x += 1) {
+            const s = scoreAt(frame, fineTpl, x, y);
+            if (s > bestScore) {
+              bestScore = s;
+              best = {
+                x,
+                y,
+                w: tw,
+                h: th,
+                scale,
+                score: s,
+              };
+            }
           }
         }
       }
     }
 
-    // Early exit on a crisp native-scale match
-    if (bestScore >= Math.max(0.84, def.minScore + 0.12)) {
+    // Early exit on a crisp high-confidence match
+    if (bestScore >= Math.max(0.86, def.minScore + 0.16)) {
       break;
     }
   }
@@ -347,8 +395,8 @@ const LEVEL_TEMPLATE: TemplateCropDef = {
   w: 26,
   h: 24,
   // Mask out inner digits area so any level (1..140) matches the ornate gold frame equally well
-  mask: (nx, ny) => nx < 0.24 || nx > 0.76 || ny < 0.24 || ny > 0.78,
-  preferredRegions: [{ x: 0, y: 0, w: 0.36, h: 0.32 }],
+  mask: (nx, ny) => nx < 0.22 || nx > 0.78 || ny < 0.22 || ny > 0.80,
+  preferredRegions: [{ x: 0, y: 0, w: 0.24, h: 0.18 }],
   minScore: 0.56,
 };
 
@@ -359,7 +407,7 @@ const EXP_LABEL_TEMPLATE: TemplateCropDef = {
   y: 8,
   w: 28,
   h: 18,
-  preferredRegions: [{ x: 0, y: 0.75, w: 1, h: 0.25 }],
+  preferredRegions: [{ x: 0, y: 0.86, w: 0.45, h: 0.14 }],
   minScore: 0.56,
 };
 
@@ -370,19 +418,20 @@ const ADENA_ICON_TEMPLATE: TemplateCropDef = {
   y: 10,
   w: 26,
   h: 18,
-  preferredRegions: [{ x: 0.2, y: 0.25, w: 0.8, h: 0.75 }],
+  preferredRegions: [{ x: 0.42, y: 0.88, w: 0.58, h: 0.12 }],
   minScore: 0.62,
 };
 
 const COINS_ICON_TEMPLATE: TemplateCropDef = {
   id: 'coins',
   src: '/assets/aistudio/image_10154ea9.png',
-  x: 5,
-  y: 7,
-  w: 24,
-  h: 21,
-  preferredRegions: [{ x: 0.2, y: 0.25, w: 0.8, h: 0.75 }],
-  minScore: 0.62,
+  // Cropped tightly below the y=7 top border line so only the blue+gold coin stack & sparkle match
+  x: 6,
+  y: 10,
+  w: 22,
+  h: 17,
+  preferredRegions: [{ x: 0.42, y: 0.88, w: 0.58, h: 0.12 }],
+  minScore: 0.64,
 };
 
 const SHOT_SWORD_ANCHOR_TEMPLATE: TemplateCropDef = {
@@ -392,7 +441,8 @@ const SHOT_SWORD_ANCHOR_TEMPLATE: TemplateCropDef = {
   y: 4,
   w: 23,
   h: 26,
-  minScore: 0.58,
+  preferredRegions: [{ x: 0.0, y: 0.42, w: 1.0, h: 0.56 }],
+  minScore: 0.60,
 };
 
 interface ConsumableIconMatcher {
@@ -530,13 +580,21 @@ export async function autoDetectTrackerZones(
   }
 
   const baseScale = frameScale;
-  const scales = Array.from(
+  const defaultScales = Array.from(
     new Set([
       Number((baseScale * 1.0).toFixed(2)),
+      Number((baseScale * 0.75).toFixed(2)),
+      Number((baseScale * 0.85).toFixed(2)),
       Number((baseScale * 1.25).toFixed(2)),
-      Number((baseScale * 0.8).toFixed(2)),
+      Number((baseScale * 0.67).toFixed(2)),
     ]),
-  ).filter((s) => s >= 0.55 && s <= 2.0);
+  ).filter((s) => s >= 0.45 && s <= 2.0);
+
+  let detectedHudScale: number | null = null;
+  const getScales = (): number[] => {
+    if (detectedHudScale === null) return defaultScales;
+    return [detectedHudScale, ...defaultScales.filter((s) => s !== detectedHudScale)];
+  };
 
   // Preload all needed reference templates in parallel
   const matchedConsumableDefs = options.consumables
@@ -557,54 +615,31 @@ export async function autoDetectTrackerZones(
     ...matchedConsumableDefs.map((e) => loadRefImage(e.matcher.def.src)),
   ]);
 
-  // 1. Level badge (top-left first, full-screen fallback)
-  if (levelRef) {
-    let m = findTemplateInFrame(frame, levelRef, LEVEL_TEMPLATE, scales);
-    if (!m) {
-      m = findTemplateInFrame(
-        frame,
-        levelRef,
-        { ...LEVEL_TEMPLATE, preferredRegions: undefined, minScore: 0.62 },
-        scales,
-      );
-    }
-    if (m) {
-      // Crop inner digit area cleanly inside the ornate gold frame
-      zones.level = clampRect(
-        m.x + m.w * 0.16,
-        m.y + m.h * 0.18,
-        m.w * 0.68,
-        m.h * 0.64,
-        fw,
-        fh,
-      );
-      scores.level = Number(m.score.toFixed(2));
-      foundLabels.push('Уровень');
-    }
-  }
-
-  // 2. EXP % (anchor via bright green EXP bar + "EXP" text label)
+  // 1. EXP % (anchor via bright green EXP bar + "EXP" text label) — also discovers bottom bar Y and HUD scale
   const greenBarY = findGreenExpBarY(frame);
-  if (expRef) {
-    const expRegions: NormalizedRect[] =
-      greenBarY !== null
-        ? [
-            {
-              x: 0,
-              y: Math.max(0, (greenBarY - 36 * baseScale) / fh),
-              w: 1,
-              h: Math.min(1, (44 * baseScale) / fh),
-            },
-          ]
-        : EXP_LABEL_TEMPLATE.preferredRegions!;
+  const bottomBarBand: NormalizedRect =
+    greenBarY !== null
+      ? {
+          x: 0,
+          y: Math.max(0, (greenBarY - 40 * baseScale) / fh),
+          w: 1,
+          h: Math.min(1, (46 * baseScale) / fh),
+        }
+      : { x: 0, y: 0.88, w: 1, h: 0.12 };
 
+  if (expRef) {
+    const expRegions: NormalizedRect[] = [
+      { ...bottomBarBand, x: 0, w: 0.45 },
+    ];
     const m = findTemplateInFrame(
       frame,
       expRef,
       { ...EXP_LABEL_TEMPLATE, preferredRegions: expRegions },
-      scales,
+      getScales(),
+      true,
     );
     if (m) {
+      if (m.score >= 0.72) detectedHudScale = m.scale;
       // Percentage text sits immediately right of "EXP" label (e.g. "61.6930%")
       zones.expPercent = clampRect(
         m.x + m.w * 1.15,
@@ -631,18 +666,63 @@ export async function autoDetectTrackerZones(
     }
   }
 
-  // 3. Adena (gold coin pile on left, value on right)
+  // 2. Level badge (pixel-exact in top-left character status panel, then slightly wider top-left fallback)
+  if (levelRef) {
+    let m = findTemplateInFrame(frame, levelRef, LEVEL_TEMPLATE, getScales(), true);
+    if (!m) {
+      m = findTemplateInFrame(
+        frame,
+        levelRef,
+        {
+          ...LEVEL_TEMPLATE,
+          preferredRegions: [{ x: 0, y: 0, w: 0.38, h: 0.32 }],
+          minScore: 0.64,
+        },
+        getScales(),
+      );
+    }
+    if (m) {
+      if (detectedHudScale === null && m.score >= 0.74) detectedHudScale = m.scale;
+      // Crop inner digit area cleanly inside the ornate gold frame
+      zones.level = clampRect(
+        m.x + m.w * 0.16,
+        m.y + m.h * 0.18,
+        m.w * 0.68,
+        m.h * 0.64,
+        fw,
+        fh,
+      );
+      scores.level = Number(m.score.toFixed(2));
+      foundLabels.push('Уровень');
+    }
+  }
+
+  // 3. Adena (gold coin pile on bottom status bar first; strict fallback for open inventory)
+  let adenaMatch: MatchResult | null = null;
+  const bottomBarRight: NormalizedRect = { ...bottomBarBand, x: 0.42, w: 0.58 };
   if (adenaRef) {
-    let m = findTemplateInFrame(frame, adenaRef, ADENA_ICON_TEMPLATE, scales);
+    let m = findTemplateInFrame(
+      frame,
+      adenaRef,
+      { ...ADENA_ICON_TEMPLATE, preferredRegions: [bottomBarRight] },
+      getScales(),
+      true,
+    );
     if (!m) {
       m = findTemplateInFrame(
         frame,
         adenaRef,
-        { ...ADENA_ICON_TEMPLATE, preferredRegions: undefined, minScore: 0.66 },
-        scales,
+        {
+          ...ADENA_ICON_TEMPLATE,
+          preferredRegions: [{ x: 0.30, y: 0.40, w: 0.70, h: 0.60 }],
+          minScore: 0.74,
+        },
+        getScales(),
       );
     }
     if (m) {
+      adenaMatch = m;
+      if (m.score >= 0.74) detectedHudScale = m.scale;
       zones.adena = clampRect(
         m.x + m.w * 1.15,
         m.y - m.h * 0.05,
@@ -656,23 +736,53 @@ export async function autoDetectTrackerZones(
     }
   }
 
-  // 4. Einhasad Coins (blue+gold stacked coin icon on left, value on right)
+  // 4. Einhasad Coins (sits on the exact same bottom status bar left of Adena; never match 3D scene!)
   if (coinsRef) {
-    let m = findTemplateInFrame(frame, coinsRef, COINS_ICON_TEMPLATE, scales);
-    if (!m) {
+    const coinsBottomRegion: NormalizedRect = adenaMatch
+      ? {
+          x: 0.35,
+          y: Math.max(0, (adenaMatch.y - Math.max(14, adenaMatch.h)) / fh),
+          w: Math.max(0.15, Math.min(0.65, adenaMatch.x / fw - 0.34)),
+          h: Math.min(1, (Math.max(42, adenaMatch.h * 2.4)) / fh),
+        }
+      : bottomBarRight;
+
+    let m = findTemplateInFrame(
+      frame,
+      coinsRef,
+      { ...COINS_ICON_TEMPLATE, preferredRegions: [coinsBottomRegion] },
+      getScales(),
+      true,
+    );
+    if (!m && adenaMatch) {
+      // Also check full bottom bar right half in case Coins sits right of Adena on a custom HUD
       m = findTemplateInFrame(
         frame,
         coinsRef,
-        { ...COINS_ICON_TEMPLATE, preferredRegions: undefined, minScore: 0.66 },
-        scales,
+        { ...COINS_ICON_TEMPLATE, preferredRegions: [bottomBarRight] },
+        getScales(),
+        true,
+      );
+    }
+    if (!m) {
+      // Strict fallback only if bottom bar is hidden (requires high ZNCC to avoid 3D mobs/effects)
+      m = findTemplateInFrame(
+        frame,
+        coinsRef,
+        {
+          ...COINS_ICON_TEMPLATE,
+          preferredRegions: [{ x: 0.30, y: 0.50, w: 0.70, h: 0.50 }],
+          minScore: 0.76,
+        },
+        getScales(),
       );
     }
     if (m) {
       zones.coins = clampRect(
-        m.x + m.w * 1.15,
-        m.y + m.h * 0.12,
-        m.w * 3.92,
-        m.h * 0.85,
+        m.x + m.w * 1.22,
+        m.y,
+        m.w * 4.25,
+        m.h * 1.05,
         fw,
         fh,
       );
@@ -683,7 +793,15 @@ export async function autoDetectTrackerZones(
 
   // 5. Soulshots (left) & Spiritshots (right) anchored to diamond sword emblem
   if (swordRef && (options.showSoulshots || options.showSpiritshots)) {
-    const m = findTemplateInFrame(frame, swordRef, SHOT_SWORD_ANCHOR_TEMPLATE, scales);
+    let m = findTemplateInFrame(frame, swordRef, SHOT_SWORD_ANCHOR_TEMPLATE, getScales());
+    if (!m) {
+      m = findTemplateInFrame(
+        frame,
+        swordRef,
+        { ...SHOT_SWORD_ANCHOR_TEMPLATE, preferredRegions: undefined, minScore: 0.68 },
+        getScales(),
+      );
+    }
     if (m) {
       const slotW = m.w * 1.42;
       const slotH = m.h * 1.24;
@@ -706,7 +824,7 @@ export async function autoDetectTrackerZones(
     const refImg = cnsRefs[i];
     if (!refImg) continue;
     const { item, matcher } = matchedConsumableDefs[i];
-    const m = findTemplateInFrame(frame, refImg, matcher.def, scales);
+    const m = findTemplateInFrame(frame, refImg, matcher.def, getScales());
     if (m) {
       consumableZones[item.id] = clampRect(m.x, m.y, m.w, m.h, fw, fh);
       scores[`cns:${item.id}`] = Number(m.score.toFixed(2));
