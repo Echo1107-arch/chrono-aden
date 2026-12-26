@@ -75,7 +75,7 @@ export interface DesktopUpdateState {
 export interface DesktopCaptureWindow {
   id: string;
   name: string;
-  kind?: 'window' | 'screen';
+  kind?: 'win32' | 'window' | 'screen';
   thumbnailDataUrl: string;
 }
 
@@ -85,6 +85,8 @@ export interface DesktopCaptureFrameResult {
   width?: number;
   height?: number;
   windowName?: string;
+  mostlyBlack?: boolean;
+  usedMethod?: string;
   error?: string;
 }
 

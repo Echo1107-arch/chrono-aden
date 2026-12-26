@@ -136,11 +136,11 @@ export function FarmReportView({
           const matched = list.find((w) => w.name === config.sourceName);
           if (matched) return matched.id;
         }
-        const l2Guess = list.find((w) =>
-          w.kind !== 'screen' && /arcane\s*world|lineage|l2/i.test(w.name),
-        );
+        const gameRe = /arcane\s*world|lineage|l2/i;
+        const win32Game = list.find((w) => (w.kind === 'win32' || w.id.startsWith('win32:')) && gameRe.test(w.name));
+        const windowGame = list.find((w) => w.kind === 'window' && gameRe.test(w.name));
         const firstScreen = list.find((w) => w.kind === 'screen' || w.id.startsWith('screen:'));
-        return l2Guess?.id ?? firstScreen?.id ?? list[0]?.id ?? '';
+        return win32Game?.id ?? windowGame?.id ?? firstScreen?.id ?? list[0]?.id ?? '';
       });
     } catch {
       setErrorMsg('Не удалось получить список открытых окон.');
@@ -171,14 +171,20 @@ export function FarmReportView({
     setCapturingFrame(true);
     setErrorMsg(null);
     try {
+      const isWin32 = selectedSourceId.startsWith('win32:');
       const isScreen = selectedSourceId.startsWith('screen:');
       const res = await bridge.captureWindowFrame({
         sourceId: selectedSourceId,
-        hideSelf: isScreen,
+        hideSelf: isWin32 ? false : isScreen,
       });
       if (!res.ok || !res.dataUrl) {
         setErrorMsg(res.error || 'Не удалось захватить кадр окна игры.');
         return null;
+      }
+      if (isWin32 && res.mostlyBlack) {
+        setErrorMsg(
+          'PrintWindow вернул чёрный кадр (ограничение DirectX / античита для этого окна). Переключитесь на «Весь экран» в списке источников.',
+        );
       }
       if (res.windowName && res.windowName !== config.sourceName) {
         onUpdateConfig({ sourceName: res.windowName });
@@ -585,8 +591,19 @@ export function FarmReportView({
                   <option value="">Нет доступных источников — нажмите «Обновить окна»</option>
                 ) : (
                   <>
+                    {windows.some((w) => w.kind === 'win32' || w.id.startsWith('win32:')) && (
+                      <optgroup label="Окна Windows (PrintWindow — фоновый захват)">
+                        {windows
+                          .filter((w) => w.kind === 'win32' || w.id.startsWith('win32:'))
+                          .map((win) => (
+                            <option key={win.id} value={win.id}>
+                              {win.name}
+                            </option>
+                          ))}
+                      </optgroup>
+                    )}
                     {windows.some((w) => w.kind === 'screen' || w.id.startsWith('screen:')) && (
-                      <optgroup label="Весь экран (если игры нет в списке окон)">
+                      <optgroup label="Весь экран (резервный способ)">
                         {windows
                           .filter((w) => w.kind === 'screen' || w.id.startsWith('screen:'))
                           .map((win) => (
@@ -596,10 +613,22 @@ export function FarmReportView({
                           ))}
                       </optgroup>
                     )}
-                    {windows.some((w) => w.kind !== 'screen' && !w.id.startsWith('screen:')) && (
+                    {windows.some(
+                      (w) =>
+                        w.kind !== 'win32' &&
+                        w.kind !== 'screen' &&
+                        !w.id.startsWith('win32:') &&
+                        !w.id.startsWith('screen:'),
+                    ) && (
                       <optgroup label="Окна приложений">
                         {windows
-                          .filter((w) => w.kind !== 'screen' && !w.id.startsWith('screen:'))
+                          .filter(
+                            (w) =>
+                              w.kind !== 'win32' &&
+                              w.kind !== 'screen' &&
+                              !w.id.startsWith('win32:') &&
+                              !w.id.startsWith('screen:'),
+                          )
                           .map((win) => (
                             <option key={win.id} value={win.id}>
                               {win.name}
@@ -642,9 +671,15 @@ export function FarmReportView({
           )}
         </div>
 
+        {selectedSourceId.startsWith('win32:') && (
+          <p className="text-[11px] text-[#8C98AB]">
+            Выбран прямой фоновый захват Windows (PrintWindow): снимок снимается по HWND без скрытия «Хронометра Адена». Если DirectX/античит вернёт чёрный кадр, появится предупреждение — в этом случае выберите «Весь экран».
+          </p>
+        )}
+
         {selectedSourceId.startsWith('screen:') && (
           <p className="text-[11px] text-[#8C98AB]">
-            Выбран захват всего экрана: если окно игры не отображается в списке окон (особенность DirectX / античита), на момент снимка «Хронометр Адена» на долю секунды становится прозрачным, чтобы не перекрывать «Игровой отчет».
+            Выбран захват всего экрана: на момент снимка «Хронометр Адена» на долю секунды становится прозрачным, чтобы не перекрывать «Игровой отчет».
           </p>
         )}
 
