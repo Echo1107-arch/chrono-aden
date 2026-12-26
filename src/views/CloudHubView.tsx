@@ -5,8 +5,10 @@ import {
   Cloud,
   CloudOff,
   Coins,
+  Copy,
   Download,
   Globe,
+  KeyRound,
   Loader2,
   LogIn,
   LogOut,
@@ -21,6 +23,7 @@ import {
 } from 'lucide-react';
 import type { CloudTrackerSyncApi } from '../hooks/useCloudTrackerSync';
 import type { SyncedTrackerReportRecord } from '../lib/cloudSync';
+import { isDesktopApp } from '../lib/storage';
 import { formatCompactNumber, formatFullNumber } from '../lib/tracker';
 
 interface CloudHubViewProps {
@@ -68,6 +71,11 @@ export function CloudHubView({
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState(cloud.deviceConfig.deviceName);
   const [confirmDeleteDeviceId, setConfirmDeleteDeviceId] = useState<string | null>(null);
+  const [showPairingInput, setShowPairingInput] = useState<boolean>(() => isDesktopApp());
+  const [pairingInput, setPairingInput] = useState('');
+  const [generatedPairingCode, setGeneratedPairingCode] = useState('');
+  const [pairingCopied, setPairingCopied] = useState(false);
+  const runningDesktop = isDesktopApp();
 
   const filteredReports = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -119,6 +127,50 @@ export function CloudHubView({
       onNotify('Вход выполнен', 'Облачная синхронизация подключена', 'info');
     } catch {
       // Error displayed in banner
+    }
+  };
+
+  const handleSignInWithCode = async () => {
+    const clean = pairingInput.trim();
+    if (!clean) return;
+    try {
+      await cloud.signInWithPairingCode(clean);
+      setPairingInput('');
+      onNotify('ПК подключён', 'Облачная синхронизация активна и сохранена', 'info');
+    } catch {
+      // Error displayed in banner
+    }
+  };
+
+  const handleGeneratePairingCode = async () => {
+    try {
+      const code = await cloud.generatePairingCode();
+      setGeneratedPairingCode(code);
+      try {
+        await navigator.clipboard.writeText(code);
+        setPairingCopied(true);
+        window.setTimeout(() => setPairingCopied(false), 3000);
+        onNotify(
+          'Код для ПК скопирован',
+          'Вставьте его в настольном приложении во вкладке «Облако (ПК)»',
+          'info',
+        );
+      } catch {
+        onNotify('Код для ПК создан', 'Нажмите «Копировать код» и вставьте на ПК', 'info');
+      }
+    } catch {
+      // Error displayed in banner
+    }
+  };
+
+  const handleCopyPairingCode = async () => {
+    if (!generatedPairingCode) return;
+    try {
+      await navigator.clipboard.writeText(generatedPairingCode);
+      setPairingCopied(true);
+      window.setTimeout(() => setPairingCopied(false), 2500);
+    } catch {
+      // Ignore clipboard failure
     }
   };
 
@@ -212,7 +264,67 @@ export function CloudHubView({
                 Нет подключения к интернету
               </span>
             )}
+
+            {!showPairingInput && (
+              <button
+                type="button"
+                onClick={() => setShowPairingInput(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[#CBD5E1] bg-[#161C26] hover:bg-[#1F2735] border border-[#293446] rounded-lg transition-colors cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-[#E6B862]" />
+                <span>Войти по коду из веб-версии</span>
+              </button>
+            )}
           </div>
+
+          {showPairingInput && (
+            <div className="bg-[#0D1118] border border-[#243044] rounded-lg p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#E6B862]">
+                  <KeyRound className="w-4 h-4 shrink-0" />
+                  <span>Быстрое подключение ПК по коду из веб-версии</span>
+                </div>
+              </div>
+              <p className="text-xs text-[#9BA6B8] leading-relaxed">
+                Если при входе через браузер на ПК возникает ошибка{' '}
+                <code className="px-1 py-0.5 rounded bg-[#141A24] text-[#FCA5A5]">
+                  auth/unauthorized-domain
+                </code>
+                , откройте веб-версию «Хронометр Адена», нажмите{' '}
+                <strong className="text-[#E6E9EF]">«Код входа для ПК (.exe)»</strong> во вкладке
+                «Облако (ПК)» и вставьте код сюда. Один код подходит для всех 5 ПК, а вход
+                сохранится навсегда.
+              </p>
+              <form
+                className="flex flex-col sm:flex-row gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSignInWithCode();
+                }}
+              >
+                <input
+                  type="text"
+                  value={pairingInput}
+                  onChange={(e) => setPairingInput(e.target.value)}
+                  disabled={cloud.authBusy || !isOnline}
+                  placeholder="Вставьте код ADEN-AUTH-1...."
+                  className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-[#121721] border border-[#2A3649] focus:border-[#D4A14A] rounded-md text-[#F1F5F9] placeholder:text-[#64748B] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={cloud.authBusy || !isOnline || !pairingInput.trim()}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] disabled:opacity-50 rounded-md transition-colors cursor-pointer shrink-0"
+                >
+                  {cloud.authBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <KeyRound className="w-3.5 h-3.5" />
+                  )}
+                  <span>Подключить ПК</span>
+                </button>
+              </form>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -306,6 +418,23 @@ export function CloudHubView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!runningDesktop && (
+            <button
+              type="button"
+              disabled={cloud.authBusy || !isOnline}
+              onClick={() => void handleGeneratePairingCode()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#E6B862] bg-[#1C1810] hover:bg-[#262014] border border-[#D4A14A]/40 disabled:opacity-50 rounded-md transition-colors cursor-pointer"
+              title="Создать одноразовый код входа для подключения настольных приложений (.exe)"
+            >
+              {cloud.authBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <KeyRound className="w-3.5 h-3.5" />
+              )}
+              <span>Код входа для ПК (.exe)</span>
+            </button>
+          )}
+
           <button
             type="button"
             disabled={cloud.syncing || !isOnline}
@@ -331,6 +460,47 @@ export function CloudHubView({
           </button>
         </div>
       </div>
+
+      {/* Generated Desktop Pairing Code Banner (Web mode) */}
+      {generatedPairingCode && (
+        <div className="bg-[#121A17] border border-[#245A3D] rounded-xl p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#4ADE80]">
+              <KeyRound className="w-4 h-4 shrink-0" />
+              <span>Код входа для настольных ПК готов (действует ~1 час)</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyPairingCode()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors cursor-pointer"
+              >
+                {pairingCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{pairingCopied ? 'Скопировано!' : 'Копировать код'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setGeneratedPairingCode('')}
+                className="text-xs text-[#8C98AB] hover:text-[#E6E9EF] px-2 py-1 cursor-pointer"
+              >
+                Скрыть
+              </button>
+            </div>
+          </div>
+          <p className="text-xs text-[#A7F3D0]/85 leading-relaxed">
+            Вставьте этот код в настольном «Хронометр Адена» во вкладке «Облако (ПК)» → «Войти по
+            коду из веб-версии». Один и тот же код можно вставить сразу на все 5 компьютеров —
+            после входа каждый ПК запомнит сессию навсегда.
+          </p>
+          <input
+            type="text"
+            readOnly
+            value={generatedPairingCode}
+            onFocus={(e) => e.currentTarget.select()}
+            className="w-full px-3 py-1.5 text-[11px] font-mono bg-[#0B0F14] border border-[#1F3A2B] rounded text-[#CBD5E1] focus:outline-none"
+          />
+        </div>
+      )}
 
       {/* Summary KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">

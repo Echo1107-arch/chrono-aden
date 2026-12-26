@@ -1,0 +1,1036 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { DesktopCaptureWindow } from '../desktop';
+import { recognizeItemsWithIconsFromDataUrl, terminateFarmOcrWorker } from '../lib/farmOcr';
+import { isDesktopApp } from '../lib/storage';
+import { getOrCreateTracker, matchInventoryItemsToConsumables } from '../lib/tracker';
+import {
+  captureFrameDataUrlFromVideo,
+  scanTrackerZonesFromSource,
+  terminateTrackerOcrWorker,
+} from '../lib/trackerOcr';
+import type {
+  Character,
+  CharacterTrackerState,
+  FarmItemEntry,
+  TrackerCaptureConfig,
+} from '../types';
+
+export interface SlotRuntimeInfo {
+  cooldownState: 'ready' | 'cooldown' | 'unknown';
+  cooldownSeconds: number | null;
+  capped99Plus: boolean;
+  updatedAtMs: number;
+}
+
+export interface CharacterTrackerRuntime {
+  windowId: string;
+  browserStreamActive: boolean;
+  browserSourceName: string;
+  liveActive: boolean;
+  scanningNow: boolean;
+  pollCount: number;
+  lastScanAtMs: number | null;
+  lastReadFields: number;
+  captureError: string;
+  unmatchedInvItems: FarmItemEntry[];
+  lastInventorySummary: string;
+  slotRuntimeStatus: Record<string, SlotRuntimeInfo>;
+}
+
+export const EMPTY_CHAR_RUNTIME: CharacterTrackerRuntime = {
+  windowId: '',
+  browserStreamActive: false,
+  browserSourceName: '',
+  liveActive: false,
+  scanningNow: false,
+  pollCount: 0,
+  lastScanAtMs: null,
+  lastReadFields: 0,
+  captureError: '',
+  unmatchedInvItems: [],
+  lastInventorySummary: '',
+  slotRuntimeStatus: {},
+};
+
+interface StreamEntry {
+  sourceId: string;
+  stream: MediaStream;
+  video: HTMLVideoElement;
+  label: string;
+}
+
+export interface MultiWindowTrackerApi {
+  desktopAvailable: boolean;
+  desktopWindows: DesktopCaptureWindow[];
+  loadingWindows: boolean;
+  runtimes: Record<string, CharacterTrackerRuntime>;
+  activeCharIds: Set<string>;
+  activeCount: number;
+  refreshDesktopWindows: () => Promise<DesktopCaptureWindow[]>;
+  getCharRuntime: (charId: string) => CharacterTrackerRuntime;
+  hasConfiguredZones: (character: Character) => boolean;
+  isCharSourceReady: (charId: string) => boolean;
+  setCharWindowId: (charId: string, windowId: string) => void;
+  connectBrowserScreen: (charId: string) => Promise<void>;
+  disconnectBrowserScreen: (charId: string) => void;
+  grabSnapshotDataUrl: (charId: string) => Promise<string | null>;
+  scanCharNow: (charId: string) => Promise<void>;
+  startCharLive: (charId: string) => boolean;
+  stopCharLive: (charId: string) => void;
+  toggleCharLive: (charId: string) => boolean;
+  startAllReady: (charIds: string[]) => { started: number; skipped: number };
+  stopAllLive: () => void;
+  clearCharShotStreak: (charId: string, kind: 'soulshots' | 'spiritshots') => void;
+  setCharCaptureError: (charId: string, message: string) => void;
+  setCharInventoryFeedback: (
+    charId: string,
+    unmatched: FarmItemEntry[],
+    summary: string,
+  ) => void;
+}
+
+export function characterHasConfiguredZones(character: Character): boolean {
+  const cfg = character.tracker?.captureConfig;
+  if (!cfg) return false;
+  return (
+    Object.values(cfg.zones ?? {}).some(Boolean) ||
+    Object.values(cfg.consumableZones ?? {}).some(Boolean) ||
+    Boolean(cfg.inventoryRect && cfg.syncInventoryOnPoll)
+  );
+}
+
+export function useMultiWindowTracker(
+  characters: Character[],
+  onUpdateTracker: (
+    charId: string,
+    tracker: CharacterTrackerState,
+    level?: number,
+  ) => void,
+): MultiWindowTrackerApi {
+  const desktopAvailable = isDesktopApp() && Boolean(window.adenDesktop?.listCaptureWindows);
+
+  const [desktopWindows, setDesktopWindows] = useState<DesktopCaptureWindow[]>([]);
+  const [loadingWindows, setLoadingWindows] = useState(false);
+  const [runtimes, setRuntimes] = useState<Record<string, CharacterTrackerRuntime>>({});
+
+  const charactersRef = useRef(characters);
+  charactersRef.current = characters;
+  const onUpdateTrackerRef = useRef(onUpdateTracker);
+  onUpdateTrackerRef.current = onUpdateTracker;
+  const runtimesRef = useRef(runtimes);
+  runtimesRef.current = runtimes;
+  const desktopWindowsRef = useRef(desktopWindows);
+  desktopWindowsRef.current = desktopWindows;
+
+  const streamsMapRef = useRef<Map<string, StreamEntry>>(new Map());
+  const inFlightMapRef = useRef<Map<string, boolean>>(new Map());
+  const intervalsMapRef = useRef<Map<string, { timerId: number; intervalSec: number }>>(
+    new Map(),
+  );
+  const startTimeoutsMapRef = useRef<Map<string, number>>(new Map());
+  const shotStreakMapRef = useRef<
+    Map<
+      string,
+      Record<'soulshots' | 'spiritshots', { target: boolean; count: number } | null>
+    >
+  >(new Map());
+  const slotBaselineLumMapRef = useRef<Map<string, Record<string, number>>>(new Map());
+
+  const patchRuntime = useCallback(
+    (charId: string, patch: Partial<CharacterTrackerRuntime>) => {
+      setRuntimes((prev) => {
+        const cur = prev[charId] ?? EMPTY_CHAR_RUNTIME;
+        const next: Record<string, CharacterTrackerRuntime> = {
+          ...prev,
+          [charId]: { ...cur, ...patch },
+        };
+        runtimesRef.current = next;
+        return next;
+      });
+    },
+    [],
+  );
+
+  const stopCharStream = useCallback(
+    (charId: string) => {
+      const entry = streamsMapRef.current.get(charId);
+      if (entry) {
+        for (const track of entry.stream.getTracks()) {
+          track.stop();
+        }
+        entry.video.pause();
+        entry.video.srcObject = null;
+        streamsMapRef.current.delete(charId);
+      }
+      patchRuntime(charId, {
+        browserStreamActive: false,
+        browserSourceName: '',
+      });
+    },
+    [patchRuntime],
+  );
+
+  const clearCharTimers = useCallback((charId: string) => {
+    const startTimeout = startTimeoutsMapRef.current.get(charId);
+    if (typeof startTimeout === 'number') {
+      window.clearTimeout(startTimeout);
+      startTimeoutsMapRef.current.delete(charId);
+    }
+    const existing = intervalsMapRef.current.get(charId);
+    if (existing) {
+      window.clearInterval(existing.timerId);
+      intervalsMapRef.current.delete(charId);
+    }
+  }, []);
+
+  // Cleanup everything on app unmount
+  useEffect(() => {
+    return () => {
+      for (const timeoutId of startTimeoutsMapRef.current.values()) {
+        window.clearTimeout(timeoutId);
+      }
+      startTimeoutsMapRef.current.clear();
+      for (const item of intervalsMapRef.current.values()) {
+        window.clearInterval(item.timerId);
+      }
+      intervalsMapRef.current.clear();
+      for (const entry of streamsMapRef.current.values()) {
+        for (const track of entry.stream.getTracks()) track.stop();
+        entry.video.pause();
+        entry.video.srcObject = null;
+      }
+      streamsMapRef.current.clear();
+      void terminateTrackerOcrWorker();
+      void terminateFarmOcrWorker();
+    };
+  }, []);
+
+  // Auto-bind available desktop windows to characters based on saved sourceName (avoiding duplicate assignments)
+  const reconcileDesktopWindows = useCallback(
+    (list: DesktopCaptureWindow[]) => {
+      setRuntimes((prev) => {
+        const next: Record<string, CharacterTrackerRuntime> = { ...prev };
+        const usedIds = new Set<string>();
+
+        // 1. Keep valid already-selected window IDs
+        for (const ch of charactersRef.current) {
+          const curId = next[ch.id]?.windowId || '';
+          if (curId && list.some((w) => w.id === curId)) {
+            usedIds.add(curId);
+          }
+        }
+
+        // 2. Match saved sourceName (exact match first, then substring by character name)
+        for (const ch of charactersRef.current) {
+          const cur = next[ch.id] ?? EMPTY_CHAR_RUNTIME;
+          if (cur.windowId && list.some((w) => w.id === cur.windowId)) continue;
+
+          const savedName = ch.tracker?.captureConfig?.sourceName?.trim().toLowerCase() || '';
+          const charNameLower = ch.name.trim().toLowerCase();
+
+          let matched: DesktopCaptureWindow | undefined;
+          if (savedName) {
+            matched =
+              list.find((w) => !usedIds.has(w.id) && w.name.toLowerCase() === savedName) ??
+              list.find((w) => w.name.toLowerCase() === savedName);
+          }
+          if (!matched && charNameLower.length >= 2) {
+            matched = list.find(
+              (w) =>
+                !usedIds.has(w.id) &&
+                w.kind !== 'screen' &&
+                w.name.toLowerCase().includes(charNameLower),
+            );
+          }
+          if (!matched && list.length > 0 && charactersRef.current.length === 1) {
+            matched = list[0];
+          }
+
+          if (matched) {
+            usedIds.add(matched.id);
+            next[ch.id] = { ...cur, windowId: matched.id };
+          } else if (cur.windowId) {
+            next[ch.id] = { ...cur, windowId: '' };
+          }
+        }
+
+        runtimesRef.current = next;
+        return next;
+      });
+    },
+    [],
+  );
+
+  const refreshDesktopWindows = useCallback(async (): Promise<DesktopCaptureWindow[]> => {
+    const bridge = window.adenDesktop;
+    if (!bridge?.listCaptureWindows) return [];
+    setLoadingWindows(true);
+    try {
+      const list = await bridge.listCaptureWindows();
+      desktopWindowsRef.current = list;
+      setDesktopWindows(list);
+      reconcileDesktopWindows(list);
+      return list;
+    } catch {
+      return [];
+    } finally {
+      setLoadingWindows(false);
+    }
+  }, [reconcileDesktopWindows]);
+
+  useEffect(() => {
+    if (desktopAvailable) {
+      void refreshDesktopWindows();
+    }
+  }, [desktopAvailable, refreshDesktopWindows]);
+
+  // Reconcile when new characters are added or deleted
+  useEffect(() => {
+    const validIds = new Set(characters.map((c) => c.id));
+    for (const charId of Array.from(intervalsMapRef.current.keys())) {
+      if (!validIds.has(charId)) {
+        clearCharTimers(charId);
+        stopCharStream(charId);
+      }
+    }
+    if (desktopAvailable && desktopWindowsRef.current.length > 0) {
+      reconcileDesktopWindows(desktopWindowsRef.current);
+    }
+  }, [characters, desktopAvailable, reconcileDesktopWindows, clearCharTimers, stopCharStream]);
+
+  const ensureDesktopVideoStream = useCallback(
+    async (charId: string, sourceId: string): Promise<HTMLVideoElement | null> => {
+      if (!sourceId.startsWith('window:')) return null;
+      if (!navigator.mediaDevices?.getUserMedia) return null;
+
+      const existing = streamsMapRef.current.get(charId);
+      if (
+        existing &&
+        existing.sourceId === sourceId &&
+        existing.stream.getVideoTracks().some((t) => t.readyState === 'live') &&
+        existing.video.videoWidth >= 20
+      ) {
+        return existing.video;
+      }
+
+      if (existing) {
+        for (const track of existing.stream.getTracks()) track.stop();
+        existing.video.pause();
+        existing.video.srcObject = null;
+        streamsMapRef.current.delete(charId);
+      }
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            mandatory: {
+              chromeMediaSource: 'desktop',
+              chromeMediaSourceId: sourceId,
+              maxWidth: 1920,
+              maxHeight: 1080,
+              maxFrameRate: 1,
+            },
+          } as unknown as MediaTrackConstraints,
+        });
+
+        const video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        video.srcObject = stream;
+
+        await new Promise<void>((resolve, reject) => {
+          const timeoutId = window.setTimeout(() => reject(new Error('timeout')), 3000);
+          video.onloadedmetadata = () => {
+            window.clearTimeout(timeoutId);
+            resolve();
+          };
+          video.onerror = () => {
+            window.clearTimeout(timeoutId);
+            reject(new Error('video error'));
+          };
+        });
+
+        await video.play();
+        if (video.videoWidth < 20 || video.videoHeight < 20) {
+          await new Promise((resolve) => window.setTimeout(resolve, 150));
+        }
+
+        if (video.videoWidth < 20 || video.videoHeight < 20) {
+          for (const t of stream.getTracks()) t.stop();
+          return null;
+        }
+
+        const label =
+          desktopWindowsRef.current.find((w) => w.id === sourceId)?.name || sourceId;
+        streamsMapRef.current.set(charId, { sourceId, stream, video, label });
+        return video;
+      } catch {
+        return null;
+      }
+    },
+    [],
+  );
+
+  const setCharWindowId = useCallback(
+    (charId: string, windowId: string) => {
+      const prevStream = streamsMapRef.current.get(charId);
+      if (prevStream && prevStream.sourceId !== windowId) {
+        for (const track of prevStream.stream.getTracks()) track.stop();
+        prevStream.video.pause();
+        prevStream.video.srcObject = null;
+        streamsMapRef.current.delete(charId);
+      }
+
+      patchRuntime(charId, { windowId, captureError: '' });
+
+      const ch = charactersRef.current.find((c) => c.id === charId);
+      const win = desktopWindowsRef.current.find((w) => w.id === windowId);
+      if (ch && win) {
+        const curTracker = getOrCreateTracker(ch);
+        const curCfg: TrackerCaptureConfig = curTracker.captureConfig ?? {
+          intervalSec: 5,
+          zones: {},
+          consumableZones: {},
+        };
+        onUpdateTrackerRef.current(charId, {
+          ...curTracker,
+          captureConfig: { ...curCfg, sourceName: win.name },
+          updatedAtMs: Date.now(),
+        });
+      }
+    },
+    [patchRuntime],
+  );
+
+  const connectBrowserScreen = useCallback(
+    async (charId: string) => {
+      patchRuntime(charId, { captureError: '' });
+      if (!navigator.mediaDevices?.getDisplayMedia) {
+        patchRuntime(charId, {
+          captureError: 'Браузер не поддерживает захват экрана (getDisplayMedia).',
+        });
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getDisplayMedia({
+          audio: false,
+          video: { cursor: 'never' } as MediaTrackConstraints,
+        });
+
+        stopCharStream(charId);
+
+        const track = stream.getVideoTracks()[0];
+        const video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        video.srcObject = stream;
+
+        await new Promise<void>((resolve, reject) => {
+          const timeoutId = window.setTimeout(() => reject(new Error('timeout')), 4000);
+          video.onloadedmetadata = () => {
+            window.clearTimeout(timeoutId);
+            resolve();
+          };
+          video.onerror = () => {
+            window.clearTimeout(timeoutId);
+            reject(new Error('video error'));
+          };
+        });
+        await video.play();
+
+        const label = track?.label || 'Экран / окно браузера';
+        if (track) {
+          track.addEventListener('ended', () => {
+            clearCharTimers(charId);
+            patchRuntime(charId, { liveActive: false });
+            stopCharStream(charId);
+          });
+        }
+
+        streamsMapRef.current.set(charId, {
+          sourceId: `browser:${charId}`,
+          stream,
+          video,
+          label,
+        });
+        patchRuntime(charId, {
+          browserStreamActive: true,
+          browserSourceName: label,
+          captureError: '',
+        });
+
+        const ch = charactersRef.current.find((c) => c.id === charId);
+        if (ch) {
+          const curTracker = getOrCreateTracker(ch);
+          const curCfg = curTracker.captureConfig ?? { intervalSec: 5, zones: {} };
+          onUpdateTrackerRef.current(charId, {
+            ...curTracker,
+            captureConfig: { ...curCfg, sourceName: label },
+            updatedAtMs: Date.now(),
+          });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg && !/denied|abort|cancel|dismiss/i.test(msg)) {
+          patchRuntime(charId, { captureError: 'Не удалось подключить захват экрана.' });
+        }
+      }
+    },
+    [patchRuntime, stopCharStream, clearCharTimers],
+  );
+
+  const disconnectBrowserScreen = useCallback(
+    (charId: string) => {
+      clearCharTimers(charId);
+      patchRuntime(charId, { liveActive: false });
+      stopCharStream(charId);
+    },
+    [clearCharTimers, patchRuntime, stopCharStream],
+  );
+
+  const grabSnapshotDataUrl = useCallback(
+    async (charId: string): Promise<string | null> => {
+      patchRuntime(charId, { captureError: '' });
+      const rt = runtimesRef.current[charId] ?? EMPTY_CHAR_RUNTIME;
+
+      if (desktopAvailable && window.adenDesktop?.captureWindowFrame) {
+        const sourceId = rt.windowId;
+        if (!sourceId) {
+          patchRuntime(charId, { captureError: 'Сначала выберите окно игры для этого персонажа.' });
+          return null;
+        }
+        const video = await ensureDesktopVideoStream(charId, sourceId);
+        if (video) {
+          const frame = captureFrameDataUrlFromVideo(video);
+          if (frame) return frame;
+        }
+        const res = await window.adenDesktop.captureWindowFrame({
+          sourceId,
+          hideSelf: false,
+        });
+        if (!res.ok || !res.dataUrl) {
+          patchRuntime(charId, { captureError: res.error || 'Не удалось снять кадр окна.' });
+          return null;
+        }
+        return res.dataUrl;
+      }
+
+      const entry = streamsMapRef.current.get(charId);
+      if (!entry || !entry.stream.getVideoTracks().some((t) => t.readyState === 'live')) {
+        patchRuntime(charId, {
+          captureError: 'Сначала выберите окно или экран для захвата этого персонажа.',
+        });
+        return null;
+      }
+      const frame = captureFrameDataUrlFromVideo(entry.video);
+      if (!frame) {
+        patchRuntime(charId, { captureError: 'Не удалось получить кадр из потока захвата.' });
+        return null;
+      }
+      return frame;
+    },
+    [desktopAvailable, ensureDesktopVideoStream, patchRuntime],
+  );
+
+  const stopCharLive = useCallback(
+    (charId: string) => {
+      clearCharTimers(charId);
+      patchRuntime(charId, { liveActive: false });
+    },
+    [clearCharTimers, patchRuntime],
+  );
+
+  const scanCharNow = useCallback(
+    async (charId: string) => {
+      if (inFlightMapRef.current.get(charId)) return;
+      const ch = charactersRef.current.find((c) => c.id === charId);
+      if (!ch) return;
+
+      const curTracker = getOrCreateTracker(ch);
+      const cfg = curTracker.captureConfig;
+      const zones = cfg?.zones ?? {};
+      const consumableZones = cfg?.consumableZones ?? {};
+      if (!characterHasConfiguredZones(ch)) {
+        patchRuntime(charId, {
+          captureError: 'Сначала разметьте хотя бы одну зону захвата.',
+          liveActive: false,
+        });
+        clearCharTimers(charId);
+        return;
+      }
+
+      inFlightMapRef.current.set(charId, true);
+      patchRuntime(charId, { scanningNow: true, captureError: '' });
+
+      try {
+        const rt = runtimesRef.current[charId] ?? EMPTY_CHAR_RUNTIME;
+        let source: HTMLVideoElement | string | null = null;
+
+        if (desktopAvailable && window.adenDesktop?.captureWindowFrame) {
+          const sourceId = rt.windowId;
+          if (!sourceId) {
+            patchRuntime(charId, {
+              captureError: 'Не выбрано окно игры.',
+              liveActive: false,
+            });
+            clearCharTimers(charId);
+            return;
+          }
+          const liveVideo = await ensureDesktopVideoStream(charId, sourceId);
+          if (liveVideo) {
+            source = liveVideo;
+          } else {
+            const res = await window.adenDesktop.captureWindowFrame({
+              sourceId,
+              hideSelf: false,
+            });
+            if (!res.ok || !res.dataUrl) {
+              patchRuntime(charId, {
+                captureError: res.error || 'Не удалось захватить кадр окна.',
+              });
+              return;
+            }
+            source = res.dataUrl;
+          }
+        } else {
+          const entry = streamsMapRef.current.get(charId);
+          if (!entry || !entry.stream.getVideoTracks().some((t) => t.readyState === 'live')) {
+            patchRuntime(charId, {
+              captureError: 'Поток захвата экрана остановлен.',
+              liveActive: false,
+            });
+            clearCharTimers(charId);
+            return;
+          }
+          source = entry.video;
+        }
+
+        let baselineMap = slotBaselineLumMapRef.current.get(charId);
+        if (!baselineMap) {
+          baselineMap = {};
+          slotBaselineLumMapRef.current.set(charId, baselineMap);
+        }
+
+        const cooldownTrackedIds = new Set(
+          curTracker.consumables.filter((item) => item.trackCooldown).map((item) => item.id),
+        );
+        const result = await scanTrackerZonesFromSource(source, zones, consumableZones, {
+          slotBaselineLuminance: baselineMap,
+          cooldownTrackedIds,
+        });
+        const scanNowMs = Date.now();
+
+        const detailEntries = Object.entries(result.consumableDetails);
+        const prevRt = runtimesRef.current[charId] ?? EMPTY_CHAR_RUNTIME;
+        let nextSlotStatus = prevRt.slotRuntimeStatus;
+        if (detailEntries.length > 0) {
+          nextSlotStatus = { ...prevRt.slotRuntimeStatus };
+          for (const [cnsId, detail] of detailEntries) {
+            if (detail.cooldownState === 'ready' && detail.meanLuminance >= 50) {
+              const prevBase = baselineMap[cnsId] ?? 0;
+              baselineMap[cnsId] = Math.max(prevBase * 0.96, detail.meanLuminance);
+            }
+            nextSlotStatus[cnsId] = {
+              cooldownState: detail.cooldownState,
+              cooldownSeconds:
+                detail.cooldownState === 'cooldown' ? detail.cooldownSeconds : null,
+              capped99Plus:
+                detail.capped99Plus ||
+                Boolean(
+                  prevRt.slotRuntimeStatus[cnsId]?.capped99Plus &&
+                    detail.cooldownState === 'cooldown',
+                ),
+              updatedAtMs: scanNowMs,
+            };
+          }
+        }
+
+        patchRuntime(charId, {
+          lastScanAtMs: scanNowMs,
+          pollCount: prevRt.pollCount + 1,
+          lastReadFields: result.readCount,
+          slotRuntimeStatus: nextSlotStatus,
+        });
+
+        if (result.readCount === 0 && !(cfg?.syncInventoryOnPoll && cfg.inventoryRect)) {
+          return;
+        }
+
+        // Re-read fresh character state after async OCR completes
+        const freshChar = charactersRef.current.find((c) => c.id === charId);
+        if (!freshChar) return;
+        const freshTracker = getOrCreateTracker(freshChar);
+
+        let streaks = shotStreakMapRef.current.get(charId);
+        if (!streaks) {
+          streaks = { soulshots: null, spiritshots: null };
+          shotStreakMapRef.current.set(charId, streaks);
+        }
+
+        let nextLevel: number | undefined;
+        let changed = false;
+        const patch: Partial<CharacterTrackerState> = {};
+
+        if (typeof result.fields.level === 'number' && result.fields.level !== freshChar.level) {
+          nextLevel = result.fields.level;
+          changed = true;
+        }
+        if (
+          typeof result.fields.expPercent === 'number' &&
+          result.fields.expPercent !== freshTracker.expPercent
+        ) {
+          patch.expPercent = result.fields.expPercent;
+          changed = true;
+        }
+        if (
+          typeof result.fields.expRaw === 'number' &&
+          result.fields.expRaw !== freshTracker.expRaw
+        ) {
+          patch.expRaw = result.fields.expRaw;
+          changed = true;
+        }
+        if (
+          typeof result.fields.adena === 'number' &&
+          result.fields.adena !== freshTracker.adena
+        ) {
+          patch.adena = result.fields.adena;
+          changed = true;
+        }
+        if (
+          typeof result.fields.coins === 'number' &&
+          result.fields.coins !== freshTracker.coins
+        ) {
+          patch.coins = result.fields.coins;
+          changed = true;
+        }
+
+        if (typeof result.fields.soulshots === 'number') {
+          const nextPresent = result.fields.soulshots > 0;
+          const prevPresent = freshTracker.soulshots > 0;
+          if (nextPresent === prevPresent) {
+            streaks.soulshots = null;
+          } else {
+            const prevStreak = streaks.soulshots;
+            const nextCount =
+              prevStreak && prevStreak.target === nextPresent ? prevStreak.count + 1 : 1;
+            if (nextCount >= 2) {
+              patch.soulshots = nextPresent ? 1 : 0;
+              streaks.soulshots = null;
+              changed = true;
+            } else {
+              streaks.soulshots = { target: nextPresent, count: nextCount };
+            }
+          }
+        }
+
+        if (typeof result.fields.spiritshots === 'number') {
+          const nextPresent = result.fields.spiritshots > 0;
+          const prevPresent = freshTracker.spiritshots > 0;
+          if (nextPresent === prevPresent) {
+            streaks.spiritshots = null;
+          } else {
+            const prevStreak = streaks.spiritshots;
+            const nextCount =
+              prevStreak && prevStreak.target === nextPresent ? prevStreak.count + 1 : 1;
+            if (nextCount >= 2) {
+              patch.spiritshots = nextPresent ? 1 : 0;
+              streaks.spiritshots = null;
+              changed = true;
+            } else {
+              streaks.spiritshots = { target: nextPresent, count: nextCount };
+            }
+          }
+        }
+
+        const cnsEntries = Object.entries(result.consumables);
+        const nowMs = Date.now();
+        let workingConsumables = freshTracker.consumables;
+        let cnsChanged = false;
+
+        if (cnsEntries.length > 0) {
+          workingConsumables = workingConsumables.map((item) => {
+            if (
+              item.trackingMode === 'manual' ||
+              item.trackingMode === 'timer' ||
+              item.trackingMode === 'inventory'
+            ) {
+              return item;
+            }
+            const parsedCount = result.consumables[item.id];
+            if (typeof parsedCount === 'number' && parsedCount !== item.count) {
+              cnsChanged = true;
+              return {
+                ...item,
+                count: parsedCount,
+                lastSyncedAtMs: nowMs,
+                lastSyncedSource: 'slot_ocr' as const,
+              };
+            }
+            return item;
+          });
+        }
+
+        if (cfg?.syncInventoryOnPoll && cfg.inventoryRect) {
+          const frameUrl =
+            typeof source === 'string' ? source : captureFrameDataUrlFromVideo(source);
+          if (frameUrl) {
+            const invItems = await recognizeItemsWithIconsFromDataUrl(frameUrl, cfg.inventoryRect);
+            const { matchedUpdates, unmatchedItems } = matchInventoryItemsToConsumables(
+              workingConsumables,
+              invItems,
+            );
+            if (Object.keys(matchedUpdates).length > 0) {
+              workingConsumables = workingConsumables.map((item) => {
+                if (
+                  typeof result.consumables[item.id] === 'number' &&
+                  item.trackingMode !== 'inventory'
+                ) {
+                  return item;
+                }
+                const upd = matchedUpdates[item.id];
+                if (upd && upd.count !== item.count) {
+                  cnsChanged = true;
+                  return {
+                    ...item,
+                    count: upd.count,
+                    lastSyncedAtMs: nowMs,
+                    lastSyncedSource: 'inventory' as const,
+                  };
+                }
+                return item;
+              });
+            }
+            patchRuntime(charId, {
+              unmatchedInvItems: unmatchedItems.slice(0, 12),
+              lastInventorySummary: `Инвентарь: найдено ${invItems.length}, совпало ${Object.keys(matchedUpdates).length}`,
+            });
+          }
+        }
+
+        if (cnsChanged) {
+          patch.consumables = workingConsumables;
+          changed = true;
+        }
+
+        if (changed) {
+          onUpdateTrackerRef.current(
+            freshChar.id,
+            {
+              ...freshTracker,
+              ...patch,
+              updatedAtMs: nowMs,
+            },
+            nextLevel,
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg !== 'Tracker OCR terminated') {
+          patchRuntime(charId, { captureError: 'Ошибка распознавания цифр с кадра.' });
+        }
+      } finally {
+        inFlightMapRef.current.set(charId, false);
+        patchRuntime(charId, { scanningNow: false });
+      }
+    },
+    [desktopAvailable, ensureDesktopVideoStream, patchRuntime, clearCharTimers],
+  );
+
+  const scheduleCharInterval = useCallback(
+    (charId: string, intervalSec: number, initialDelayMs = 0) => {
+      clearCharTimers(charId);
+      const clampedSec = Math.max(2, Math.min(300, Math.round(intervalSec || 5)));
+
+      const begin = () => {
+        if (!runtimesRef.current[charId]?.liveActive) return;
+        void scanCharNow(charId);
+        const timerId = window.setInterval(() => {
+          void scanCharNow(charId);
+        }, clampedSec * 1000);
+        intervalsMapRef.current.set(charId, { timerId, intervalSec: clampedSec });
+      };
+
+      if (initialDelayMs > 0) {
+        const timeoutId = window.setTimeout(() => {
+          startTimeoutsMapRef.current.delete(charId);
+          begin();
+        }, initialDelayMs);
+        startTimeoutsMapRef.current.set(charId, timeoutId);
+      } else {
+        begin();
+      }
+    },
+    [clearCharTimers, scanCharNow],
+  );
+
+  // If the user changes intervalSec while a character is live, smoothly reschedule only that character
+  useEffect(() => {
+    for (const ch of characters) {
+      const rt = runtimesRef.current[ch.id];
+      if (!rt?.liveActive) continue;
+      const desiredSec = Math.max(
+        2,
+        Math.min(300, Math.round(ch.tracker?.captureConfig?.intervalSec ?? 5)),
+      );
+      const activeTimer = intervalsMapRef.current.get(ch.id);
+      if (activeTimer && activeTimer.intervalSec !== desiredSec) {
+        scheduleCharInterval(ch.id, desiredSec, 0);
+      }
+    }
+  }, [characters, scheduleCharInterval]);
+
+  const isCharSourceReady = useCallback(
+    (charId: string): boolean => {
+      const rt = runtimesRef.current[charId] ?? EMPTY_CHAR_RUNTIME;
+      return desktopAvailable ? Boolean(rt.windowId) : rt.browserStreamActive;
+    },
+    [desktopAvailable],
+  );
+
+  const startCharLive = useCallback(
+    (charId: string, initialDelayMs = 0): boolean => {
+      const ch = charactersRef.current.find((c) => c.id === charId);
+      if (!ch) return false;
+      if (!isCharSourceReady(charId)) {
+        patchRuntime(charId, {
+          captureError: desktopAvailable
+            ? 'Выберите окно игры для этого персонажа.'
+            : 'Сначала подключите окно или экран игры для этого персонажа.',
+        });
+        return false;
+      }
+      if (!characterHasConfiguredZones(ch)) {
+        patchRuntime(charId, {
+          captureError: 'Сначала нажмите «Автопоиск зон» или «Настроить зоны» для этого персонажа.',
+        });
+        return false;
+      }
+
+      const intervalSec = Math.max(
+        2,
+        Math.min(300, Math.round(ch.tracker?.captureConfig?.intervalSec ?? 5)),
+      );
+      patchRuntime(charId, { liveActive: true, captureError: '' });
+      scheduleCharInterval(charId, intervalSec, initialDelayMs);
+      return true;
+    },
+    [desktopAvailable, isCharSourceReady, patchRuntime, scheduleCharInterval],
+  );
+
+  const toggleCharLive = useCallback(
+    (charId: string): boolean => {
+      const rt = runtimesRef.current[charId] ?? EMPTY_CHAR_RUNTIME;
+      if (rt.liveActive) {
+        stopCharLive(charId);
+        return false;
+      }
+      return startCharLive(charId, 0);
+    },
+    [startCharLive, stopCharLive],
+  );
+
+  const startAllReady = useCallback(
+    (charIds: string[]): { started: number; skipped: number } => {
+      let started = 0;
+      let skipped = 0;
+      for (const charId of charIds) {
+        const rt = runtimesRef.current[charId] ?? EMPTY_CHAR_RUNTIME;
+        if (rt.liveActive) {
+          started += 1;
+          continue;
+        }
+        const ch = charactersRef.current.find((c) => c.id === charId);
+        if (!ch || !isCharSourceReady(charId) || !characterHasConfiguredZones(ch)) {
+          skipped += 1;
+          continue;
+        }
+        const ok = startCharLive(charId, started * 450);
+        if (ok) started += 1;
+        else skipped += 1;
+      }
+      return { started, skipped };
+    },
+    [isCharSourceReady, startCharLive],
+  );
+
+  const stopAllLive = useCallback(() => {
+    for (const charId of Object.keys(runtimesRef.current)) {
+      if (runtimesRef.current[charId]?.liveActive) {
+        clearCharTimers(charId);
+      }
+    }
+    setRuntimes((prev) => {
+      const next: Record<string, CharacterTrackerRuntime> = {};
+      for (const [id, rt] of Object.entries(prev)) {
+        next[id] = rt.liveActive ? { ...rt, liveActive: false } : rt;
+      }
+      runtimesRef.current = next;
+      return next;
+    });
+  }, [clearCharTimers]);
+
+  const clearCharShotStreak = useCallback(
+    (charId: string, kind: 'soulshots' | 'spiritshots') => {
+      const streaks = shotStreakMapRef.current.get(charId);
+      if (streaks) streaks[kind] = null;
+    },
+    [],
+  );
+
+  const setCharCaptureError = useCallback(
+    (charId: string, message: string) => {
+      patchRuntime(charId, { captureError: message });
+    },
+    [patchRuntime],
+  );
+
+  const setCharInventoryFeedback = useCallback(
+    (charId: string, unmatched: FarmItemEntry[], summary: string) => {
+      patchRuntime(charId, {
+        unmatchedInvItems: unmatched,
+        lastInventorySummary: summary,
+      });
+    },
+    [patchRuntime],
+  );
+
+  const getCharRuntime = useCallback(
+    (charId: string): CharacterTrackerRuntime => runtimes[charId] ?? EMPTY_CHAR_RUNTIME,
+    [runtimes],
+  );
+
+  const activeCharIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const [charId, rt] of Object.entries(runtimes)) {
+      if (rt.liveActive) set.add(charId);
+    }
+    return set;
+  }, [runtimes]);
+
+  return {
+    desktopAvailable,
+    desktopWindows,
+    loadingWindows,
+    runtimes,
+    activeCharIds,
+    activeCount: activeCharIds.size,
+    refreshDesktopWindows,
+    getCharRuntime,
+    hasConfiguredZones: characterHasConfiguredZones,
+    isCharSourceReady,
+    setCharWindowId,
+    connectBrowserScreen,
+    disconnectBrowserScreen,
+    grabSnapshotDataUrl,
+    scanCharNow,
+    startCharLive,
+    stopCharLive,
+    toggleCharLive,
+    startAllReady,
+    stopAllLive,
+    clearCharShotStreak,
+    setCharCaptureError,
+    setCharInventoryFeedback,
+  };
+}

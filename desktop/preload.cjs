@@ -53,5 +53,5 @@ contextBridge.exposeInMainWorld('adenDesktop', {
   },
   listCaptureWindows: () => ipcRenderer.invoke('aden:list-capture-windows'),
   captureWindowFrame: (payload) => ipcRenderer.invoke('aden:capture-window-frame', payload),
-  startDesktopGoogleAuth: () => ipcRenderer.invoke('aden:desktop-google-auth'),
+  startDesktopGoogleAuth: (opts) => ipcRenderer.invoke('aden:desktop-google-auth', opts),
 });

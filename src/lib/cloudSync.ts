@@ -18,6 +18,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
 import { isDesktopApp } from './storage';
 import {
@@ -33,8 +34,10 @@ import type {
   ServerProfile,
 } from '../types';
 
-export const APP_CLOUD_VERSION = '1.4.0-beta.1';
+export const APP_CLOUD_VERSION = '1.4.0-beta.3';
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId || '';
 const LOCAL_DEVICE_CONFIG_KEY = 'aden_cloud_device_v1';
+const PAIRING_CODE_PREFIX = 'ADEN-AUTH-1.';
 
 export interface LocalDeviceConfig {
   deviceId: string;
@@ -186,9 +189,82 @@ function timestampToMs(ts: unknown): number {
   return Date.now();
 }
 
+export function encodeDesktopPairingCode(idToken: string, accessToken: string): string {
+  const payload = JSON.stringify({
+    v: 1,
+    idToken: idToken || '',
+    accessToken: accessToken || '',
+    ts: Date.now(),
+  });
+  const bytes = new TextEncoder().encode(payload);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const b64url = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return `${PAIRING_CODE_PREFIX}${b64url}`;
+}
+
+export function decodeDesktopPairingCode(rawCode: string): {
+  idToken: string;
+  accessToken: string;
+} {
+  const cleaned = rawCode.trim().replace(/\s+/g, '');
+  if (!cleaned.startsWith(PAIRING_CODE_PREFIX)) {
+    throw new Error(
+      'Неверный формат кода. Код должен начинаться с ADEN-AUTH-1. (создайте его в веб-версии во вкладке «Облако (ПК)»).',
+    );
+  }
+  const b64 = cleaned
+    .slice(PAIRING_CODE_PREFIX.length)
+    .replace(/-/g, '+')
+    .replace(/_/g, '/');
+  const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+  try {
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as {
+      idToken?: unknown;
+      accessToken?: unknown;
+    };
+    const idToken = typeof parsed.idToken === 'string' ? parsed.idToken.trim() : '';
+    const accessToken = typeof parsed.accessToken === 'string' ? parsed.accessToken.trim() : '';
+    if (!idToken && !accessToken) {
+      throw new Error('empty');
+    }
+    return { idToken, accessToken };
+  } catch {
+    throw new Error('Не удалось прочитать код входа. Скопируйте его заново из веб-версии.');
+  }
+}
+
+export async function createDesktopPairingCode(): Promise<string> {
+  const result = await signInWithPopup(auth, googleProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  const idToken = credential?.idToken || '';
+  const accessToken = credential?.accessToken || '';
+  if (!idToken && !accessToken) {
+    throw new Error('Google не вернул токен подключения. Попробуйте ещё раз.');
+  }
+  return encodeDesktopPairingCode(idToken, accessToken);
+}
+
+export async function signInWithDesktopPairingCode(rawCode: string): Promise<User> {
+  const { idToken, accessToken } = decodeDesktopPairingCode(rawCode);
+  const credential = GoogleAuthProvider.credential(idToken || null, accessToken || null);
+  const signed = await signInWithCredential(auth, credential);
+  return signed.user;
+}
+
 export async function signInWithGoogleSmart(): Promise<User> {
   if (isDesktopApp() && window.adenDesktop?.startDesktopGoogleAuth) {
-    const authRes = await window.adenDesktop.startDesktopGoogleAuth();
+    const authRes = await window.adenDesktop.startDesktopGoogleAuth({
+      apiKey: firebaseConfig.apiKey,
+      projectId: firebaseConfig.projectId,
+    });
     if (!authRes.ok) {
       throw new Error(authRes.error || 'Не удалось выполнить вход через Google на ПК.');
     }
@@ -310,6 +386,7 @@ export function buildTrackerReportPayload(
   deviceConfig: LocalDeviceConfig,
   character: Character,
   servers: ServerProfile[],
+  pollingActiveOverride?: boolean,
 ): BuiltReportPayload {
   const deviceId = sanitizeIdSegment(deviceConfig.deviceId, 'dev_local', 48);
   const characterId = sanitizeIdSegment(character.id, 'char_1', 64);
@@ -346,11 +423,14 @@ export function buildTrackerReportPayload(
     expPercent: clampNumber(tracker.expPercent, 0, 100, false),
     adena: clampNumber(tracker.adena, 0, 999999999999999, true),
     coins: clampNumber(tracker.coins, 0, 999999999999999, true),
-    soulshotsPresent: Number(tracker.soulshots || 0) >= 99,
-    spiritshotsPresent: Number(tracker.spiritshots || 0) >= 99,
+    soulshotsPresent: Number(tracker.soulshots || 0) > 0,
+    spiritshotsPresent: Number(tracker.spiritshots || 0) > 0,
     lowStockCount: clampNumber(countLowStockItems(character), 0, 100, true),
     consumables,
-    pollingActive: Boolean(tracker.captureConfig?.enabled),
+    pollingActive:
+      typeof pollingActiveOverride === 'boolean'
+        ? pollingActiveOverride
+        : Boolean(tracker.captureConfig?.enabled),
     sourceUpdatedAtMs: clampNumber(tracker.updatedAtMs || Date.now(), 0, 9999999999999, true),
   };
 

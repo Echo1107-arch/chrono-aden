@@ -137,7 +137,7 @@ export interface AdenDesktopBridge {
           };
         },
   ) => Promise<DesktopCaptureFrameResult>;
-  startDesktopGoogleAuth?: () => Promise<{
+  startDesktopGoogleAuth?: (opts?: { apiKey?: string; projectId?: string }) => Promise<{
     ok: boolean;
     idToken?: string;
     accessToken?: string;

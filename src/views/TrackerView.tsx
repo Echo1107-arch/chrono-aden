@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -10,6 +10,7 @@ import {
   Crop,
   FlaskConical,
   History,
+  Layers,
   ListChecks,
   Minus,
   Monitor,
@@ -33,17 +34,14 @@ import {
   COMBAT_TYPE_LABELS,
   isArcaneWorldServer,
 } from '../constants';
-import type { DesktopCaptureWindow } from '../desktop';
+import {
+  EMPTY_CHAR_RUNTIME,
+  type MultiWindowTrackerApi,
+} from '../hooks/useMultiWindowTracker';
 import { createId } from '../lib/format';
 import { formatDateTimeInTz } from '../lib/schedule';
-import { isDesktopApp } from '../lib/storage';
-import {
-  captureFrameDataUrlFromVideo,
-  scanTrackerZonesFromSource,
-  terminateTrackerOcrWorker,
-} from '../lib/trackerOcr';
 import { autoDetectTrackerZones } from '../lib/trackerAutoDetect';
-import { recognizeItemsWithIconsFromDataUrl, terminateFarmOcrWorker } from '../lib/farmOcr';
+import { recognizeItemsWithIconsFromDataUrl } from '../lib/farmOcr';
 import {
   computeDelta,
   countLowStockItems,
@@ -69,7 +67,6 @@ import type {
   CharacterConsumableEntry,
   CharacterTrackerState,
   ConsumableTrackingMode,
-  FarmItemEntry,
   NormalizedRect,
   ServerProfile,
   TimerItem,
@@ -84,6 +81,7 @@ interface TrackerViewProps {
   timers: TimerItem[];
   selectedCharId: string | null;
   displayTimezone: string;
+  multiTracker: MultiWindowTrackerApi;
   onSelectChar: (charId: string) => void;
   onUpdateTracker: (
     charId: string,
@@ -413,6 +411,7 @@ export function TrackerView({
   timers,
   selectedCharId,
   displayTimezone,
+  multiTracker,
   onSelectChar,
   onUpdateTracker,
   onEditCharacter,
@@ -450,593 +449,41 @@ export function TrackerView({
   const [editConsumableTrackCooldown, setEditConsumableTrackCooldown] = useState(false);
 
   const [scanningInventory, setScanningInventory] = useState(false);
-  const [unmatchedInvItems, setUnmatchedInvItems] = useState<FarmItemEntry[]>([]);
-  const [lastInventorySummary, setLastInventorySummary] = useState('');
   const [autoDetecting, setAutoDetecting] = useState(false);
-  const [slotRuntimeStatus, setSlotRuntimeStatus] = useState<
-    Record<
-      string,
-      {
-        cooldownState: 'ready' | 'cooldown' | 'unknown';
-        cooldownSeconds: number | null;
-        capped99Plus: boolean;
-        updatedAtMs: number;
-      }
-    >
-  >({});
-  const slotBaselineLumRef = useRef<Record<string, number>>({});
-
-  // Live screen capture & OCR state
-  const desktopAvailable = isDesktopApp() && Boolean(window.adenDesktop?.listCaptureWindows);
-  const [desktopWindows, setDesktopWindows] = useState<DesktopCaptureWindow[]>([]);
-  const [selectedWindowId, setSelectedWindowId] = useState('');
-  const [loadingWindows, setLoadingWindows] = useState(false);
-  const [browserStreamActive, setBrowserStreamActive] = useState(false);
-  const [browserSourceName, setBrowserSourceName] = useState('');
-
   const [capturingFrame, setCapturingFrame] = useState(false);
   const [cropOpen, setCropOpen] = useState(false);
   const [cropFrameUrl, setCropFrameUrl] = useState<string | null>(null);
-
   const [intervalDraft, setIntervalDraft] = useState('5');
-  const [liveActive, setLiveActive] = useState(false);
-  const [scanningNow, setScanningNow] = useState(false);
-  const [pollCount, setPollCount] = useState(0);
-  const [lastScanAtMs, setLastScanAtMs] = useState<number | null>(null);
-  const [lastReadFields, setLastReadFields] = useState(0);
-  const [captureError, setCaptureError] = useState('');
 
-  const streamRef = useRef<MediaStream | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const streamSourceIdRef = useRef<string | null>(null);
-  const pollingInFlightRef = useRef(false);
-  const shotStreakRef = useRef<Record<'soulshots' | 'spiritshots', { charId: string; target: boolean; count: number } | null>>({
-    soulshots: null,
-    spiritshots: null,
-  });
-  const latestRef = useRef<{
-    selectedChar: Character | null;
-    onUpdateTracker: TrackerViewProps['onUpdateTracker'];
-    selectedWindowId: string;
-    desktopAvailable: boolean;
-  }>({
-    selectedChar,
-    onUpdateTracker,
-    selectedWindowId: '',
+  const {
     desktopAvailable,
-  });
+    desktopWindows,
+    loadingWindows,
+    refreshDesktopWindows,
+  } = multiTracker;
 
-  latestRef.current = {
-    selectedChar,
-    onUpdateTracker,
-    selectedWindowId,
-    desktopAvailable,
-  };
-
-  const stopLiveStream = useCallback(() => {
-    const stream = streamRef.current;
-    if (stream) {
-      for (const track of stream.getTracks()) {
-        track.stop();
-      }
-      streamRef.current = null;
-    }
-    const video = videoRef.current;
-    if (video) {
-      video.pause();
-      video.srcObject = null;
-      videoRef.current = null;
-    }
-    streamSourceIdRef.current = null;
-    setBrowserStreamActive(false);
-    setBrowserSourceName('');
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      stopLiveStream();
-      void terminateTrackerOcrWorker();
-      void terminateFarmOcrWorker();
-    };
-  }, [stopLiveStream]);
-
-  const refreshDesktopWindows = useCallback(async () => {
-    const bridge = window.adenDesktop;
-    if (!bridge?.listCaptureWindows) return;
-    setLoadingWindows(true);
-    setCaptureError('');
-    try {
-      const list = await bridge.listCaptureWindows();
-      setDesktopWindows(list);
-      setSelectedWindowId((prev) => {
-        if (prev && list.some((w) => w.id === prev)) return prev;
-        const savedName = latestRef.current.selectedChar?.tracker?.captureConfig?.sourceName;
-        if (savedName) {
-          const matched = list.find(
-            (w) => w.name.toLowerCase() === savedName.toLowerCase(),
-          );
-          if (matched) return matched.id;
-        }
-        return list[0]?.id ?? '';
-      });
-    } catch {
-      setCaptureError('Не удалось получить список окон.');
-    } finally {
-      setLoadingWindows(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (desktopAvailable) {
-      void refreshDesktopWindows();
-    }
-  }, [desktopAvailable, refreshDesktopWindows]);
-
-  const ensureDesktopVideoStream = useCallback(
-    async (sourceId: string): Promise<HTMLVideoElement | null> => {
-      if (!sourceId.startsWith('window:')) return null;
-      if (!navigator.mediaDevices?.getUserMedia) return null;
-
-      const existing = streamRef.current;
-      const existingVideo = videoRef.current;
-      if (
-        existing &&
-        existingVideo &&
-        streamSourceIdRef.current === sourceId &&
-        existing.getVideoTracks().some((t) => t.readyState === 'live') &&
-        existingVideo.videoWidth >= 20
-      ) {
-        return existingVideo;
-      }
-
-      stopLiveStream();
-
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: false,
-          video: {
-            mandatory: {
-              chromeMediaSource: 'desktop',
-              chromeMediaSourceId: sourceId,
-              maxWidth: 1920,
-              maxHeight: 1080,
-              maxFrameRate: 1,
-            },
-          } as unknown as MediaTrackConstraints,
-        });
-
-        const video = document.createElement('video');
-        video.muted = true;
-        video.playsInline = true;
-        video.srcObject = stream;
-
-        await new Promise<void>((resolve, reject) => {
-          const timeoutId = window.setTimeout(() => reject(new Error('timeout')), 3000);
-          video.onloadedmetadata = () => {
-            window.clearTimeout(timeoutId);
-            resolve();
-          };
-          video.onerror = () => {
-            window.clearTimeout(timeoutId);
-            reject(new Error('video error'));
-          };
-        });
-
-        await video.play();
-        if (video.videoWidth < 20 || video.videoHeight < 20) {
-          await new Promise((resolve) => window.setTimeout(resolve, 150));
-        }
-
-        if (video.videoWidth < 20 || video.videoHeight < 20) {
-          for (const t of stream.getTracks()) t.stop();
-          return null;
-        }
-
-        streamRef.current = stream;
-        videoRef.current = video;
-        streamSourceIdRef.current = sourceId;
-        return video;
-      } catch {
-        return null;
-      }
-    },
-    [stopLiveStream],
-  );
-
-  const connectBrowserScreen = useCallback(async () => {
-    setCaptureError('');
-    if (!navigator.mediaDevices?.getDisplayMedia) {
-      setCaptureError('Браузер не поддерживает захват экрана (getDisplayMedia).');
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        audio: false,
-        video: { cursor: 'never' } as MediaTrackConstraints,
-      });
-
-      stopLiveStream();
-
-      const track = stream.getVideoTracks()[0];
-      const video = document.createElement('video');
-      video.muted = true;
-      video.playsInline = true;
-      video.srcObject = stream;
-
-      await new Promise<void>((resolve, reject) => {
-        const timeoutId = window.setTimeout(() => reject(new Error('timeout')), 4000);
-        video.onloadedmetadata = () => {
-          window.clearTimeout(timeoutId);
-          resolve();
-        };
-        video.onerror = () => {
-          window.clearTimeout(timeoutId);
-          reject(new Error('video error'));
-        };
-      });
-      await video.play();
-
-      const label = track?.label || 'Экран / окно браузера';
-      if (track) {
-        track.addEventListener('ended', () => {
-          setLiveActive(false);
-          stopLiveStream();
-        });
-      }
-
-      streamRef.current = stream;
-      videoRef.current = video;
-      streamSourceIdRef.current = 'browser:display';
-      setBrowserStreamActive(true);
-      setBrowserSourceName(label);
-
-      const curChar = latestRef.current.selectedChar;
-      if (curChar) {
-        const curTracker = getOrCreateTracker(curChar);
-        const curCfg = curTracker.captureConfig ?? { intervalSec: 5, zones: {} };
-        latestRef.current.onUpdateTracker(curChar.id, {
-          ...curTracker,
-          captureConfig: { ...curCfg, sourceName: label },
-          updatedAtMs: Date.now(),
-        });
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg && !/denied|abort|cancel|dismiss/i.test(msg)) {
-        setCaptureError('Не удалось подключить захват экрана.');
-      }
-    }
-  }, [stopLiveStream]);
-
-  const grabSnapshotDataUrl = useCallback(async (): Promise<string | null> => {
-    setCaptureError('');
-    if (desktopAvailable && window.adenDesktop?.captureWindowFrame) {
-      const sourceId = latestRef.current.selectedWindowId;
-      if (!sourceId) {
-        setCaptureError('Сначала выберите окно игры.');
-        return null;
-      }
-      setCapturingFrame(true);
-      try {
-        const video = await ensureDesktopVideoStream(sourceId);
-        if (video) {
-          const frame = captureFrameDataUrlFromVideo(video);
-          if (frame) return frame;
-        }
-        const res = await window.adenDesktop.captureWindowFrame({
-          sourceId,
-          hideSelf: false,
-        });
-        if (!res.ok || !res.dataUrl) {
-          setCaptureError(res.error || 'Не удалось снять кадр окна.');
-          return null;
-        }
-        return res.dataUrl;
-      } finally {
-        setCapturingFrame(false);
-      }
-    }
-
-    const video = videoRef.current;
-    if (!video || !streamRef.current?.getVideoTracks().some((t) => t.readyState === 'live')) {
-      setCaptureError('Сначала выберите окно или экран для захвата.');
-      return null;
-    }
-    const frame = captureFrameDataUrlFromVideo(video);
-    if (!frame) {
-      setCaptureError('Не удалось получить кадр из потока захвата.');
-      return null;
-    }
-    return frame;
-  }, [desktopAvailable, ensureDesktopVideoStream]);
-
-  const runTrackerScanOnce = useCallback(async () => {
-    if (pollingInFlightRef.current) return;
-    const ch = latestRef.current.selectedChar;
-    if (!ch) return;
-    const curTracker = getOrCreateTracker(ch);
-    const cfg = curTracker.captureConfig;
-    const zones = cfg?.zones ?? {};
-    const consumableZones = cfg?.consumableZones ?? {};
-    const hasAnyZone =
-      Object.values(zones).some(Boolean) ||
-      Object.values(consumableZones).some(Boolean) ||
-      Boolean(cfg?.inventoryRect && cfg?.syncInventoryOnPoll);
-    if (!hasAnyZone) {
-      setCaptureError('Сначала разметьте хотя бы одну зону захвата.');
-      setLiveActive(false);
-      return;
-    }
-
-    pollingInFlightRef.current = true;
-    setScanningNow(true);
-    setCaptureError('');
-
-    try {
-      let source: HTMLVideoElement | string | null = null;
-      if (latestRef.current.desktopAvailable && window.adenDesktop?.captureWindowFrame) {
-        const sourceId = latestRef.current.selectedWindowId;
-        if (!sourceId) {
-          setCaptureError('Не выбрано окно игры.');
-          setLiveActive(false);
-          return;
-        }
-        const liveVideo = await ensureDesktopVideoStream(sourceId);
-        if (liveVideo) {
-          source = liveVideo;
-        } else {
-          const res = await window.adenDesktop.captureWindowFrame({
-            sourceId,
-            hideSelf: false,
-          });
-          if (!res.ok || !res.dataUrl) {
-            setCaptureError(res.error || 'Не удалось захватить кадр окна.');
-            return;
-          }
-          source = res.dataUrl;
-        }
-      } else {
-        const video = videoRef.current;
-        if (!video || !streamRef.current?.getVideoTracks().some((t) => t.readyState === 'live')) {
-          setCaptureError('Поток захвата экрана остановлен.');
-          setLiveActive(false);
-          return;
-        }
-        source = video;
-      }
-
-      const cooldownTrackedIds = new Set(
-        curTracker.consumables.filter((item) => item.trackCooldown).map((item) => item.id),
-      );
-      const result = await scanTrackerZonesFromSource(source, zones, consumableZones, {
-        slotBaselineLuminance: slotBaselineLumRef.current,
-        cooldownTrackedIds,
-      });
-      const scanNowMs = Date.now();
-      setLastScanAtMs(scanNowMs);
-      setPollCount((c) => c + 1);
-      setLastReadFields(result.readCount);
-
-      // Update cooldown-sweep baselines & live ready/cooldown/99+ badges even when OCR digits were dimmed
-      const detailEntries = Object.entries(result.consumableDetails);
-      if (detailEntries.length > 0) {
-        setSlotRuntimeStatus((prev) => {
-          const next = { ...prev };
-          for (const [cnsId, detail] of detailEntries) {
-            if (detail.cooldownState === 'ready' && detail.meanLuminance >= 50) {
-              const prevBase = slotBaselineLumRef.current[cnsId] ?? 0;
-              slotBaselineLumRef.current[cnsId] = Math.max(
-                prevBase * 0.96,
-                detail.meanLuminance,
-              );
-            }
-            next[cnsId] = {
-              cooldownState: detail.cooldownState,
-              cooldownSeconds:
-                detail.cooldownState === 'cooldown' ? detail.cooldownSeconds : null,
-              capped99Plus:
-                detail.capped99Plus ||
-                Boolean(prev[cnsId]?.capped99Plus && detail.cooldownState === 'cooldown'),
-              updatedAtMs: scanNowMs,
-            };
-          }
-          return next;
-        });
-      }
-
-      if (result.readCount === 0 && !(cfg?.syncInventoryOnPoll && cfg.inventoryRect)) return;
-
-      // Re-read fresh character reference in case user edited something during OCR
-      const freshChar = latestRef.current.selectedChar;
-      if (!freshChar || freshChar.id !== ch.id) return;
-      const freshTracker = getOrCreateTracker(freshChar);
-
-      let nextLevel: number | undefined;
-      let changed = false;
-      const patch: Partial<CharacterTrackerState> = {};
-
-      if (typeof result.fields.level === 'number' && result.fields.level !== freshChar.level) {
-        nextLevel = result.fields.level;
-        changed = true;
-      }
-      if (
-        typeof result.fields.expPercent === 'number' &&
-        result.fields.expPercent !== freshTracker.expPercent
-      ) {
-        patch.expPercent = result.fields.expPercent;
-        changed = true;
-      }
-      if (
-        typeof result.fields.expRaw === 'number' &&
-        result.fields.expRaw !== freshTracker.expRaw
-      ) {
-        patch.expRaw = result.fields.expRaw;
-        changed = true;
-      }
-      if (
-        typeof result.fields.adena === 'number' &&
-        result.fields.adena !== freshTracker.adena
-      ) {
-        patch.adena = result.fields.adena;
-        changed = true;
-      }
-      if (
-        typeof result.fields.coins === 'number' &&
-        result.fields.coins !== freshTracker.coins
-      ) {
-        patch.coins = result.fields.coins;
-        changed = true;
-      }
-      if (typeof result.fields.soulshots === 'number') {
-        const nextPresent = result.fields.soulshots > 0;
-        const prevPresent = freshTracker.soulshots > 0;
-        if (nextPresent === prevPresent) {
-          shotStreakRef.current.soulshots = null;
-        } else {
-          const prevStreak = shotStreakRef.current.soulshots;
-          const nextCount =
-            prevStreak && prevStreak.charId === freshChar.id && prevStreak.target === nextPresent
-              ? prevStreak.count + 1
-              : 1;
-          if (nextCount >= 2) {
-            patch.soulshots = nextPresent ? 1 : 0;
-            shotStreakRef.current.soulshots = null;
-            changed = true;
-          } else {
-            shotStreakRef.current.soulshots = {
-              charId: freshChar.id,
-              target: nextPresent,
-              count: nextCount,
-            };
-          }
-        }
-      }
-      if (typeof result.fields.spiritshots === 'number') {
-        const nextPresent = result.fields.spiritshots > 0;
-        const prevPresent = freshTracker.spiritshots > 0;
-        if (nextPresent === prevPresent) {
-          shotStreakRef.current.spiritshots = null;
-        } else {
-          const prevStreak = shotStreakRef.current.spiritshots;
-          const nextCount =
-            prevStreak && prevStreak.charId === freshChar.id && prevStreak.target === nextPresent
-              ? prevStreak.count + 1
-              : 1;
-          if (nextCount >= 2) {
-            patch.spiritshots = nextPresent ? 1 : 0;
-            shotStreakRef.current.spiritshots = null;
-            changed = true;
-          } else {
-            shotStreakRef.current.spiritshots = {
-              charId: freshChar.id,
-              target: nextPresent,
-              count: nextCount,
-            };
-          }
-        }
-      }
-
-      const cnsEntries = Object.entries(result.consumables);
-      const nowMs = Date.now();
-      let workingConsumables = freshTracker.consumables;
-      let cnsChanged = false;
-
-      if (cnsEntries.length > 0) {
-        workingConsumables = workingConsumables.map((item) => {
-          // Respect explicit manual / timer-only / inventory-only modes in slot polling
-          if (
-            item.trackingMode === 'manual' ||
-            item.trackingMode === 'timer' ||
-            item.trackingMode === 'inventory'
-          ) {
-            return item;
-          }
-          const parsedCount = result.consumables[item.id];
-          if (typeof parsedCount === 'number' && parsedCount !== item.count) {
-            cnsChanged = true;
-            return {
-              ...item,
-              count: parsedCount,
-              lastSyncedAtMs: nowMs,
-              lastSyncedSource: 'slot_ocr' as const,
-            };
-          }
-          return item;
-        });
-      }
-
-      // Combined mode: optionally run inventory list OCR during live poll if configured
-      if (cfg?.syncInventoryOnPoll && cfg.inventoryRect) {
-        const frameUrl =
-          typeof source === 'string' ? source : captureFrameDataUrlFromVideo(source);
-        if (frameUrl) {
-          const invItems = await recognizeItemsWithIconsFromDataUrl(frameUrl, cfg.inventoryRect);
-          const { matchedUpdates, unmatchedItems } = matchInventoryItemsToConsumables(
-            workingConsumables,
-            invItems,
-          );
-          if (Object.keys(matchedUpdates).length > 0) {
-            workingConsumables = workingConsumables.map((item) => {
-              // If item already updated from its direct slot OCR in this cycle (and mode is auto), keep slot value
-              if (
-                typeof result.consumables[item.id] === 'number' &&
-                item.trackingMode !== 'inventory'
-              ) {
-                return item;
-              }
-              const upd = matchedUpdates[item.id];
-              if (upd && upd.count !== item.count) {
-                cnsChanged = true;
-                return {
-                  ...item,
-                  count: upd.count,
-                  lastSyncedAtMs: nowMs,
-                  lastSyncedSource: 'inventory' as const,
-                };
-              }
-              return item;
-            });
-          }
-          setUnmatchedInvItems(unmatchedItems.slice(0, 12));
-          setLastInventorySummary(
-            `Инвентарь: найдено ${invItems.length}, совпало ${Object.keys(matchedUpdates).length}`,
-          );
-        }
-      }
-
-      if (cnsChanged) {
-        patch.consumables = workingConsumables;
-        changed = true;
-      }
-
-      if (changed) {
-        latestRef.current.onUpdateTracker(
-          freshChar.id,
-          {
-            ...freshTracker,
-            ...patch,
-            updatedAtMs: nowMs,
-          },
-          nextLevel,
-        );
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg !== 'Tracker OCR terminated') {
-        setCaptureError('Ошибка распознавания цифр с кадра.');
-      }
-    } finally {
-      pollingInFlightRef.current = false;
-      setScanningNow(false);
-    }
-  }, [ensureDesktopVideoStream]);
+  const selectedRuntime = selectedChar
+    ? multiTracker.getCharRuntime(selectedChar.id)
+    : EMPTY_CHAR_RUNTIME;
+  const selectedWindowId = selectedRuntime.windowId;
+  const browserStreamActive = selectedRuntime.browserStreamActive;
+  const browserSourceName = selectedRuntime.browserSourceName;
+  const liveActive = selectedRuntime.liveActive;
+  const scanningNow = selectedRuntime.scanningNow;
+  const pollCount = selectedRuntime.pollCount;
+  const lastScanAtMs = selectedRuntime.lastScanAtMs;
+  const lastReadFields = selectedRuntime.lastReadFields;
+  const captureError = selectedRuntime.captureError;
+  const unmatchedInvItems = selectedRuntime.unmatchedInvItems;
+  const lastInventorySummary = selectedRuntime.lastInventorySummary;
+  const slotRuntimeStatus = selectedRuntime.slotRuntimeStatus;
 
   const currentIntervalSec = Math.max(
     2,
     Math.min(300, Math.round(selectedChar?.tracker?.captureConfig?.intervalSec ?? 5)),
   );
 
-  // Sync drafts & stop live polling safely when switching characters
+  // Sync drafts when switching characters — NEVER stops active parallel polling!
   useEffect(() => {
     if (!selectedChar) return;
     const t = getOrCreateTracker(selectedChar);
@@ -1049,29 +496,15 @@ export function TrackerView({
     setIntervalDraft(String(currentIntervalSec));
   }, [selectedChar?.id, currentIntervalSec]);
 
-  useEffect(() => {
-    setLiveActive(false);
-    setCaptureError('');
-    setPollCount(0);
-    setLastScanAtMs(null);
-    setLastReadFields(0);
-    setUnmatchedInvItems([]);
-    setLastInventorySummary('');
-    setSlotRuntimeStatus({});
-    slotBaselineLumRef.current = {};
-  }, [selectedChar?.id]);
-
-  // Real-time polling timer
-  useEffect(() => {
-    if (!liveActive) return;
-    void runTrackerScanOnce();
-    const timerId = window.setInterval(() => {
-      void runTrackerScanOnce();
-    }, currentIntervalSec * 1000);
-    return () => {
-      window.clearInterval(timerId);
-    };
-  }, [liveActive, currentIntervalSec, runTrackerScanOnce]);
+  const grabSelectedSnapshot = async (): Promise<string | null> => {
+    if (!selectedChar) return null;
+    setCapturingFrame(true);
+    try {
+      return await multiTracker.grabSnapshotDataUrl(selectedChar.id);
+    } finally {
+      setCapturingFrame(false);
+    }
+  };
 
   // Server-wide KPI totals across all characters on the active server
   const totalAdena = characters.reduce((sum, ch) => sum + (ch.tracker?.adena ?? 0), 0);
@@ -1391,22 +824,22 @@ export function TrackerView({
   };
 
   const handleOpenCropModal = async () => {
-    const frame = await grabSnapshotDataUrl();
+    const frame = await grabSelectedSnapshot();
     if (!frame) return;
     setCropFrameUrl(frame);
     setCropOpen(true);
   };
 
   const handleRefreshCropFrame = async () => {
-    const frame = await grabSnapshotDataUrl();
+    const frame = await grabSelectedSnapshot();
     if (frame) setCropFrameUrl(frame);
   };
 
   const handleAutoDetectZones = async (frameOverride?: string) => {
     setAutoDetecting(true);
-    setCaptureError('');
+    multiTracker.setCharCaptureError(selectedChar.id, '');
     try {
-      const frame = frameOverride || (await grabSnapshotDataUrl());
+      const frame = frameOverride || (await grabSelectedSnapshot());
       if (!frame) return null;
       const detected = await autoDetectTrackerZones(frame, {
         showSoulshots: showSoul,
@@ -1414,7 +847,8 @@ export function TrackerView({
         consumables: tracker.consumables,
       });
       if (detected.foundLabels.length === 0) {
-        setCaptureError(
+        multiTracker.setCharCaptureError(
+          selectedChar.id,
           'Автопоиск не нашёл знакомые элементы интерфейса. Убедитесь, что окно игры открыто и не перекрыто, или выделите зоны вручную.',
         );
         return null;
@@ -1443,7 +877,7 @@ export function TrackerView({
       );
       return { zones: nextZones, consumableZones: nextConsumableZones };
     } catch {
-      setCaptureError('Ошибка автопоиска зон на кадре экрана.');
+      multiTracker.setCharCaptureError(selectedChar.id, 'Ошибка автопоиска зон на кадре экрана.');
       return null;
     } finally {
       setAutoDetecting(false);
@@ -1466,7 +900,7 @@ export function TrackerView({
       inventoryRect: nextInventoryRect,
     });
     setCropOpen(false);
-    setCaptureError('');
+    multiTracker.setCharCaptureError(selectedChar.id, '');
     const totalZones =
       Object.values(nextZones).filter(Boolean).length +
       Object.values(nextConsumableZones).filter(Boolean).length +
@@ -1480,13 +914,16 @@ export function TrackerView({
 
   const handleScanInventoryNow = async () => {
     if (!captureConfig.inventoryRect) {
-      setCaptureError('Сначала выделите зону «Инвентарь (список)» в разметке зон.');
+      multiTracker.setCharCaptureError(
+        selectedChar.id,
+        'Сначала выделите зону «Инвентарь (список)» в разметке зон.',
+      );
       return;
     }
     setScanningInventory(true);
-    setCaptureError('');
+    multiTracker.setCharCaptureError(selectedChar.id, '');
     try {
-      const frame = await grabSnapshotDataUrl();
+      const frame = await grabSelectedSnapshot();
       if (!frame) return;
       const scanned = await recognizeItemsWithIconsFromDataUrl(frame, captureConfig.inventoryRect);
       const { matchedUpdates, unmatchedItems } = matchInventoryItemsToConsumables(
@@ -1509,8 +946,9 @@ export function TrackerView({
           }),
         });
       }
-      setUnmatchedInvItems(unmatchedItems.slice(0, 12));
-      setLastInventorySummary(
+      multiTracker.setCharInventoryFeedback(
+        selectedChar.id,
+        unmatchedItems.slice(0, 12),
         `Сверено: найдено ${scanned.length}, обновлено ${matchedCount}`,
       );
       onNotify(
@@ -1519,7 +957,10 @@ export function TrackerView({
         'info',
       );
     } catch {
-      setCaptureError('Не удалось распознать список предметов из зоны инвентаря.');
+      multiTracker.setCharCaptureError(
+        selectedChar.id,
+        'Не удалось распознать список предметов из зоны инвентаря.',
+      );
     } finally {
       setScanningInventory(false);
     }
@@ -1631,21 +1072,252 @@ export function TrackerView({
         </div>
       </div>
 
+      {/* Multi-Window Parallel Control & Live Monitor Bar */}
+      {(characters.length > 1 || multiTracker.activeCount > 0) && (() => {
+        const readyChars = characters.filter(
+          (c) => multiTracker.isCharSourceReady(c.id) && multiTracker.hasConfiguredZones(c),
+        );
+        const activeOnServer = characters.filter((c) => multiTracker.activeCharIds.has(c.id));
+        const unstartedReadyCount = readyChars.filter(
+          (c) => !multiTracker.activeCharIds.has(c.id),
+        ).length;
+
+        return (
+          <section className="bg-[#11161F] border border-[#243044] rounded-lg p-4 space-y-3.5">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Layers
+                  className={`w-4 h-4 shrink-0 ${
+                    activeOnServer.length > 0 ? 'text-[#34D399]' : 'text-[#D4A14A]'
+                  }`}
+                />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-display font-semibold text-[#F1F5F9]">
+                      Параллельный мониторинг окон
+                    </h3>
+                    <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-[#0C0F14] border border-[#263141] text-[#CBD5E1]">
+                      Активно: <strong className={activeOnServer.length > 0 ? 'text-[#34D399]' : 'text-[#9BA6B8]'}>{activeOnServer.length}</strong> / {characters.length}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#7E8B9E]">
+                    Привяжите к каждому персонажу своё окно игры и запустите их одновременно — опрос продолжается при переключении персонажей и вкладок.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {desktopAvailable && (
+                  <button
+                    type="button"
+                    onClick={() => void refreshDesktopWindows()}
+                    disabled={loadingWindows}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#CBD5E1] rounded-md transition-colors disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingWindows ? 'animate-spin' : ''}`} />
+                    <span>Обновить окна</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={readyChars.length === 0 || unstartedReadyCount === 0}
+                  onClick={() => {
+                    const res = multiTracker.startAllReady(characters.map((c) => c.id));
+                    if (res.started > 0) {
+                      onNotify(
+                        'Параллельный трекер запущен',
+                        `Активных окон: ${res.started}${res.skipped > 0 ? ` · пропущено (не настроены): ${res.skipped}` : ''}`,
+                        'info',
+                      );
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap"
+                  title="Запустить live-опрос сразу для всех персонажей с выбранным окном и размеченными зонами"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>
+                    Старт все готовые ({readyChars.length})
+                  </span>
+                </button>
+
+                {multiTracker.activeCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      multiTracker.stopAllLive();
+                      onNotify('Мониторинг остановлен', 'Все параллельные окна остановлены', 'info');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#2B171A] hover:bg-[#3A1E23] border border-[#5B252B] text-[#FCA5A5] rounded-md transition-colors whitespace-nowrap"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    <span>Стоп все ({multiTracker.activeCount})</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {activeOnServer.length > 0 && (
+              <div className="border border-[#1E2633] rounded-md overflow-x-auto bg-[#0C0F14]/70">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[#1E2633] text-[10px] uppercase tracking-wider text-[#6F7E94]">
+                      <th className="py-2 px-3">Персонаж / Окно</th>
+                      <th className="py-2 px-2.5">Ур. · Опыт</th>
+                      <th className="py-2 px-2.5 text-right">Адена</th>
+                      <th className="py-2 px-2.5 text-right">{coinShortLabel}</th>
+                      <th className="py-2 px-2.5 text-center">Заряды</th>
+                      <th className="py-2 px-2.5 text-right">Опрос</th>
+                      <th className="py-2 px-2.5 text-right w-16"></th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#1A2230]">
+                    {activeOnServer.map((ch) => {
+                      const rt = multiTracker.getCharRuntime(ch.id);
+                      const tr = getOrCreateTracker(ch);
+                      const ct = getEffectiveCombatType(ch);
+                      const winLabel = desktopAvailable
+                        ? desktopWindows.find((w) => w.id === rt.windowId)?.name ||
+                          tr.captureConfig?.sourceName ||
+                          'Окно'
+                        : rt.browserSourceName || 'Экран';
+                      const isSel = ch.id === selectedChar.id;
+                      const needSoul = showsSoulshots(ct);
+                      const needSpirit = showsSpiritshots(ct);
+
+                      return (
+                        <tr
+                          key={ch.id}
+                          onClick={() => onSelectChar(ch.id)}
+                          className={`cursor-pointer transition-colors ${
+                            isSel ? 'bg-[#192130]' : 'hover:bg-[#141B26]'
+                          }`}
+                        >
+                          <td className="py-2 px-3">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${
+                                  rt.scanningNow
+                                    ? 'bg-[#E6B862] animate-ping'
+                                    : 'bg-[#34D399] animate-pulse'
+                                }`}
+                              />
+                              <span className="font-semibold text-[#F1F5F9] truncate max-w-[140px]">
+                                {ch.name}
+                              </span>
+                              <span
+                                className="text-[11px] text-[#6F7E94] truncate max-w-[180px] hidden sm:inline"
+                                title={winLabel}
+                              >
+                                · {winLabel}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-2 px-2.5 font-mono tabular-nums text-[#E6E9EF] whitespace-nowrap">
+                            {ch.level} · <span className="text-[#E6B862]">{formatExpPercent(tr.expPercent)}</span>
+                          </td>
+                          <td
+                            className="py-2 px-2.5 text-right font-mono tabular-nums text-[#E6B862] whitespace-nowrap"
+                            title={formatFullNumber(tr.adena)}
+                          >
+                            {formatCompactNumber(tr.adena)}
+                          </td>
+                          <td
+                            className={`py-2 px-2.5 text-right font-mono tabular-nums whitespace-nowrap ${
+                              isEssence ? 'text-[#7DD3FC]' : 'text-[#F3CA7A]'
+                            }`}
+                            title={formatFullNumber(tr.coins)}
+                          >
+                            {formatCompactNumber(tr.coins)}
+                          </td>
+                          <td className="py-2 px-2.5 text-center whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1.5 text-[11px]">
+                              {needSoul && (
+                                <span
+                                  className={
+                                    tr.soulshots > 0 ? 'text-[#34D399]' : 'text-[#F87171] font-semibold'
+                                  }
+                                >
+                                  Души: {tr.soulshots > 0 ? 'Есть' : 'Нет'}
+                                </span>
+                              )}
+                              {needSpirit && (
+                                <span
+                                  className={
+                                    tr.spiritshots > 0 ? 'text-[#34D399]' : 'text-[#F87171] font-semibold'
+                                  }
+                                >
+                                  Духи: {tr.spiritshots > 0 ? 'Есть' : 'Нет'}
+                                </span>
+                              )}
+                            </span>
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-mono tabular-nums text-[11px] text-[#8C98AB] whitespace-nowrap">
+                            {rt.scanningNow ? (
+                              <span className="text-[#E6B862]">Чтение…</span>
+                            ) : rt.lastScanAtMs ? (
+                              `#${rt.pollCount} · ${formatDateTimeInTz(rt.lastScanAtMs, displayTimezone).slice(-8)}`
+                            ) : (
+                              'Ожидание'
+                            )}
+                          </td>
+                          <td className="py-2 px-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                multiTracker.stopCharLive(ch.id);
+                              }}
+                              className="px-2 py-1 text-[10px] font-semibold bg-[#2B171A] hover:bg-[#3A1E23] border border-[#5B252B] text-[#FCA5A5] rounded transition-colors"
+                              title={`Остановить опрос окна «${ch.name}»`}
+                            >
+                              Стоп
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        );
+      })()}
+
       {/* Character Selector Strip */}
       <div className="flex gap-2.5 overflow-x-auto pb-1">
         {characters.map((ch) => {
           const isSelected = ch.id === selectedChar.id;
           const chTracker = ch.tracker;
           const chLow = countLowStockItems(ch);
+          const chRt = multiTracker.getCharRuntime(ch.id);
+          const chReady =
+            multiTracker.isCharSourceReady(ch.id) && multiTracker.hasConfiguredZones(ch);
+          const chWindowLabel = desktopAvailable
+            ? desktopWindows.find((w) => w.id === chRt.windowId)?.name ||
+              chTracker?.captureConfig?.sourceName ||
+              ''
+            : chRt.browserSourceName || chTracker?.captureConfig?.sourceName || '';
+
           return (
-            <button
+            <div
               key={ch.id}
-              type="button"
               onClick={() => onSelectChar(ch.id)}
-              className={`min-w-[200px] max-w-[250px] shrink-0 text-left px-3.5 py-3 rounded-lg border transition-colors flex items-center gap-3 ${
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onSelectChar(ch.id);
+                }
+              }}
+              className={`min-w-[220px] max-w-[265px] shrink-0 text-left px-3.5 py-3 rounded-lg border transition-colors flex items-center gap-3 cursor-pointer ${
                 isSelected
                   ? 'bg-[#1A212C] border-[#D4A14A]'
-                  : 'bg-[#131820] border-[#232C3A] hover:border-[#334155]'
+                  : chRt.liveActive
+                    ? 'bg-[#121D1A] border-[#25453A] hover:border-[#34D399]'
+                    : 'bg-[#131820] border-[#232C3A] hover:border-[#334155]'
               }`}
             >
               <CharacterEmblem character={ch} size="sm" />
@@ -1654,17 +1326,71 @@ export function TrackerView({
                   <span className="text-sm font-medium text-[#F1F5F9] truncate">
                     {ch.name}
                   </span>
-                  {chLow > 0 && (
-                    <span
-                      className="w-2 h-2 rounded-full bg-[#FB923C] shrink-0"
-                      title={`Мало запасов: ${chLow}`}
-                    />
-                  )}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {chRt.liveActive && (
+                      <span
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold bg-[#172420] border border-[#25453A] text-[#34D399]"
+                        title="Идёт параллельный live-опрос этого окна"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#34D399] animate-pulse" />
+                        LIVE
+                      </span>
+                    )}
+                    {chLow > 0 && (
+                      <span
+                        className="w-2 h-2 rounded-full bg-[#FB923C] shrink-0"
+                        title={`Мало запасов: ${chLow}`}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (chRt.liveActive) {
+                          multiTracker.stopCharLive(ch.id);
+                        } else {
+                          const ok = multiTracker.startCharLive(ch.id);
+                          if (!ok) {
+                            onSelectChar(ch.id);
+                          }
+                        }
+                      }}
+                      className={`p-1 rounded border transition-colors ${
+                        chRt.liveActive
+                          ? 'bg-[#2B171A] border-[#5B252B] text-[#FCA5A5] hover:bg-[#3A1E23]'
+                          : chReady
+                            ? 'bg-[#172420] border-[#25453A] text-[#34D399] hover:bg-[#1E312B]'
+                            : 'bg-[#0C0F14] border-[#232C3A] text-[#64748B] hover:text-[#CBD5E1]'
+                      }`}
+                      title={
+                        chRt.liveActive
+                          ? `Остановить live-опрос «${ch.name}»`
+                          : chReady
+                            ? `Запустить live-опрос «${ch.name}»`
+                            : 'Выберите окно и настройте зоны для запуска'
+                      }
+                      aria-label={chRt.liveActive ? `Стоп ${ch.name}` : `Старт ${ch.name}`}
+                    >
+                      {chRt.liveActive ? (
+                        <Square className="w-2.5 h-2.5 fill-current" />
+                      ) : (
+                        <Play className="w-2.5 h-2.5 fill-current" />
+                      )}
+                    </button>
+                  </div>
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#8C98AB] mt-0.5">
                   <span>Ур. {ch.level}</span>
                   <span>{formatExpPercent(chTracker?.expPercent ?? 0)}</span>
                 </div>
+                {chWindowLabel && (
+                  <div
+                    className="text-[10px] text-[#6F7E94] truncate mt-0.5"
+                    title={chWindowLabel}
+                  >
+                    {chWindowLabel}
+                  </div>
+                )}
                 <div className="w-full h-1 bg-[#0C0F14] rounded-full overflow-hidden mt-1.5">
                   <div
                     className="h-full bg-[#D4A14A] transition-all"
@@ -1674,7 +1400,7 @@ export function TrackerView({
                   />
                 </div>
               </div>
-            </button>
+            </div>
           );
         })}
       </div>
@@ -1804,7 +1530,7 @@ export function TrackerView({
 
             <button
               type="button"
-              onClick={() => void runTrackerScanOnce()}
+              onClick={() => void multiTracker.scanCharNow(selectedChar.id)}
               disabled={!sourceReady || totalConfiguredZones === 0 || scanningNow}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#CBD5E1] hover:text-[#F1F5F9] rounded-md transition-colors disabled:opacity-40 whitespace-nowrap"
             >
@@ -1816,22 +1542,10 @@ export function TrackerView({
               type="button"
               onClick={() => {
                 if (liveActive) {
-                  setLiveActive(false);
+                  multiTracker.stopCharLive(selectedChar.id);
                   return;
                 }
-                if (!sourceReady) {
-                  setCaptureError(
-                    desktopAvailable
-                      ? 'Выберите окно игры для чтения.'
-                      : 'Сначала подключите окно или экран игры.',
-                  );
-                  return;
-                }
-                if (totalConfiguredZones === 0) {
-                  setCaptureError('Сначала нажмите «Настроить зоны» и выделите нужные числа.');
-                  return;
-                }
-                setLiveActive(true);
+                multiTracker.startCharLive(selectedChar.id);
               }}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                 liveActive
@@ -1864,22 +1578,25 @@ export function TrackerView({
                 <select
                   value={selectedWindowId}
                   onChange={(e) => {
-                    const nextId = e.target.value;
-                    setSelectedWindowId(nextId);
-                    const win = desktopWindows.find((w) => w.id === nextId);
-                    if (win) updateCaptureConfig({ sourceName: win.name });
+                    multiTracker.setCharWindowId(selectedChar.id, e.target.value);
                   }}
                   className="flex-1 min-w-[200px] max-w-md px-3 py-1.5 text-xs bg-[#0C0F14] border border-[#283344] rounded-md text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
                 >
-                  {desktopWindows.length === 0 ? (
-                    <option value="">Окна не найдены</option>
-                  ) : (
-                    desktopWindows.map((w) => (
+                  <option value="">— Выберите окно для «{selectedChar.name}» —</option>
+                  {desktopWindows.map((w) => {
+                    const ownerChar = characters.find(
+                      (c) =>
+                        c.id !== selectedChar.id &&
+                        multiTracker.getCharRuntime(c.id).windowId === w.id,
+                    );
+                    return (
                       <option key={w.id} value={w.id}>
-                        {w.kind === 'screen' ? 'Экран: ' : ''}{w.name}
+                        {w.kind === 'screen' ? 'Экран: ' : ''}
+                        {w.name}
+                        {ownerChar ? ` [привязано: ${ownerChar.name}]` : ''}
                       </option>
-                    ))
-                  )}
+                    );
+                  })}
                 </select>
                 <button
                   type="button"
@@ -1895,7 +1612,7 @@ export function TrackerView({
               <>
                 <button
                   type="button"
-                  onClick={() => void connectBrowserScreen()}
+                  onClick={() => void multiTracker.connectBrowserScreen(selectedChar.id)}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0C0F14] hover:bg-[#1A212C] border border-[#283344] text-[#E6E9EF] rounded-md transition-colors whitespace-nowrap"
                 >
                   <Monitor className="w-3.5 h-3.5 text-[#D4A14A]" />
@@ -1908,10 +1625,7 @@ export function TrackerView({
                     </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setLiveActive(false);
-                        stopLiveStream();
-                      }}
+                      onClick={() => multiTracker.disconnectBrowserScreen(selectedChar.id)}
                       className="text-[11px] text-[#F87171] hover:text-[#FCA5A5] transition-colors whitespace-nowrap"
                     >
                       Отключить
@@ -1921,7 +1635,7 @@ export function TrackerView({
                   <span className="text-[11px] text-[#6F7E94]">
                     {captureConfig.sourceName
                       ? `Ранее использовалось: ${captureConfig.sourceName}`
-                      : 'Доступен захват окна игры прямо из браузера'}
+                      : 'Можно подключить отдельное окно игры для каждого персонажа'}
                   </span>
                 )}
               </>
@@ -2217,7 +1931,7 @@ export function TrackerView({
             present={soulPresent}
             hasZone={Boolean(captureConfig.zones.soulshots)}
             onToggle={(nextPresent) => {
-              shotStreakRef.current.soulshots = null;
+              multiTracker.clearCharShotStreak(selectedChar.id, 'soulshots');
               patchTracker({
                 soulshots: nextPresent ? Math.max(1, tracker.soulshots || 1) : 0,
               });
@@ -2232,7 +1946,7 @@ export function TrackerView({
             present={spiritPresent}
             hasZone={Boolean(captureConfig.zones.spiritshots)}
             onToggle={(nextPresent) => {
-              shotStreakRef.current.spiritshots = null;
+              multiTracker.clearCharShotStreak(selectedChar.id, 'spiritshots');
               patchTracker({
                 spiritshots: nextPresent ? Math.max(1, tracker.spiritshots || 1) : 0,
               });
@@ -2411,7 +2125,9 @@ export function TrackerView({
               </span>
               <button
                 type="button"
-                onClick={() => setUnmatchedInvItems([])}
+                onClick={() =>
+                  multiTracker.setCharInventoryFeedback(selectedChar.id, [], lastInventorySummary)
+                }
                 className="text-[11px] text-[#7E8B9E] hover:text-[#CBD5E1]"
               >
                 Скрыть
@@ -2424,7 +2140,11 @@ export function TrackerView({
                   type="button"
                   onClick={() => {
                     addConsumable(inv.name, inv.count);
-                    setUnmatchedInvItems((prev) => prev.filter((_, i) => i !== idx));
+                    multiTracker.setCharInventoryFeedback(
+                      selectedChar.id,
+                      unmatchedInvItems.filter((_, i) => i !== idx),
+                      lastInventorySummary,
+                    );
                   }}
                   className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] bg-[#131820] hover:bg-[#1B2524] border border-[#25453A] text-[#E6E9EF] rounded transition-colors"
                 >

@@ -27,6 +27,7 @@ import { TimerModal } from './components/TimerModal';
 import { type ActiveToast, ToastStack } from './components/ToastStack';
 import { ARCANEWORLD_EVENT_TEMPLATES, EVENT_TEMPLATES } from './constants';
 import { useCloudTrackerSync } from './hooks/useCloudTrackerSync';
+import { useMultiWindowTracker } from './hooks/useMultiWindowTracker';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   clearAllCustomSounds,
@@ -146,7 +147,34 @@ export default function App() {
   const [customSounds, setCustomSounds] = useState<CustomAudioMeta[]>([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const isOnline = useOnlineStatus();
-  const cloudSync = useCloudTrackerSync(data.characters, data.servers, isOnline);
+
+  const handleUpdateCharacterTracker = useCallback(
+    (charId: string, tracker: CharacterTrackerState, level?: number) => {
+      setData((prev) => ({
+        ...prev,
+        characters: prev.characters.map((c) =>
+          c.id === charId
+            ? {
+                ...c,
+                ...(typeof level === 'number'
+                  ? { level: Math.max(1, Math.min(140, Math.round(level))) }
+                  : {}),
+                tracker,
+              }
+            : c,
+        ),
+      }));
+    },
+    [],
+  );
+
+  const multiTracker = useMultiWindowTracker(data.characters, handleUpdateCharacterTracker);
+  const cloudSync = useCloudTrackerSync(
+    data.characters,
+    data.servers,
+    isOnline,
+    multiTracker.activeCharIds,
+  );
 
   const [timerModalOpen, setTimerModalOpen] = useState(false);
   const [editingTimer, setEditingTimer] = useState<TimerItem | null>(null);
@@ -1299,27 +1327,6 @@ export default function App() {
     }));
   };
 
-  const handleUpdateCharacterTracker = (
-    charId: string,
-    tracker: CharacterTrackerState,
-    level?: number,
-  ) => {
-    setData((prev) => ({
-      ...prev,
-      characters: prev.characters.map((c) =>
-        c.id === charId
-          ? {
-              ...c,
-              ...(typeof level === 'number'
-                ? { level: Math.max(1, Math.min(140, Math.round(level))) }
-                : {}),
-              tracker,
-            }
-          : c,
-      ),
-    }));
-  };
-
   const handleOpenCharacterTracker = (ch: Character) => {
     setSelectedTrackerCharId(ch.id);
     setActiveView('tracker');
@@ -1764,14 +1771,28 @@ export default function App() {
                     {activeExpiredCount}
                   </span>
                 )}
-                {item.id === 'tracker' && activeLowStockCount > 0 && (
-                  <span
-                    className="text-xs font-mono tabular-nums text-[#FB923C]"
-                    title="Есть заряды или расходники ниже порога"
-                  >
-                    {activeLowStockCount}
-                  </span>
-                )}
+                {item.id === 'tracker' &&
+                  (multiTracker.activeCount > 0 || activeLowStockCount > 0) && (
+                    <span className="inline-flex items-center gap-1.5 shrink-0">
+                      {multiTracker.activeCount > 0 && (
+                        <span
+                          className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-[#34D399]"
+                          title={`Параллельно отслеживается окон: ${multiTracker.activeCount}`}
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#34D399] animate-pulse" />
+                          {multiTracker.activeCount}
+                        </span>
+                      )}
+                      {activeLowStockCount > 0 && (
+                        <span
+                          className="text-xs font-mono tabular-nums text-[#FB923C]"
+                          title="Есть заряды или расходники ниже порога"
+                        >
+                          {activeLowStockCount}
+                        </span>
+                      )}
+                    </span>
+                  )}
                 {item.id === 'cloud' && cloudSync.user && (
                   <span
                     className="inline-flex items-center gap-1 text-xs font-mono tabular-nums text-[#4ADE80]"
@@ -2071,6 +2092,7 @@ export default function App() {
               timers={activeTimers}
               selectedCharId={selectedTrackerCharId}
               displayTimezone={data.settings.displayTimezone}
+              multiTracker={multiTracker}
               onSelectChar={(charId) => setSelectedTrackerCharId(charId)}
               onUpdateTracker={handleUpdateCharacterTracker}
               onEditCharacter={(ch) => {

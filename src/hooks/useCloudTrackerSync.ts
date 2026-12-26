@@ -3,12 +3,14 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   APP_CLOUD_VERSION,
   buildTrackerReportPayload,
+  createDesktopPairingCode,
   deleteSyncedDevice,
   deleteTrackerReport,
   ensureUserWorkspace,
   loadLocalDeviceConfig,
   type LocalDeviceConfig,
   saveLocalDeviceConfig,
+  signInWithDesktopPairingCode,
   signInWithGoogleSmart,
   signOutCloud,
   subscribeUserDevices,
@@ -38,6 +40,8 @@ export interface CloudTrackerSyncApi {
   error: string | null;
   onlineDevicesCount: number;
   signIn: () => Promise<void>;
+  signInWithPairingCode: (rawCode: string) => Promise<void>;
+  generatePairingCode: () => Promise<string>;
   signOut: () => Promise<void>;
   renameDevice: (nextName: string) => Promise<void>;
   toggleAutoPublish: (enabled: boolean) => Promise<void>;
@@ -60,6 +64,12 @@ function formatReadableError(err: unknown): string {
   } catch {
     // Plain error message
   }
+  if (raw.includes('unauthorized-domain')) {
+    return 'Домен localhost не добавлен в разрешённые домены Firebase. Используйте кнопку «Войти по коду из веб-версии» ниже (код создаётся за 1 клик в веб-версии) или добавьте localhost в Firebase Console.';
+  }
+  if (raw.includes('invalid-credential') || raw.includes('expired')) {
+    return 'Срок действия кода входа истёк (действует ~1 час). Создайте новый код в веб-версии и вставьте его снова.';
+  }
   if (raw.includes('popup-closed-by-user')) {
     return 'Окно входа Google было закрыто до завершения.';
   }
@@ -76,6 +86,7 @@ export function useCloudTrackerSync(
   characters: Character[],
   servers: ServerProfile[],
   isOnline: boolean,
+  activeTrackerCharIds: Set<string>,
 ): CloudTrackerSyncApi {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -101,6 +112,8 @@ export function useCloudTrackerSync(
   appVersionRef.current = appVersion;
   const reportsRef = useRef(reports);
   reportsRef.current = reports;
+  const activeTrackerCharIdsRef = useRef(activeTrackerCharIds);
+  activeTrackerCharIdsRef.current = activeTrackerCharIds;
 
   const lastPushedHashesRef = useRef<Map<string, string>>(new Map());
   const lastPushAtMsRef = useRef<number>(0);
@@ -217,7 +230,10 @@ export function useCloudTrackerSync(
       const cfg = deviceConfigRef.current;
       const chars = charactersRef.current;
       const srvs = serversRef.current;
-      const builtList = chars.map((ch) => buildTrackerReportPayload(cfg, ch, srvs));
+      const activeIds = activeTrackerCharIdsRef.current;
+      const builtList = chars.map((ch) =>
+        buildTrackerReportPayload(cfg, ch, srvs, activeIds.has(ch.id)),
+      );
 
       const toUpload = force
         ? builtList
@@ -281,7 +297,16 @@ export function useCloudTrackerSync(
     }, waitMs);
 
     return () => window.clearTimeout(timer);
-  }, [characters, servers, deviceConfig, user, isOnline, workspaceReadyUid, runPublish]);
+  }, [
+    characters,
+    servers,
+    activeTrackerCharIds,
+    deviceConfig,
+    user,
+    isOnline,
+    workspaceReadyUid,
+    runPublish,
+  ]);
 
   // Periodic lightweight device heartbeat (every 90s)
   useEffect(() => {
@@ -304,6 +329,32 @@ export function useCloudTrackerSync(
     setError(null);
     try {
       await signInWithGoogleSmart();
+    } catch (err) {
+      setError(formatReadableError(err));
+      throw err;
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const signInWithPairingCodeAction = useCallback(async (rawCode: string) => {
+    setAuthBusy(true);
+    setError(null);
+    try {
+      await signInWithDesktopPairingCode(rawCode);
+    } catch (err) {
+      setError(formatReadableError(err));
+      throw err;
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const generatePairingCodeAction = useCallback(async (): Promise<string> => {
+    setAuthBusy(true);
+    setError(null);
+    try {
+      return await createDesktopPairingCode();
     } catch (err) {
       setError(formatReadableError(err));
       throw err;
@@ -419,6 +470,8 @@ export function useCloudTrackerSync(
     error,
     onlineDevicesCount,
     signIn,
+    signInWithPairingCode: signInWithPairingCodeAction,
+    generatePairingCode: generatePairingCodeAction,
     signOut: signOutAction,
     renameDevice,
     toggleAutoPublish,

@@ -15,6 +15,7 @@ const {
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
+const https = require('https');
 const os = require('os');
 const path = require('path');
 
@@ -1335,10 +1336,58 @@ function registerIpcHandlers() {
     }
   });
 
-  // === One-shot Localhost Google Auth Bridge for Electron ===
+  // === One-shot Localhost / Authorized-Web Google Auth Bridge for Electron ===
   let activeAuthCancel = null;
 
-  ipcMain.handle('aden:desktop-google-auth', async () => {
+  function fetchJsonWithTimeout(urlStr, timeoutMs = 2500) {
+    return new Promise((resolve) => {
+      try {
+        const req = https.get(urlStr, { timeout: timeoutMs }, (res) => {
+          let body = '';
+          res.on('data', (chunk) => {
+            body += chunk.toString('utf-8');
+            if (body.length > 65536) req.destroy();
+          });
+          res.on('end', () => {
+            try {
+              resolve(JSON.parse(body));
+            } catch {
+              resolve(null);
+            }
+          });
+        });
+        req.on('timeout', () => {
+          req.destroy();
+          resolve(null);
+        });
+        req.on('error', () => resolve(null));
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  function probeHttpsHtmlOk(urlStr, timeoutMs = 2500) {
+    return new Promise((resolve) => {
+      try {
+        const req = https.request(urlStr, { method: 'HEAD', timeout: timeoutMs }, (res) => {
+          const ct = String(res.headers['content-type'] || '').toLowerCase();
+          resolve(res.statusCode === 200 && ct.includes('text/html'));
+          res.resume();
+        });
+        req.on('timeout', () => {
+          req.destroy();
+          resolve(false);
+        });
+        req.on('error', () => resolve(false));
+        req.end();
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
+  ipcMain.handle('aden:desktop-google-auth', async (_event, opts) => {
     if (typeof activeAuthCancel === 'function') {
       try {
         activeAuthCancel();
@@ -1357,11 +1406,54 @@ function registerIpcHandlers() {
       };
     }
 
+    const apiKey =
+      opts && typeof opts === 'object' && typeof opts.apiKey === 'string'
+        ? opts.apiKey.trim().slice(0, 128)
+        : '';
+    const projectId =
+      opts && typeof opts === 'object' && typeof opts.projectId === 'string'
+        ? opts.projectId.trim().slice(0, 80)
+        : '';
+
+    let authorizedDomains = [];
+    if (apiKey && /^[A-Za-z0-9_-]{10,128}$/.test(apiKey)) {
+      const cfg = await fetchJsonWithTimeout(
+        `https://identitytoolkit.googleapis.com/v1/projects?key=${encodeURIComponent(apiKey)}`,
+        2500,
+      );
+      if (cfg && Array.isArray(cfg.authorizedDomains)) {
+        authorizedDomains = cfg.authorizedDomains
+          .filter((d) => typeof d === 'string' && d.trim())
+          .map((d) => d.trim().toLowerCase());
+      }
+    }
+
+    const localhostAuthorized =
+      authorizedDomains.length === 0 || authorizedDomains.includes('localhost');
+
+    let relayOrigin = '';
+    if (!localhostAuthorized) {
+      // Prefer published AI Studio shared URL (ais-pre-*.run.app) if live
+      const candidates = authorizedDomains.filter(
+        (d) => d.startsWith('ais-pre-') && d.endsWith('.run.app'),
+      );
+      for (const host of candidates) {
+        const candidateOrigin = `https://${host}`;
+        const ok = await probeHttpsHtmlOk(`${candidateOrigin}/`, 2500);
+        if (ok) {
+          relayOrigin = candidateOrigin;
+          break;
+        }
+      }
+    }
+
+    const allowedOrigins = new Set(authorizedDomains.map((d) => `https://${d}`));
     const expectedState = crypto.randomBytes(32).toString('hex');
 
     return await new Promise((resolve) => {
       let settled = false;
       let timeoutId = null;
+      let boundPort = 0;
 
       const finish = (result) => {
         if (settled) return;
@@ -1379,9 +1471,39 @@ function registerIpcHandlers() {
       activeAuthCancel = () =>
         finish({ ok: false, error: 'Запущен новый запрос входа.' });
 
+      const getCorsOrigin = (reqOrigin) => {
+        if (typeof reqOrigin !== 'string' || !reqOrigin) return '';
+        if (
+          reqOrigin === `http://localhost:${boundPort}` ||
+          reqOrigin === `http://127.0.0.1:${boundPort}` ||
+          allowedOrigins.has(reqOrigin.toLowerCase())
+        ) {
+          return reqOrigin;
+        }
+        return '';
+      };
+
       const server = http.createServer((req, res) => {
         try {
           const parsedUrl = new URL(req.url || '/', 'http://localhost');
+          const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+          const corsOrigin = getCorsOrigin(reqOrigin);
+
+          if (req.method === 'OPTIONS' && parsedUrl.pathname === '/__desktop_auth_callback') {
+            const headers = {
+              'Access-Control-Allow-Methods': 'POST, OPTIONS',
+              'Access-Control-Allow-Headers': 'Content-Type',
+              'Access-Control-Allow-Private-Network': 'true',
+              'Access-Control-Max-Age': '60',
+            };
+            if (corsOrigin) {
+              headers['Access-Control-Allow-Origin'] = corsOrigin;
+              headers['Vary'] = 'Origin';
+            }
+            res.writeHead(204, headers);
+            res.end();
+            return;
+          }
 
           if (req.method === 'POST' && parsedUrl.pathname === '/__desktop_auth_callback') {
             let body = '';
@@ -1394,18 +1516,39 @@ function registerIpcHandlers() {
               }
             });
             req.on('end', () => {
+              const baseHeaders = corsOrigin
+                ? {
+                    'Access-Control-Allow-Origin': corsOrigin,
+                    'Access-Control-Allow-Private-Network': 'true',
+                    Vary: 'Origin',
+                  }
+                : {};
+              const contentType = String(req.headers['content-type'] || '').toLowerCase();
+              const isForm = contentType.includes('application/x-www-form-urlencoded');
+
               if (bodyOverflow) {
-                res.writeHead(413, { 'Content-Type': 'application/json' });
+                res.writeHead(413, { ...baseHeaders, 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ ok: false }));
                 return;
               }
               try {
-                const payload = JSON.parse(body || '{}');
+                let payload = {};
+                if (isForm) {
+                  const formParams = new URLSearchParams(body);
+                  payload = {
+                    state: formParams.get('state') || '',
+                    idToken: formParams.get('idToken') || '',
+                    accessToken: formParams.get('accessToken') || '',
+                  };
+                } else {
+                  payload = JSON.parse(body || '{}');
+                }
+
                 const incomingState = typeof payload.state === 'string' ? payload.state : '';
                 const a = Buffer.from(incomingState, 'utf-8');
                 const b = Buffer.from(expectedState, 'utf-8');
                 if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-                  res.writeHead(403, { 'Content-Type': 'application/json' });
+                  res.writeHead(403, { ...baseHeaders, 'Content-Type': 'application/json' });
                   res.end(JSON.stringify({ ok: false }));
                   return;
                 }
@@ -1413,13 +1556,23 @@ function registerIpcHandlers() {
                 const accessToken =
                   typeof payload.accessToken === 'string' ? payload.accessToken : '';
                 if (!idToken && !accessToken) {
-                  res.writeHead(400, { 'Content-Type': 'application/json' });
+                  res.writeHead(400, { ...baseHeaders, 'Content-Type': 'application/json' });
                   res.end(JSON.stringify({ ok: false }));
                   return;
                 }
 
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: true }));
+                if (isForm) {
+                  res.writeHead(200, {
+                    ...baseHeaders,
+                    'Content-Type': 'text/html; charset=utf-8',
+                  });
+                  res.end(
+                    '<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Хронометр Адена — Вход выполнен</title></head><body style="background:#0B0E13;color:#E6E9EF;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0"><div style="background:#121721;border:1px solid #245A3D;border-radius:12px;padding:24px 28px;max-width:420px;text-align:center"><h2 style="color:#4ADE80;margin:0 0 10px">Вход выполнен!</h2><p style="color:#CBD5E1;font-size:14px;line-height:1.5;margin:0">Токен передан в настольное приложение «Хронометр Адена». Эту вкладку браузера можно закрыть.</p></div></body></html>',
+                  );
+                } else {
+                  res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json' });
+                  res.end(JSON.stringify({ ok: true }));
+                }
 
                 if (mainWindow && !mainWindow.isDestroyed()) {
                   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -1431,7 +1584,7 @@ function registerIpcHandlers() {
                   finish({ ok: true, idToken, accessToken });
                 }, 150);
               } catch {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.writeHead(400, { ...baseHeaders, 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ ok: false }));
               }
             });
@@ -1487,6 +1640,7 @@ function registerIpcHandlers() {
           finish({ ok: false, error: 'Не удалось получить локальный порт для входа.' });
           return;
         }
+        boundPort = port;
         timeoutId = setTimeout(() => {
           finish({
             ok: false,
@@ -1494,7 +1648,16 @@ function registerIpcHandlers() {
           });
         }, 180000);
 
-        const authUrl = `http://localhost:${port}/?desktopAuth=1&state=${expectedState}`;
+        let authUrl;
+        if (relayOrigin) {
+          authUrl = `${relayOrigin}/?desktopAuth=1&port=${port}&state=${expectedState}`;
+        } else {
+          const extra = !localhostAuthorized
+            ? `&unauth=1${projectId ? `&project=${encodeURIComponent(projectId)}` : ''}`
+            : '';
+          authUrl = `http://localhost:${port}/?desktopAuth=1&state=${expectedState}${extra}`;
+        }
+
         void shell.openExternal(authUrl).catch(() => {
           finish({
             ok: false,
