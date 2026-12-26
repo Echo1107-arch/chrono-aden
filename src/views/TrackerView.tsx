@@ -490,6 +490,10 @@ export function TrackerView({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamSourceIdRef = useRef<string | null>(null);
   const pollingInFlightRef = useRef(false);
+  const shotStreakRef = useRef<Record<'soulshots' | 'spiritshots', { charId: string; target: boolean; count: number } | null>>({
+    soulshots: null,
+    spiritshots: null,
+  });
   const latestRef = useRef<{
     selectedChar: Character | null;
     onUpdateTracker: TrackerViewProps['onUpdateTracker'];
@@ -886,17 +890,49 @@ export function TrackerView({
       if (typeof result.fields.soulshots === 'number') {
         const nextPresent = result.fields.soulshots > 0;
         const prevPresent = freshTracker.soulshots > 0;
-        if (nextPresent !== prevPresent) {
-          patch.soulshots = nextPresent ? 1 : 0;
-          changed = true;
+        if (nextPresent === prevPresent) {
+          shotStreakRef.current.soulshots = null;
+        } else {
+          const prevStreak = shotStreakRef.current.soulshots;
+          const nextCount =
+            prevStreak && prevStreak.charId === freshChar.id && prevStreak.target === nextPresent
+              ? prevStreak.count + 1
+              : 1;
+          if (nextCount >= 2) {
+            patch.soulshots = nextPresent ? 1 : 0;
+            shotStreakRef.current.soulshots = null;
+            changed = true;
+          } else {
+            shotStreakRef.current.soulshots = {
+              charId: freshChar.id,
+              target: nextPresent,
+              count: nextCount,
+            };
+          }
         }
       }
       if (typeof result.fields.spiritshots === 'number') {
         const nextPresent = result.fields.spiritshots > 0;
         const prevPresent = freshTracker.spiritshots > 0;
-        if (nextPresent !== prevPresent) {
-          patch.spiritshots = nextPresent ? 1 : 0;
-          changed = true;
+        if (nextPresent === prevPresent) {
+          shotStreakRef.current.spiritshots = null;
+        } else {
+          const prevStreak = shotStreakRef.current.spiritshots;
+          const nextCount =
+            prevStreak && prevStreak.charId === freshChar.id && prevStreak.target === nextPresent
+              ? prevStreak.count + 1
+              : 1;
+          if (nextCount >= 2) {
+            patch.spiritshots = nextPresent ? 1 : 0;
+            shotStreakRef.current.spiritshots = null;
+            changed = true;
+          } else {
+            shotStreakRef.current.spiritshots = {
+              charId: freshChar.id,
+              target: nextPresent,
+              count: nextCount,
+            };
+          }
         }
       }
 
@@ -2180,11 +2216,12 @@ export function TrackerView({
             icon={<Swords className="w-4 h-4 text-[#FB923C] shrink-0" />}
             present={soulPresent}
             hasZone={Boolean(captureConfig.zones.soulshots)}
-            onToggle={(nextPresent) =>
+            onToggle={(nextPresent) => {
+              shotStreakRef.current.soulshots = null;
               patchTracker({
                 soulshots: nextPresent ? Math.max(1, tracker.soulshots || 1) : 0,
-              })
-            }
+              });
+            }}
           />
         )}
 
@@ -2194,11 +2231,12 @@ export function TrackerView({
             icon={<Wand2 className="w-4 h-4 text-[#5B8DEF] shrink-0" />}
             present={spiritPresent}
             hasZone={Boolean(captureConfig.zones.spiritshots)}
-            onToggle={(nextPresent) =>
+            onToggle={(nextPresent) => {
+              shotStreakRef.current.spiritshots = null;
               patchTracker({
                 spiritshots: nextPresent ? Math.max(1, tracker.spiritshots || 1) : 0,
-              })
-            }
+              });
+            }}
           />
         )}
       </div>

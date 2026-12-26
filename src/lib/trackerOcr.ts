@@ -762,8 +762,8 @@ function analyzeShotSlotPresence(
   const rawH = Math.max(6, Math.min(naturalH - rawY, Math.round(rect.h * naturalH)));
 
   // Trim outer border so metallic L2 slot frame doesn't cause false positives on empty slots
-  const insetX = rawW >= 18 ? Math.round(rawW * 0.12) : 0;
-  const insetY = rawH >= 18 ? Math.round(rawH * 0.12) : 0;
+  const insetX = rawW >= 18 ? Math.round(rawW * 0.14) : 0;
+  const insetY = rawH >= 18 ? Math.round(rawH * 0.14) : 0;
   const srcX = rawX + insetX;
   const srcY = rawY + insetY;
   const srcW = Math.max(4, rawW - insetX * 2);
@@ -786,6 +786,7 @@ function analyzeShotSlotPresence(
     const hist = new Uint32Array(256);
     let lumSum = 0;
     let lumSqSum = 0;
+    let chromaSum = 0;
     let colorfulCount = 0;
     let vibrantCount = 0;
     let brightCount = 0;
@@ -804,13 +805,15 @@ function analyzeShotSlotPresence(
       hist[bin] += 1;
       lumSum += lum;
       lumSqSum += lum * lum;
+      chromaSum += chroma;
 
       if (lum >= 140) brightCount += 1;
-      if (chroma >= 38 && maxC >= 75 && sat >= 0.28) colorfulCount += 1;
-      if (chroma >= 65 && maxC >= 110 && sat >= 0.38) vibrantCount += 1;
+      if (chroma >= 36 && maxC >= 70 && sat >= 0.26) colorfulCount += 1;
+      if (chroma >= 62 && maxC >= 105 && sat >= 0.36) vibrantCount += 1;
     }
 
     const mean = total > 0 ? lumSum / total : 0;
+    const meanChroma = total > 0 ? chromaSum / total : 0;
     const variance = total > 0 ? Math.max(0, lumSqSum / total - mean * mean) : 0;
     const stdDev = Math.sqrt(variance);
 
@@ -829,12 +832,12 @@ function analyzeShotSlotPresence(
     const vibrantRatio = total > 0 ? vibrantCount / total : 0;
     const brightRatio = total > 0 ? brightCount / total : 0;
 
-    // Active shot icons (purple soulshots, gold+purple spiritshots, or other grades)
-    // stand out strongly against empty olive-grey quickbar slots and desaturated 0-stock icons.
+    // Active shot icons (even dimmed/compressed purple soulshots ~0.20 colorful / ~30 meanChroma)
+    // separate decisively from greyed-out inactive icons (~0.00 colorful / ~6 meanChroma).
     const present =
-      vibrantRatio >= 0.05 ||
-      (colorfulRatio >= 0.09 && brightRatio >= 0.04) ||
-      (stdDev >= 38 && p95 >= 150 && brightRatio >= 0.07);
+      (colorfulRatio >= 0.08 && meanChroma >= 14) ||
+      vibrantRatio >= 0.03 ||
+      (stdDev >= 36 && p95 >= 145 && brightRatio >= 0.06);
 
     return {
       present,
@@ -866,7 +869,71 @@ function isRoughlySquareSlot(rect: NormalizedRect, naturalW: number, naturalH: n
 }
 
 /**
- * Isolates warm cream/beige outlined digits (L2 "99+" on shots and center cooldown seconds like "13")
+ * Identifies both bright and slightly dimmed L2 warm cream/beige "99+" digits on shot slots,
+ * cleanly rejecting purple/blue icon glow, olive background, and desaturated grey icons.
+ */
+function isWarmShotGlyphPixel(r: number, g: number, b: number): boolean {
+  return (
+    (r >= 106 && g >= 90 && b >= 62 && r >= b + 10 && g >= b - 4 && r - g <= 42 && b - g <= 10) ||
+    (r >= 180 && g >= 175 && b >= 170)
+  );
+}
+
+/**
+ * Isolates warm cream/beige outlined digits on shot slots ("99+" even when slightly dimmed/compressed)
+ * as crisp black text on pure white background.
+ */
+function preprocessShotStackDigits(
+  source: CanvasImageSource,
+  naturalW: number,
+  naturalH: number,
+  rect: NormalizedRect,
+): string {
+  const srcX = Math.max(0, Math.round(rect.x * naturalW));
+  const srcY = Math.max(0, Math.round(rect.y * naturalH));
+  const srcW = Math.max(6, Math.min(naturalW - srcX, Math.round(rect.w * naturalW)));
+  const srcH = Math.max(6, Math.min(naturalH - srcY, Math.round(rect.h * naturalH)));
+
+  const targetH = Math.max(56, Math.min(96, srcH * 4));
+  const scale = Math.max(2.0, Math.min(5, targetH / srcH));
+  const dstW = Math.max(28, Math.min(800, Math.round(srcW * scale)));
+  const dstH = Math.max(28, Math.min(280, Math.round(srcH * scale)));
+  const pad = 14;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = dstW + pad * 2;
+  canvas.height = dstH + pad * 2;
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return '';
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, srcX, srcY, srcW, srcH, pad, pad, dstW, dstH);
+
+    const imageData = ctx.getImageData(pad, pad, dstW, dstH);
+    const data = imageData.data;
+
+    for (let i = 0; i < data.length; i += 4) {
+      const val = isWarmShotGlyphPixel(data[i], data[i + 1], data[i + 2]) ? 0 : 255;
+      data[i] = val;
+      data[i + 1] = val;
+      data[i + 2] = val;
+      data[i + 3] = 255;
+    }
+
+    ctx.putImageData(imageData, pad, pad);
+    return canvas.toDataURL('image/png');
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+/**
+ * Isolates warm cream/beige outlined digits (L2 center cooldown seconds like "13")
  * as crisp black text on pure white background, ignoring purple/gold icon glow.
  */
 function preprocessWarmOutlinedDigits(
@@ -992,7 +1059,8 @@ function hasCenterCooldownDigits(
 }
 
 /**
- * Fallback geometric check for wide warm-beige "99+" text spanning across the bottom of a shot slot.
+ * Fallback geometric check for wide warm-beige "99+" text spanning across the inner bottom of a shot slot.
+ * Calibrated on both bright and dimmed active shots (span 0.64..0.96, 46..75 px) vs inactive (span 0.04, hitR 0).
  */
 function hasWideShot99PlusGlyphs(
   source: CanvasImageSource,
@@ -1000,7 +1068,7 @@ function hasWideShot99PlusGlyphs(
   naturalH: number,
   rect: NormalizedRect,
 ): boolean {
-  const bottom = subRect(rect, 0.02, 0.48, 0.96, 0.46);
+  const bottom = subRect(rect, 0.09, 0.46, 0.82, 0.44);
   const srcX = Math.max(0, Math.round(bottom.x * naturalW));
   const srcY = Math.max(0, Math.round(bottom.y * naturalH));
   const srcW = Math.max(6, Math.min(naturalW - srcX, Math.round(bottom.w * naturalW)));
@@ -1019,24 +1087,23 @@ function hasWideShot99PlusGlyphs(
 
     let minX = sw;
     let maxX = -1;
+    let count = 0;
     let hitRightThird = 0;
     let hitLeftThird = 0;
     for (let y = 0; y < sh; y += 1) {
       for (let x = 0; x < sw; x += 1) {
         const idx = (y * sw + x) * 4;
-        const r = data[idx];
-        const g = data[idx + 1];
-        const b = data[idx + 2];
-        if (r >= 165 && g >= 140 && b >= 95 && r >= b + 15) {
+        if (isWarmShotGlyphPixel(data[idx], data[idx + 1], data[idx + 2])) {
+          count += 1;
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
-          if (x >= sw * 0.68) hitRightThird += 1;
-          if (x <= sw * 0.34) hitLeftThird += 1;
+          if (x >= sw * 0.65) hitRightThird += 1;
+          if (x <= sw * 0.35) hitLeftThird += 1;
         }
       }
     }
     const span = maxX >= minX ? (maxX - minX + 1) / sw : 0;
-    return span >= 0.68 && hitRightThird >= 4 && hitLeftThird >= 4;
+    return count >= 28 && span >= 0.58 && hitRightThird >= 4 && hitLeftThird >= 6;
   } finally {
     canvas.width = 0;
     canvas.height = 0;
@@ -1135,8 +1202,8 @@ export async function scanTrackerZonesFromSource(
           presenceReadCount += 1;
           continue;
         }
-        const stackRect = subRect(rect, 0.0, 0.42, 1.0, 0.58);
-        const warmPng = preprocessWarmOutlinedDigits(drawSource, naturalW, naturalH, stackRect);
+        const stackRect = subRect(rect, 0.08, 0.44, 0.84, 0.48);
+        const warmPng = preprocessShotStackDigits(drawSource, naturalW, naturalH, stackRect);
         const stdPng = preprocessNumericZone(drawSource, naturalW, naturalH, stackRect);
         const wide99Fallback = hasWideShot99PlusGlyphs(drawSource, naturalW, naturalH, rect);
         jobs.push({
@@ -1287,11 +1354,12 @@ export async function scanTrackerZonesFromSource(
           rawSamples[`${job.key}:fb`] = text2;
           parsed = parseOcrConsumableStack(text2);
         }
-        // "Есть" (1) only for 99+ or numeric >= 99; "< 99" => "Нет" (0)
+        // "Есть" (1) only for 99+ or numeric >= 99; "< 99" => "Нет" (0).
+        // If OCR clips "99+" to a single digit (< 10) or empty while wide "99+" geometry is present, trust geometry.
         const isAtLeast99 = parsed.capped99Plus
           ? true
           : typeof parsed.count === 'number'
-            ? parsed.count >= 99
+            ? parsed.count >= 99 || (parsed.count < 10 && job.wide99Fallback)
             : job.wide99Fallback;
         fields[field] = isAtLeast99 ? 1 : 0;
         readCount += 1;
