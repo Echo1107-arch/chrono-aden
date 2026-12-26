@@ -12,7 +12,6 @@ const {
   shell,
   Tray,
 } = require('electron');
-const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -1150,88 +1149,16 @@ function registerIpcHandlers() {
     return true;
   });
 
-  function runWin32CaptureScript(args, timeoutMs = 10000) {
-    return new Promise((resolve) => {
-      if (process.platform !== 'win32') {
-        resolve(null);
-        return;
-      }
-      const rawScriptPath = path.join(__dirname, 'win32-capture.ps1');
-      const unpackedScriptPath = rawScriptPath.replace(
-        `${path.sep}app.asar${path.sep}`,
-        `${path.sep}app.asar.unpacked${path.sep}`,
-      );
-      const scriptPath = fs.existsSync(unpackedScriptPath) ? unpackedScriptPath : rawScriptPath;
-      if (!fs.existsSync(scriptPath)) {
-        resolve(null);
-        return;
-      }
-      execFile(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-File',
-          scriptPath,
-          ...args,
-        ],
-        {
-          windowsHide: true,
-          timeout: timeoutMs,
-          maxBuffer: 25 * 1024 * 1024,
-          encoding: 'utf-8',
-        },
-        (error, stdout) => {
-          if (error || !stdout) {
-            resolve(null);
-            return;
-          }
-          try {
-            resolve(JSON.parse(stdout.trim()));
-          } catch {
-            resolve(null);
-          }
-        },
-      );
-    });
-  }
-
   ipcMain.handle('aden:list-capture-windows', async () => {
     try {
       const ownTitle = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getTitle() : '';
-      const gameRe = /arcane\s*world|lineage|l2/i;
 
-      const [win32Raw, sources] = await Promise.all([
-        process.platform === 'win32' ? runWin32CaptureScript(['list'], 8000) : Promise.resolve(null),
-        desktopCapturer.getSources({
-          types: ['screen', 'window'],
-          thumbnailSize: { width: 320, height: 180 },
-          fetchWindowIcons: false,
-        }),
-      ]);
+      const sources = await desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: { width: 320, height: 180 },
+        fetchWindowIcons: false,
+      });
 
-      const win32List = Array.isArray(win32Raw)
-        ? win32Raw
-            .filter((item) => {
-              if (!item || typeof item.id !== 'string' || !/^win32:\d{1,20}$/.test(item.id)) {
-                return false;
-              }
-              const name = String(item.name || '').trim();
-              if (!name) return false;
-              if (ownTitle && name === ownTitle) return false;
-              if (name.startsWith('Хронометр Адена')) return false;
-              return true;
-            })
-            .map((item) => ({
-              id: item.id,
-              name: String(item.name || '').trim().slice(0, 120),
-              kind: 'win32',
-              thumbnailDataUrl: '',
-            }))
-            .sort((a, b) => (gameRe.test(a.name) ? 0 : 1) - (gameRe.test(b.name) ? 0 : 1))
-        : [];
       const displays = screen.getAllDisplays();
 
       const screens = sources
@@ -1273,7 +1200,7 @@ function registerIpcHandlers() {
           return aMatch - bMatch;
         });
 
-      return [...windowsList, ...win32List, ...screens];
+      return [...windowsList, ...screens];
     } catch {
       return [];
     }
@@ -1288,31 +1215,6 @@ function registerIpcHandlers() {
 
     if (typeof sourceId !== 'string' || !sourceId.trim()) {
       return { ok: false, error: 'Источник захвата не выбран.' };
-    }
-
-    // Native Windows PrintWindow path for capturing DirectX / background windows directly by HWND
-    if (sourceId.startsWith('win32:')) {
-      const hwnd = sourceId.slice(6);
-      if (!/^\d{1,20}$/.test(hwnd)) {
-        return { ok: false, error: 'Некорректный идентификатор окна Windows.' };
-      }
-      const res = await runWin32CaptureScript(['capture', hwnd], 12000);
-      if (!res) {
-        return {
-          ok: false,
-          error: 'Не удалось выполнить PrintWindow. Попробуйте выбрать «Весь экран».',
-        };
-      }
-      return {
-        ok: Boolean(res.ok),
-        dataUrl: typeof res.dataUrl === 'string' ? res.dataUrl : undefined,
-        width: typeof res.width === 'number' ? res.width : undefined,
-        height: typeof res.height === 'number' ? res.height : undefined,
-        windowName: typeof res.windowName === 'string' ? res.windowName : undefined,
-        mostlyBlack: Boolean(res.mostlyBlack),
-        usedMethod: typeof res.usedFlag === 'string' ? res.usedFlag : 'PrintWindow',
-        error: typeof res.error === 'string' ? res.error : undefined,
-      };
     }
 
     const canToggleOpacity =

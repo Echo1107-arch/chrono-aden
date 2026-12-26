@@ -5,7 +5,10 @@ import {
   CheckCircle2,
   Cpu,
   Crop,
+  Eye,
+  FileText,
   Layers,
+  Package,
   Pause,
   Play,
   Plus,
@@ -14,17 +17,22 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
+import {
+  FarmSessionDetailModal,
+  type FarmDetailModalData,
+} from '../components/FarmSessionDetailModal';
 import { RegionCropModal } from '../components/RegionCropModal';
 import type { DesktopCaptureWindow } from '../desktop';
 import {
   computeFarmDelta,
   detectFarmReportZones,
+  expandItemsRectForIcons,
   formatFarmNumber,
   formatPerHour,
   formatPlayTimeMinutes,
   mergeFarmItems,
   parseGameReportText,
-  parseItemsTableText,
+  recognizeItemsWithIconsFromDataUrl,
   recognizeRegionsFromDataUrl,
   recognizeRegionsFromVideo,
   recognizeRegionText,
@@ -101,6 +109,7 @@ export function FarmReportView({
   const [capturingFrame, setCapturingFrame] = useState(false);
   const [autoDetecting, setAutoDetecting] = useState(false);
   const [reportNotFoundModalOpen, setReportNotFoundModalOpen] = useState(false);
+  const [detailModalData, setDetailModalData] = useState<FarmDetailModalData | null>(null);
   const [ocrBusy, setOcrBusy] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -212,9 +221,8 @@ export function FarmReportView({
         }
         const gameRe = /arcane\s*world|lineage|l2/i;
         const windowGame = list.find((w) => w.kind === 'window' && gameRe.test(w.name));
-        const win32Game = list.find((w) => (w.kind === 'win32' || w.id.startsWith('win32:')) && gameRe.test(w.name));
         const firstScreen = list.find((w) => w.kind === 'screen' || w.id.startsWith('screen:'));
-        return windowGame?.id ?? win32Game?.id ?? firstScreen?.id ?? list[0]?.id ?? '';
+        return windowGame?.id ?? firstScreen?.id ?? list[0]?.id ?? '';
       });
     } catch {
       setErrorMsg('Не удалось получить список открытых окон.');
@@ -245,20 +253,14 @@ export function FarmReportView({
     setCapturingFrame(true);
     setErrorMsg(null);
     try {
-      const isWin32 = selectedSourceId.startsWith('win32:');
       const isScreen = selectedSourceId.startsWith('screen:');
       const res = await bridge.captureWindowFrame({
         sourceId: selectedSourceId,
-        hideSelf: isWin32 ? false : isScreen,
+        hideSelf: isScreen,
       });
       if (!res.ok || !res.dataUrl) {
         setErrorMsg(res.error || 'Не удалось захватить кадр окна игры.');
         return null;
-      }
-      if (isWin32 && res.mostlyBlack) {
-        setErrorMsg(
-          'PrintWindow вернул чёрный кадр (ограничение DirectX / античита для этого окна). Переключитесь на «Весь экран» в списке источников.',
-        );
       }
       if (res.windowName && res.windowName !== config.sourceName) {
         onUpdateConfig({ sourceName: res.windowName });
@@ -474,7 +476,7 @@ export function FarmReportView({
         }
 
         let reportText = '';
-        let itemsText = '';
+        let parsedItems: FarmItemEntry[] = [];
         const skipReport = target === 'append-items';
         const rects = {
           reportRect: skipReport ? null : activeReportRect,
@@ -488,33 +490,30 @@ export function FarmReportView({
           if (video) {
             const res = await recognizeRegionsFromVideo(video, rects, { skipReport });
             reportText = res.reportText;
-            itemsText = res.itemsText;
+            parsedItems = res.items;
             captured = true;
           }
         }
 
-        // Fallback path: single-type desktopCapturer with main-process region cropping (or Win32 PrintWindow)
+        // Fallback path: single-type desktopCapturer with main-process region cropping
         if (!captured) {
           const bridge = window.adenDesktop;
           if (!bridge?.captureWindowFrame) {
             if (!quiet) setErrorMsg('Захват окна доступен только в установленной десктоп-версии.');
             return null;
           }
-          const isWin32 = selectedSourceId.startsWith('win32:');
           const isScreen = selectedSourceId.startsWith('screen:');
           const res = await bridge.captureWindowFrame({
             sourceId: selectedSourceId,
-            hideSelf: isWin32 ? false : isScreen,
-            regions: isWin32 ? undefined : rects,
+            hideSelf: isScreen,
+            regions: {
+              reportRect: rects.reportRect,
+              itemsRect: rects.itemsRect ? expandItemsRectForIcons(rects.itemsRect) : null,
+            },
           });
           if (!res.ok) {
             if (!quiet) setErrorMsg(res.error || 'Не удалось захватить кадр окна игры.');
             return null;
-          }
-          if (isWin32 && res.mostlyBlack && !quiet) {
-            setErrorMsg(
-              'PrintWindow вернул чёрный кадр (ограничение DirectX / античита). Переключитесь на обычное окно или «Весь экран».',
-            );
           }
 
           if (res.reportDataUrl || res.itemsDataUrl) {
@@ -522,12 +521,12 @@ export function FarmReportView({
               reportText = await recognizeRegionText(res.reportDataUrl, null, 'block');
             }
             if (res.itemsDataUrl) {
-              itemsText = await recognizeRegionText(res.itemsDataUrl, null, 'block');
+              parsedItems = await recognizeItemsWithIconsFromDataUrl(res.itemsDataUrl, null);
             }
           } else if (res.dataUrl) {
             const parsed = await recognizeRegionsFromDataUrl(res.dataUrl, rects, { skipReport });
             reportText = parsed.reportText;
-            itemsText = parsed.itemsText;
+            parsedItems = parsed.items;
           } else {
             return null;
           }
@@ -536,7 +535,9 @@ export function FarmReportView({
         const reportData = skipReport
           ? { exp: null, adena: null, trophiesCount: null, playTimeMinutes: null }
           : parseGameReportText(reportText);
-        const parsedItems: FarmItemEntry[] = config.itemsRect ? parseItemsTableText(itemsText) : [];
+        if (!activeItemsRect) {
+          parsedItems = [];
+        }
 
         const now = Date.now();
         let nextSnap: FarmReportSnapshot | null = null;
@@ -979,33 +980,10 @@ export function FarmReportView({
                   <option value="">Нет доступных источников — нажмите «Обновить окна»</option>
                 ) : (
                   <>
-                    {windows.some(
-                      (w) =>
-                        w.kind !== 'win32' &&
-                        w.kind !== 'screen' &&
-                        !w.id.startsWith('win32:') &&
-                        !w.id.startsWith('screen:'),
-                    ) && (
+                    {windows.some((w) => w.kind !== 'screen' && !w.id.startsWith('screen:')) && (
                       <optgroup label="Окна приложений (рекомендуемый)">
                         {windows
-                          .filter(
-                            (w) =>
-                              w.kind !== 'win32' &&
-                              w.kind !== 'screen' &&
-                              !w.id.startsWith('win32:') &&
-                              !w.id.startsWith('screen:'),
-                          )
-                          .map((win) => (
-                            <option key={win.id} value={win.id}>
-                              {win.name}
-                            </option>
-                          ))}
-                      </optgroup>
-                    )}
-                    {windows.some((w) => w.kind === 'win32' || w.id.startsWith('win32:')) && (
-                      <optgroup label="Окна Windows (PrintWindow — фоновый захват)">
-                        {windows
-                          .filter((w) => w.kind === 'win32' || w.id.startsWith('win32:'))
+                          .filter((w) => w.kind !== 'screen' && !w.id.startsWith('screen:'))
                           .map((win) => (
                             <option key={win.id} value={win.id}>
                               {win.name}
@@ -1059,11 +1037,11 @@ export function FarmReportView({
           )}
         </div>
 
-        {selectedSourceId.startsWith('win32:') && (
-          <p className="text-[11px] text-[#8C98AB]">
-            Выбран прямой фоновый захват Windows (PrintWindow): снимок снимается по HWND без скрытия «Хронометра Адена». Если DirectX/античит вернёт чёрный кадр, появится предупреждение — в этом случае выберите «Весь экран».
-          </p>
-        )}
+        <p className="text-[11px] text-[#8C98AB]">
+          Если окна Lineage 2 нет в списке «Окна приложений», отключите в настройках игры опцию{' '}
+          <span className="text-[#CBD5E1] font-medium">«Снизить нагрузку на систему»</span> (иначе при
+          переключении на другое окно клиент приостанавливает отрисовку) и нажмите «Обновить окна».
+        </p>
 
         {selectedSourceId.startsWith('screen:') && (
           <p className="text-[11px] text-[#8C98AB]">
@@ -1441,9 +1419,37 @@ export function FarmReportView({
       {/* Items Table (editable) */}
       <section className="bg-[#131820] border border-[#232C3A] rounded-lg overflow-hidden">
         <div className="px-5 py-3.5 border-b border-[#232C3A] flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-display font-semibold text-[#F1F5F9]">
-            Добытые предметы {endSnap && endSnap.items.length > 0 ? `(${delta.items.length})` : ''}
-          </h3>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h3 className="text-sm font-display font-semibold text-[#F1F5F9]">
+              Добытые предметы {endSnap && endSnap.items.length > 0 ? `(${delta.items.length})` : ''}
+            </h3>
+            {endSnap && (
+              <button
+                type="button"
+                onClick={() => {
+                  const now = Date.now();
+                  setDetailModalData({
+                    title: 'Подробный отчёт текущей сессии',
+                    serverName: activeServerName,
+                    mode: 'live',
+                    startedAtMs: sessionStartedAtMs ?? now - effectiveDurationSec * 1000,
+                    endedAtMs: endSnap.capturedAtMs || now,
+                    durationSec: effectiveDurationSec,
+                    exp: delta.exp,
+                    adena: delta.adena,
+                    trophiesCount: delta.trophiesCount,
+                    playTimeMinutes: endSnap.playTimeMinutes,
+                    items: delta.items,
+                    isSaved: false,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium bg-[#1A2A40] hover:bg-[#223654] border border-[#5B8DEF]/50 text-[#BFD4FB] rounded transition-colors"
+              >
+                <FileText className="w-3 h-3" />
+                <span>Подробный отчёт</span>
+              </button>
+            )}
+          </div>
           <div className="flex items-center gap-2">
             <input
               type="text"
@@ -1493,12 +1499,25 @@ export function FarmReportView({
                   return (
                     <tr key={`${item.name}_${idx}`} className="hover:bg-[#171E29]">
                       <td className="px-5 py-2">
-                        <input
-                          type="text"
-                          value={item.name}
-                          onChange={(e) => updateEndItemName(idx, e.target.value)}
-                          className="w-full bg-transparent text-[#F1F5F9] focus:outline-none focus:bg-[#0C0F14] px-1 py-0.5 rounded"
-                        />
+                        <div className="flex items-center gap-2.5">
+                          {item.iconDataUrl ? (
+                            <img
+                              src={item.iconDataUrl}
+                              alt={item.name}
+                              className="w-7 h-7 rounded border border-[#2E3A4D] bg-[#0C0F14] object-cover shrink-0"
+                            />
+                          ) : (
+                            <div className="w-7 h-7 rounded border border-[#263141] bg-[#0F141B] flex items-center justify-center shrink-0">
+                              <Package className="w-3.5 h-3.5 text-[#64748B]" />
+                            </div>
+                          )}
+                          <input
+                            type="text"
+                            value={item.name}
+                            onChange={(e) => updateEndItemName(idx, e.target.value)}
+                            className="w-full bg-transparent text-[#F1F5F9] focus:outline-none focus:bg-[#0C0F14] px-1 py-0.5 rounded"
+                          />
+                        </div>
                       </td>
                       <td className="px-4 py-2 text-right">
                         <input
@@ -1563,60 +1582,137 @@ export function FarmReportView({
                   <th className="px-3 py-2 font-medium text-right">Опыт (/ч)</th>
                   <th className="px-3 py-2 font-medium text-right">Адена (/ч)</th>
                   <th className="px-4 py-2 font-medium">Предметы</th>
-                  <th className="px-3 py-2 w-10" />
+                  <th className="px-3 py-2 w-20 text-right" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1E2633]">
-                {serverSessions.map((s) => (
-                  <tr key={s.id} className="hover:bg-[#171E29]">
-                    <td className="px-5 py-2.5 text-[#CBD5E1] whitespace-nowrap font-mono tabular-nums">
-                      {new Date(s.endedAtMs).toLocaleString('ru-RU', {
-                        day: '2-digit',
-                        month: '2-digit',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </td>
-                    <td className="px-3 py-2.5 text-[#8C98AB] whitespace-nowrap">
-                      {MODE_LABELS[s.mode]}
-                    </td>
-                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#CBD5E1] whitespace-nowrap">
-                      {formatCountdown(s.durationSec * 1000)}
-                    </td>
-                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#F1F5F9] whitespace-nowrap">
-                      {formatFarmNumber(s.exp)}
-                      <span className="block text-[10px] text-[#7E8B9E]">
-                        {formatPerHour(s.exp, s.durationSec)}/ч
-                      </span>
-                    </td>
-                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#E6B862] whitespace-nowrap">
-                      {formatFarmNumber(s.adena)}
-                      <span className="block text-[10px] text-[#7E8B9E]">
-                        {formatPerHour(s.adena, s.durationSec)}/ч
-                      </span>
-                    </td>
-                    <td className="px-4 py-2.5 text-[#9BA6B8] max-w-[260px] truncate">
-                      {s.items.length > 0
-                        ? s.items.map((it) => `${it.name} ×${it.count}`).join(', ')
-                        : '—'}
-                    </td>
-                    <td className="px-3 py-2.5 text-right">
-                      <button
-                        type="button"
-                        onClick={() => onDeleteSession(s.id)}
-                        className="p-1 text-[#6F7E94] hover:text-[#FCA5A5]"
-                        aria-label="Удалить сессию"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {serverSessions.map((s) => {
+                  const openDetail = () => {
+                    setDetailModalData({
+                      id: s.id,
+                      title: 'Подробный отчёт о фарме',
+                      serverName: activeServerName,
+                      mode: s.mode,
+                      startedAtMs: s.startedAtMs,
+                      endedAtMs: s.endedAtMs,
+                      durationSec: s.durationSec,
+                      exp: s.exp,
+                      adena: s.adena,
+                      trophiesCount: s.trophiesCount,
+                      items: s.items,
+                      isSaved: true,
+                    });
+                  };
+                  return (
+                    <tr
+                      key={s.id}
+                      onClick={openDetail}
+                      className="hover:bg-[#171E29] cursor-pointer transition-colors"
+                    >
+                      <td className="px-5 py-2.5 text-[#CBD5E1] whitespace-nowrap font-mono tabular-nums">
+                        {new Date(s.endedAtMs).toLocaleString('ru-RU', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </td>
+                      <td className="px-3 py-2.5 text-[#8C98AB] whitespace-nowrap">
+                        {MODE_LABELS[s.mode]}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#CBD5E1] whitespace-nowrap">
+                        {formatCountdown(s.durationSec * 1000)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#F1F5F9] whitespace-nowrap">
+                        {formatFarmNumber(s.exp)}
+                        <span className="block text-[10px] text-[#7E8B9E]">
+                          {formatPerHour(s.exp, s.durationSec)}/ч
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#E6B862] whitespace-nowrap">
+                        {formatFarmNumber(s.adena)}
+                        <span className="block text-[10px] text-[#7E8B9E]">
+                          {formatPerHour(s.adena, s.durationSec)}/ч
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-[#9BA6B8] max-w-[280px]">
+                        {s.items.length > 0 ? (
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div className="flex items-center -space-x-1 shrink-0">
+                              {s.items.slice(0, 4).map((it, idx) =>
+                                it.iconDataUrl ? (
+                                  <img
+                                    key={`${it.name}_${idx}`}
+                                    src={it.iconDataUrl}
+                                    alt={it.name}
+                                    className="w-5 h-5 rounded border border-[#2E3A4D] bg-[#0C0F14] object-cover"
+                                  />
+                                ) : (
+                                  <span
+                                    key={`${it.name}_${idx}`}
+                                    className="w-5 h-5 rounded border border-[#263141] bg-[#0F141B] flex items-center justify-center"
+                                  >
+                                    <Package className="w-2.5 h-2.5 text-[#64748B]" />
+                                  </span>
+                                ),
+                              )}
+                            </div>
+                            <span className="truncate">
+                              {s.items.length} видов
+                              {s.items.length > 0
+                                ? ` · ${s.items
+                                    .slice(0, 2)
+                                    .map((it) => `${it.name} ×${it.count}`)
+                                    .join(', ')}`
+                                : ''}
+                            </span>
+                          </div>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openDetail();
+                            }}
+                            className="p-1 text-[#8C98AB] hover:text-[#BFD4FB]"
+                            aria-label="Открыть подробный отчёт"
+                            title="Открыть подробный отчёт"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteSession(s.id);
+                            }}
+                            className="p-1 text-[#6F7E94] hover:text-[#FCA5A5]"
+                            aria-label="Удалить сессию"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </section>
+
+      <FarmSessionDetailModal
+        open={Boolean(detailModalData)}
+        data={detailModalData}
+        onClose={() => setDetailModalData(null)}
+        onDelete={onDeleteSession}
+      />
 
       <RegionCropModal
         open={cropOpen}

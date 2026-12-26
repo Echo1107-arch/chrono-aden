@@ -172,6 +172,7 @@ export type FarmSessionMode = 'start-finish' | 'after-reset' | 'live';
 export interface FarmItemEntry {
   name: string;
   count: number;
+  iconDataUrl?: string;
 }
 
 export interface FarmReportSnapshot {

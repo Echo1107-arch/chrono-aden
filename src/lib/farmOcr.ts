@@ -143,12 +143,135 @@ function releaseImage(img: HTMLImageElement): void {
   img.src = '';
 }
 
+interface IconColumnBounds {
+  iconStartX: number;
+  iconEndX: number;
+  maskEndX: number;
+}
+
+function detectIconColumnBounds(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  scale: number,
+): IconColumnBounds | null {
+  const maxScanX = Math.floor(width * 0.42);
+  const maxStartX = Math.floor(width * 0.22);
+  const minIconW = Math.max(12, Math.round(16 * scale));
+  const maxIconW = Math.min(maxScanX, Math.round(54 * scale));
+  if (width < 80 || height < 24 || maxScanX <= minIconW + 4) return null;
+
+  const density = new Float32Array(maxScanX);
+  for (let x = 0; x < maxScanX; x += 1) {
+    let bright = 0;
+    for (let y = 0; y < height; y += 1) {
+      const p = (y * width + x) * 4;
+      const lum = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+      if (lum > 85) bright += 1;
+    }
+    density[x] = bright / height;
+  }
+
+  let startX = -1;
+  for (let x = 0; x < maxStartX; x += 1) {
+    if (density[x] >= 0.08) {
+      startX = x;
+      break;
+    }
+  }
+  if (startX < 0) return null;
+
+  // Locate a clean vertical empty gap right after the square item icons (typically 4-8px wide)
+  for (let gapStart = startX + minIconW; gapStart < Math.min(maxScanX - 4, startX + maxIconW); gapStart += 1) {
+    if (density[gapStart] > 0.025) continue;
+    let gapEnd = gapStart;
+    while (gapEnd < maxScanX && density[gapEnd] <= 0.025) {
+      gapEnd += 1;
+    }
+    if (gapEnd - gapStart < Math.max(3, Math.round(2.5 * scale))) {
+      gapStart = gapEnd;
+      continue;
+    }
+    let iconSum = 0;
+    for (let x = startX; x < gapStart; x += 1) iconSum += density[x];
+    const iconAvg = iconSum / (gapStart - startX);
+    if (iconAvg < 0.22) return null;
+
+    // Confirm real item text actually appears right after the gap
+    let textFound = false;
+    for (let x = gapEnd; x < Math.min(maxScanX, gapEnd + Math.round(22 * scale)); x += 1) {
+      if (density[x] >= 0.04) {
+        textFound = true;
+        break;
+      }
+    }
+    if (textFound) {
+      return {
+        iconStartX: startX,
+        iconEndX: gapStart,
+        maskEndX: Math.max(0, gapEnd - 1),
+      };
+    }
+    gapStart = gapEnd;
+  }
+  return null;
+}
+
+/**
+ * Expands the items crop slightly left so the 32x32 L2 icon column is included
+ * for thumbnail extraction while still staying safely away from neighboring windows.
+ */
+export function expandItemsRectForIcons(rect: NormalizedRect): NormalizedRect {
+  const padLeft = Math.min(rect.x, 0.026);
+  const nextX = rect.x - padLeft;
+  const nextW = Math.min(1 - nextX, rect.w + padLeft);
+  return {
+    x: Number(nextX.toFixed(4)),
+    y: rect.y,
+    w: Number(nextW.toFixed(4)),
+    h: rect.h,
+  };
+}
+
+function cropRowIconDataUrl(
+  colorCanvas: HTMLCanvasElement,
+  bounds: IconColumnBounds,
+  y0: number,
+  y1: number,
+): string | undefined {
+  const iconW = bounds.iconEndX - bounds.iconStartX;
+  const side = Math.max(18, Math.min(56, Math.round(iconW)));
+  const centerY = (y0 + y1) / 2;
+  const cropX = Math.max(0, Math.min(colorCanvas.width - side, Math.round(bounds.iconStartX)));
+  const cropY = Math.max(0, Math.min(colorCanvas.height - side, Math.round(centerY - side / 2)));
+
+  const out = document.createElement('canvas');
+  out.width = 32;
+  out.height = 32;
+  try {
+    const ctx = out.getContext('2d');
+    if (!ctx) return undefined;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(colorCanvas, cropX, cropY, side, side, 0, 0, 32, 32);
+    const webp = out.toDataURL('image/webp', 0.85);
+    if (webp.startsWith('data:image/webp;') && webp.length <= 16000) return webp;
+    const png = out.toDataURL('image/png');
+    return png.length <= 16000 ? png : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    out.width = 0;
+    out.height = 0;
+  }
+}
+
 function preprocessSourceRect(
   source: CanvasImageSource,
   naturalWidth: number,
   naturalHeight: number,
   rect: NormalizedRect | null,
-  options?: { invertDarkBg?: boolean; contrastBoost?: number },
+  options?: { invertDarkBg?: boolean; contrastBoost?: number; trimLeadingIconColumn?: boolean },
 ): string {
   const safeRect = rect ?? { x: 0, y: 0, w: 1, h: 1 };
   const srcX = Math.max(0, Math.round(safeRect.x * naturalWidth));
@@ -179,6 +302,11 @@ function preprocessSourceRect(
     const invert = options?.invertDarkBg ?? true;
     const contrast = options?.contrastBoost ?? 1.55;
 
+    // Mask out L2's left item-icon column before inversion so icons aren't read as leading glyphs
+    const iconCutX = options?.trimLeadingIconColumn
+      ? (detectIconColumnBounds(data, dstW, dstH, scale)?.maskEndX ?? 0)
+      : 0;
+
     // Estimate average luminance to only invert truly dark L2 UI panels
     let lumSum = 0;
     const sampleStep = Math.max(4, Math.floor(data.length / 8000) * 4);
@@ -189,17 +317,28 @@ function preprocessSourceRect(
     }
     const shouldInvert = invert && samples > 0 && lumSum / samples < 130;
 
-    for (let i = 0; i < data.length; i += 4) {
-      let lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-      if (shouldInvert) {
-        lum = 255 - lum;
+    for (let y = 0; y < dstH; y += 1) {
+      const rowOff = y * dstW * 4;
+      for (let x = 0; x < dstW; x += 1) {
+        const i = rowOff + x * 4;
+        if (x < iconCutX) {
+          data[i] = 255;
+          data[i + 1] = 255;
+          data[i + 2] = 255;
+          data[i + 3] = 255;
+          continue;
+        }
+        let lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        if (shouldInvert) {
+          lum = 255 - lum;
+        }
+        lum = (lum - 145) * contrast + 145;
+        const clamped = Math.max(0, Math.min(255, Math.round(lum)));
+        data[i] = clamped;
+        data[i + 1] = clamped;
+        data[i + 2] = clamped;
+        data[i + 3] = 255;
       }
-      lum = (lum - 145) * contrast + 145;
-      const clamped = Math.max(0, Math.min(255, Math.round(lum)));
-      data[i] = clamped;
-      data[i + 1] = clamped;
-      data[i + 2] = clamped;
-      data[i + 3] = 255;
     }
 
     ctx.putImageData(imageData, 0, 0);
@@ -219,7 +358,7 @@ function preprocessSourceRect(
 export async function preprocessRegionForOcr(
   dataUrl: string,
   rect: NormalizedRect | null,
-  options?: { invertDarkBg?: boolean; contrastBoost?: number },
+  options?: { invertDarkBg?: boolean; contrastBoost?: number; trimLeadingIconColumn?: boolean },
 ): Promise<string> {
   const img = await loadImage(dataUrl);
   try {
@@ -278,23 +417,181 @@ export async function recognizeRegionText(
   dataUrl: string,
   rect: NormalizedRect | null,
   psm: 'block' | 'sparse' = 'block',
+  options?: { trimLeadingIconColumn?: boolean },
 ): Promise<string> {
   return enqueueOcrTask(async (epoch) => {
-    const prepared = await preprocessRegionForOcr(dataUrl, rect);
+    const prepared = await preprocessRegionForOcr(dataUrl, rect, options);
     if (!prepared) return '';
     return recognizePreparedPng(prepared, psm, epoch);
   });
+}
+
+interface PreparedItemsCapture {
+  ocrPng: string;
+  colorCanvas: HTMLCanvasElement;
+  iconBounds: IconColumnBounds | null;
+}
+
+function prepareItemsCapture(
+  source: CanvasImageSource,
+  naturalWidth: number,
+  naturalHeight: number,
+  rect: NormalizedRect | null,
+): PreparedItemsCapture | null {
+  const safeRect = rect ?? { x: 0, y: 0, w: 1, h: 1 };
+  const srcX = Math.max(0, Math.round(safeRect.x * naturalWidth));
+  const srcY = Math.max(0, Math.round(safeRect.y * naturalHeight));
+  const srcW = Math.max(10, Math.min(naturalWidth - srcX, Math.round(safeRect.w * naturalWidth)));
+  const srcH = Math.max(10, Math.min(naturalHeight - srcY, Math.round(safeRect.h * naturalHeight)));
+
+  const baseScale = srcW < 300 ? 2 : srcW < 600 ? 1.5 : 1;
+  const maxDimScale = Math.min(1, 1200 / Math.max(srcW * baseScale, srcH * baseScale));
+  const scale = Math.max(0.5, baseScale * maxDimScale);
+  const dstW = Math.max(10, Math.round(srcW * scale));
+  const dstH = Math.max(10, Math.round(srcH * scale));
+
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = dstW;
+  colorCanvas.height = dstH;
+  const colorCtx = colorCanvas.getContext('2d', { willReadFrequently: true });
+  if (!colorCtx) {
+    colorCanvas.width = 0;
+    colorCanvas.height = 0;
+    return null;
+  }
+  colorCtx.imageSmoothingEnabled = true;
+  colorCtx.imageSmoothingQuality = 'high';
+  colorCtx.drawImage(source, srcX, srcY, srcW, srcH, 0, 0, dstW, dstH);
+
+  const imageData = colorCtx.getImageData(0, 0, dstW, dstH);
+  const data = imageData.data;
+  const iconBounds = detectIconColumnBounds(data, dstW, dstH, scale);
+  const iconCutX = iconBounds?.maskEndX ?? 0;
+
+  let lumSum = 0;
+  const sampleStep = Math.max(4, Math.floor(data.length / 8000) * 4);
+  let samples = 0;
+  for (let i = 0; i < data.length; i += sampleStep) {
+    lumSum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    samples += 1;
+  }
+  const shouldInvert = samples > 0 && lumSum / samples < 130;
+
+  const ocrCanvas = document.createElement('canvas');
+  ocrCanvas.width = dstW;
+  ocrCanvas.height = dstH;
+  let ocrPng = '';
+  try {
+    const ocrCtx = ocrCanvas.getContext('2d');
+    if (!ocrCtx) return null;
+    for (let y = 0; y < dstH; y += 1) {
+      const rowOff = y * dstW * 4;
+      for (let x = 0; x < dstW; x += 1) {
+        const i = rowOff + x * 4;
+        if (x < iconCutX) {
+          data[i] = 255;
+          data[i + 1] = 255;
+          data[i + 2] = 255;
+          data[i + 3] = 255;
+          continue;
+        }
+        let lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        if (shouldInvert) lum = 255 - lum;
+        lum = (lum - 145) * 1.55 + 145;
+        const clamped = lum <= 0 ? 0 : lum >= 255 ? 255 : Math.round(lum);
+        data[i] = clamped;
+        data[i + 1] = clamped;
+        data[i + 2] = clamped;
+        data[i + 3] = 255;
+      }
+    }
+    ocrCtx.putImageData(imageData, 0, 0);
+    ocrPng = ocrCanvas.toDataURL('image/png');
+  } finally {
+    ocrCanvas.width = 0;
+    ocrCanvas.height = 0;
+  }
+
+  return { ocrPng, colorCanvas, iconBounds };
+}
+
+function releaseItemsCapture(capture: PreparedItemsCapture | null): void {
+  if (!capture) return;
+  capture.colorCanvas.width = 0;
+  capture.colorCanvas.height = 0;
+}
+
+async function recognizeItemsCaptureWithIcons(
+  capture: PreparedItemsCapture | null,
+  epoch: number,
+): Promise<FarmItemEntry[]> {
+  if (!capture || !capture.ocrPng || epoch !== workerEpoch) {
+    releaseItemsCapture(capture);
+    return [];
+  }
+  try {
+    if (cachedWorker && workerCallCount >= WORKER_MAX_CALLS_BEFORE_RECYCLE) {
+      const old = cachedWorker;
+      cachedWorker = null;
+      workerInitPromise = null;
+      workerCallCount = 0;
+      lastPsm = null;
+      await old.terminate().catch(() => undefined);
+    }
+    const worker = await getFarmOcrWorker(epoch);
+    if (epoch !== workerEpoch) return [];
+    if (lastPsm !== 'block') {
+      await worker.setParameters({ tessedit_pageseg_mode: '6' as never });
+      lastPsm = 'block';
+    }
+    workerCallCount += 1;
+    // Only request layout blocks on the tiny cropped items box so we can align 32x32 icons per row
+    const res = await worker.recognize(capture.ocrPng, {}, { ...TEXT_ONLY_OUTPUT, blocks: true });
+    if (epoch !== workerEpoch) return [];
+
+    const ocrLines = extractOcrLines(res);
+    const items: FarmItemEntry[] = [];
+    for (const line of ocrLines) {
+      const parsed = parseItemLine(line.text);
+      if (!parsed) continue;
+      const iconDataUrl = capture.iconBounds
+        ? cropRowIconDataUrl(capture.colorCanvas, capture.iconBounds, line.y0, line.y1)
+        : undefined;
+      items.push(iconDataUrl ? { ...parsed, iconDataUrl } : parsed);
+    }
+
+    if (items.length > 0) {
+      return mergeFarmItems([], items);
+    }
+    return parseItemsTableText(res?.data?.text ?? '');
+  } finally {
+    releaseItemsCapture(capture);
+  }
+}
+
+export async function recognizeItemsWithIconsFromDataUrl(
+  dataUrl: string,
+  rect: NormalizedRect | null = null,
+): Promise<FarmItemEntry[]> {
+  const img = await loadImage(dataUrl);
+  let capture: PreparedItemsCapture | null = null;
+  try {
+    capture = prepareItemsCapture(img, img.naturalWidth, img.naturalHeight, rect);
+  } finally {
+    releaseImage(img);
+  }
+  return enqueueOcrTask((epoch) => recognizeItemsCaptureWithIcons(capture, epoch));
 }
 
 export async function recognizeRegionsFromVideo(
   video: HTMLVideoElement,
   rects: { reportRect?: NormalizedRect | null; itemsRect?: NormalizedRect | null },
   options?: { skipReport?: boolean },
-): Promise<{ reportText: string; itemsText: string }> {
+): Promise<{ reportText: string; items: FarmItemEntry[] }> {
   const naturalW = video.videoWidth;
   const naturalH = video.videoHeight;
   if (naturalW < 20 || naturalH < 20) {
-    return { reportText: '', itemsText: '' };
+    return { reportText: '', items: [] };
   }
 
   // Snapshot the tiny regions synchronously before awaiting OCR so the frame stays consistent
@@ -302,14 +599,14 @@ export async function recognizeRegionsFromVideo(
     !options?.skipReport && rects.reportRect
       ? preprocessSourceRect(video, naturalW, naturalH, rects.reportRect)
       : '';
-  const itemsPng = rects.itemsRect
-    ? preprocessSourceRect(video, naturalW, naturalH, rects.itemsRect)
-    : '';
+  const itemsCapture = rects.itemsRect
+    ? prepareItemsCapture(video, naturalW, naturalH, expandItemsRectForIcons(rects.itemsRect))
+    : null;
 
   return enqueueOcrTask(async (epoch) => {
     const reportText = reportPng ? await recognizePreparedPng(reportPng, 'block', epoch) : '';
-    const itemsText = itemsPng ? await recognizePreparedPng(itemsPng, 'block', epoch) : '';
-    return { reportText, itemsText };
+    const items = await recognizeItemsCaptureWithIcons(itemsCapture, epoch);
+    return { reportText, items };
   });
 }
 
@@ -317,16 +614,21 @@ export async function recognizeRegionsFromDataUrl(
   dataUrl: string,
   rects: { reportRect?: NormalizedRect | null; itemsRect?: NormalizedRect | null },
   options?: { skipReport?: boolean },
-): Promise<{ reportText: string; itemsText: string }> {
+): Promise<{ reportText: string; items: FarmItemEntry[] }> {
   const img = await loadImage(dataUrl);
   let reportPng = '';
-  let itemsPng = '';
+  let itemsCapture: PreparedItemsCapture | null = null;
   try {
     if (!options?.skipReport && rects.reportRect) {
       reportPng = preprocessSourceRect(img, img.naturalWidth, img.naturalHeight, rects.reportRect);
     }
     if (rects.itemsRect) {
-      itemsPng = preprocessSourceRect(img, img.naturalWidth, img.naturalHeight, rects.itemsRect);
+      itemsCapture = prepareItemsCapture(
+        img,
+        img.naturalWidth,
+        img.naturalHeight,
+        expandItemsRectForIcons(rects.itemsRect),
+      );
     }
   } finally {
     releaseImage(img);
@@ -334,8 +636,8 @@ export async function recognizeRegionsFromDataUrl(
 
   return enqueueOcrTask(async (epoch) => {
     const reportText = reportPng ? await recognizePreparedPng(reportPng, 'block', epoch) : '';
-    const itemsText = itemsPng ? await recognizePreparedPng(itemsPng, 'block', epoch) : '';
-    return { reportText, itemsText };
+    const items = await recognizeItemsCaptureWithIcons(itemsCapture, epoch);
+    return { reportText, items };
   });
 }
 
@@ -587,9 +889,10 @@ export function detectZonesFromOcrLines(
       return Math.abs(qCy - ihCy) <= 0.032 && qCx > ihCx + 0.025 && qCx - ihCx <= 0.25;
     });
     if (qtyMatch) {
-      const span = qtyMatch.x1 - ih.x0;
-      const x0 = ih.x0 - Math.max(0.008, span * 0.06);
-      const x1 = qtyMatch.x1 + Math.max(0.012, span * 0.14);
+      const lhNormX = Math.max(0.004, ((ih.y1 - ih.y0) * safeH) / safeW);
+      // Position x0 right in the clean gap between the 32x32 item icons and item names
+      const x0 = ih.x0 - lhNormX * 3.2;
+      const x1 = qtyMatch.x1 + Math.max(0.012, (qtyMatch.x1 - x0) * 0.12);
       const y0 = Math.max(ih.y1, qtyMatch.y1) + 0.002;
       const tableCx = (x0 + x1) / 2;
       const closeMatch = closeButtons.find(
@@ -615,9 +918,11 @@ export function detectZonesFromOcrLines(
           Math.abs((c.x0 + c.x1) / 2 - ihCx) <= 0.10,
       );
       if (closeMatch) {
+        const lhNormX = Math.max(0.004, ((ih.y1 - ih.y0) * safeH) / safeW);
         const closeCx = (closeMatch.x0 + closeMatch.x1) / 2;
         const halfW = Math.max(0.065, Math.abs(closeCx - ih.x0) + 0.035);
-        const x0 = Math.min(ih.x0 - 0.01, closeCx - halfW);
+        // Clamp left edge just past the item icons (using aspect-corrected header line height)
+        const x0 = Math.max(ih.x0 - lhNormX * 3.2, Math.min(ih.x0 - 0.01, closeCx - halfW));
         const x1 = closeCx + halfW;
         itemsRect = clampRect(x0, ih.y1 + 0.002, x1, closeMatch.y0 - 0.005);
         break;
@@ -904,45 +1209,66 @@ export function normalizeItemName(name: string): string {
     .trim();
 }
 
-export function parseItemsTableText(rawText: string): FarmItemEntry[] {
-  const lines = rawText
-    .split(/\r?\n/)
-    .map((line) => line.replace(/[|¦•]+/g, ' ').replace(/\s+/g, ' ').trim())
-    .filter(Boolean);
+function stripItemIconArtifacts(rawName: string): string {
+  let name = rawName
+    .replace(/^[^\p{L}\p{N}+[]+/u, '')
+    .replace(/[^\p{L}\p{N}\])+%]+$/u, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
-  const items: FarmItemEntry[] = [];
-
-  for (const line of lines) {
-    if (ITEMS_HEADER_NOISE_RE.test(line)) continue;
-    // Skip lines that are clearly just a header row
-    if (/предмет\s+кол/i.test(line) || /item\s+(?:qty|count)/i.test(line)) continue;
-
-    // Match item name followed by trailing integer count (allow comma/space grouping)
-    const match = line.match(/^(.*?)\s+(\d[\d,.\s'’\u00A0]*\d|\d+)\s*$/);
-    if (!match) continue;
-
-    let name = match[1]
+  // Strip stray leading glyphs left when OCR mistakes a 32x32 item icon for text (e.g. "я Перо Ангела",
+  // "5 Черный Мифрил", "p= Теплый Зимний Шарф", "J Свиток...", "bi Свиток..."), while preserving "+6 ..."
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = name
+      // Token containing punctuation/symbol (except valid "+N" enchantment prefix), e.g. "p= ", "o. ", "® "
+      .replace(/^(?!\+\d+\s)(?:[^\s]*[=:'".,;*+~®©°™_<>\\/`!@#$%^&?]+[^\s]*)\s+(?=[\p{Lu}])/u, '')
+      // Bare 1-2 digit icon artifact before a capitalized item name, e.g. "5 Черный Мифрил"
+      .replace(/^\d{1,2}\s+(?=[\p{Lu}])/u, '')
+      // Single lowercase Cyrillic letter before a capitalized word, e.g. "я Перо Ангела"
+      .replace(/^[а-яё]\s+(?=[\p{Lu}])/u, '')
+      // Short 1-2 char lowercase Latin token before a capitalized word, e.g. "bi Свиток..."
+      .replace(/^[a-z]{1,2}\s+(?=[\p{Lu}])/u, '')
+      // Single isolated Latin uppercase letter before a Cyrillic capitalized word, e.g. "J Свиток..."
+      .replace(/^[A-Z]\s+(?=[А-ЯЁ])/u, '')
       .replace(/^[^\p{L}\p{N}+[]+/u, '')
-      .replace(/[^\p{L}\p{N}\])+%]+$/u, '')
-      .replace(/\s+/g, ' ')
       .trim();
-
-    if (name.length < 2 || ITEMS_HEADER_NOISE_RE.test(name)) continue;
-    // Reject pure numbers/punctuation mistakenly split as name
-    if (!/[\p{L}]/u.test(name)) continue;
-
-    const count = parseIntegerToken(match[2]);
-    if (count === null || count <= 0) continue;
-
-    items.push({ name, count });
+    if (next === name) break;
+    name = next;
   }
+  return name;
+}
 
+function parseItemLine(rawLine: string): FarmItemEntry | null {
+  const line = rawLine.replace(/[|¦•]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!line || ITEMS_HEADER_NOISE_RE.test(line)) return null;
+  if (/предмет\s+кол/i.test(line) || /item\s+(?:qty|count)/i.test(line)) return null;
+
+  // Match item name followed by trailing integer count (allow comma/space grouping)
+  const match = line.match(/^(.*?)\s+(\d[\d,.\s'’\u00A0]*\d|\d+)\s*$/);
+  if (!match) return null;
+
+  const name = stripItemIconArtifacts(match[1]);
+  if (name.length < 2 || ITEMS_HEADER_NOISE_RE.test(name)) return null;
+  if (!/[\p{L}]/u.test(name)) return null;
+
+  const count = parseIntegerToken(match[2]);
+  if (count === null || count <= 0) return null;
+  return { name, count };
+}
+
+export function parseItemsTableText(rawText: string): FarmItemEntry[] {
+  const lines = rawText.split(/\r?\n/);
+  const items: FarmItemEntry[] = [];
+  for (const line of lines) {
+    const parsed = parseItemLine(line);
+    if (parsed) items.push(parsed);
+  }
   return mergeFarmItems([], items);
 }
 
 /**
  * Merges item rows from scrolled screenshots by normalized name without duplicates.
- * Keeps the higher count when the same item appears on overlapping pages.
+ * Keeps the higher count and preserves captured item icons.
  */
 export function mergeFarmItems(
   existing: FarmItemEntry[],
@@ -953,8 +1279,15 @@ export function mergeFarmItems(
     const key = normalizeItemName(item.name);
     if (!key) continue;
     const prev = byKey.get(key);
+    const icon = prev?.iconDataUrl ?? item.iconDataUrl;
     if (!prev || item.count >= prev.count) {
-      byKey.set(key, { name: item.name.trim(), count: Math.max(0, Math.round(item.count)) });
+      byKey.set(key, {
+        name: item.name.trim(),
+        count: Math.max(0, Math.round(item.count)),
+        ...(icon ? { iconDataUrl: icon } : {}),
+      });
+    } else if (!prev.iconDataUrl && item.iconDataUrl) {
+      byKey.set(key, { ...prev, iconDataUrl: item.iconDataUrl });
     }
   }
   for (const item of incoming) {
@@ -962,9 +1295,18 @@ export function mergeFarmItems(
     if (!key) continue;
     const prev = byKey.get(key);
     if (!prev) {
-      byKey.set(key, { name: item.name.trim(), count: Math.max(0, Math.round(item.count)) });
-    } else if (item.count > prev.count) {
-      byKey.set(key, { name: prev.name, count: Math.round(item.count) });
+      byKey.set(key, {
+        name: item.name.trim(),
+        count: Math.max(0, Math.round(item.count)),
+        ...(item.iconDataUrl ? { iconDataUrl: item.iconDataUrl } : {}),
+      });
+    } else {
+      const icon = prev.iconDataUrl ?? item.iconDataUrl;
+      byKey.set(key, {
+        name: prev.name,
+        count: Math.max(prev.count, Math.round(item.count)),
+        ...(icon ? { iconDataUrl: icon } : {}),
+      });
     }
   }
   return Array.from(byKey.values());
@@ -1002,7 +1344,11 @@ export function computeFarmDelta(
     const prevCount = startItemsByKey.get(normalizeItemName(item.name)) ?? 0;
     const diff = item.count - prevCount;
     if (diff > 0) {
-      deltaItems.push({ name: item.name, count: diff });
+      deltaItems.push({
+        name: item.name,
+        count: diff,
+        ...(item.iconDataUrl ? { iconDataUrl: item.iconDataUrl } : {}),
+      });
     }
   }
 

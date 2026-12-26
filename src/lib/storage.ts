@@ -804,6 +804,11 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
                 .map((it) => ({
                   name: it.name.trim().slice(0, 80),
                   count: typeof it.count === 'number' && Number.isFinite(it.count) ? Math.max(0, Math.round(it.count)) : 0,
+                  ...(typeof it.iconDataUrl === 'string' &&
+                  it.iconDataUrl.length <= 16000 &&
+                  /^data:image\/(?:webp|png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(it.iconDataUrl)
+                    ? { iconDataUrl: it.iconDataUrl }
+                    : {}),
                 }))
             : [],
           ...(typeof s.notes === 'string' && s.notes.trim() ? { notes: s.notes.slice(0, 300) } : {}),
