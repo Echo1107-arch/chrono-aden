@@ -1,5 +1,5 @@
 import { type PointerEvent, useEffect, useRef, useState } from 'react';
-import { Check, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react';
+import { Check, RefreshCw, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
 import type {
   CharacterConsumableEntry,
   NormalizedRect,
@@ -28,6 +28,11 @@ interface TrackerRegionCropModalProps {
   initialConsumableZones: Record<string, NormalizedRect | null>;
   initialInventoryRect: NormalizedRect | null;
   capturing: boolean;
+  autoDetecting?: boolean;
+  onAutoDetect?: (frameDataUrl: string) => Promise<{
+    zones: TrackerCaptureZones;
+    consumableZones: Record<string, NormalizedRect | null>;
+  } | null>;
   onRefreshFrame: () => void;
   onClose: () => void;
   onSave: (
@@ -51,6 +56,8 @@ export function TrackerRegionCropModal({
   initialConsumableZones,
   initialInventoryRect,
   capturing,
+  autoDetecting = false,
+  onAutoDetect,
   onRefreshFrame,
   onClose,
   onSave,
@@ -68,16 +75,8 @@ export function TrackerRegionCropModal({
       id: 'expPercent',
       label: '% опыта',
       shortLabel: 'Опыт %',
-      hint: 'процент опыта (например 64.25%)',
+      hint: 'процент опыта (например 61.6930%)',
       color: '#D4A14A',
-      kind: 'field',
-    },
-    {
-      id: 'expRaw',
-      label: 'Опыт (число)',
-      shortLabel: 'XP',
-      hint: 'точное значение XP (необязательно)',
-      color: '#EAB308',
       kind: 'field',
     },
     {
@@ -102,7 +101,7 @@ export function TrackerRegionCropModal({
             id: 'soulshots',
             label: 'Заряды души',
             shortLabel: 'Души',
-            hint: 'всю иконку зарядов души на панели (проверяется наличие: есть / нет)',
+            hint: 'всю иконку зарядов души (Есть при 99+, при < 99 или без иконки — Нет)',
             color: '#FB923C',
             kind: 'field' as const,
           },
@@ -114,7 +113,7 @@ export function TrackerRegionCropModal({
             id: 'spiritshots',
             label: 'Заряды духа',
             shortLabel: 'Духа',
-            hint: 'всю иконку зарядов духа на панели (проверяется наличие: есть / нет)',
+            hint: 'всю иконку зарядов духа (Есть при 99+, при < 99 или без иконки — Нет)',
             color: '#5B8DEF',
             kind: 'field' as const,
           },
@@ -262,10 +261,28 @@ export function TrackerRegionCropModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onAutoDetect && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!frameDataUrl) return;
+                  void onAutoDetect(frameDataUrl).then((res) => {
+                    if (!res) return;
+                    setZones({ ...res.zones });
+                    setConsumableZones({ ...res.consumableZones });
+                  });
+                }}
+                disabled={!frameDataUrl || capturing || autoDetecting}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#221D12] hover:bg-[#2E2615] border border-[#6E5626] text-[#F3CA7A] rounded-md transition-colors disabled:opacity-50"
+              >
+                <Sparkles className={`w-3.5 h-3.5 ${autoDetecting ? 'animate-pulse' : ''}`} />
+                <span>{autoDetecting ? 'Поиск зон...' : 'Автопоиск зон'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onRefreshFrame}
-              disabled={capturing}
+              disabled={capturing || autoDetecting}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#CBD5E1] rounded-md transition-colors disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${capturing ? 'animate-spin' : ''}`} />

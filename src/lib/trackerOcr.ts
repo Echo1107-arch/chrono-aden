@@ -323,6 +323,7 @@ export interface ConsumableSlotScanResult {
   count: number | null;
   capped99Plus: boolean;
   cooldownState: 'ready' | 'cooldown' | 'unknown';
+  cooldownSeconds: number | null;
   meanLuminance: number;
   darkRatio: number;
 }
@@ -345,6 +346,8 @@ export interface TrackerScanOptions {
 const WHITELIST_INT = '0123456789,. ';
 const WHITELIST_COUNT = '0123456789,. kKmMbB';
 const WHITELIST_CONSUMABLE_COUNT = '0123456789,.+ kKmMbB';
+const WHITELIST_SHOT_STACK = '0123456789+t†';
+const WHITELIST_CD_SECONDS = '0123456789';
 const WHITELIST_PCT = '0123456789.,%';
 
 export function parseOcrConsumableStack(text: string): {
@@ -586,6 +589,201 @@ function analyzeShotSlotPresence(
   }
 }
 
+function subRect(parent: NormalizedRect, sx: number, sy: number, sw: number, sh: number): NormalizedRect {
+  return {
+    x: parent.x + parent.w * sx,
+    y: parent.y + parent.h * sy,
+    w: parent.w * sw,
+    h: parent.h * sh,
+  };
+}
+
+function isRoughlySquareSlot(rect: NormalizedRect, naturalW: number, naturalH: number): boolean {
+  const pxW = rect.w * naturalW;
+  const pxH = rect.h * naturalH;
+  if (pxH < 12) return false;
+  const aspect = pxW / pxH;
+  return aspect >= 0.68 && aspect <= 1.48;
+}
+
+/**
+ * Isolates warm cream/beige outlined digits (L2 "99+" on shots and center cooldown seconds like "13")
+ * as crisp black text on pure white background, ignoring purple/gold icon glow.
+ */
+function preprocessWarmOutlinedDigits(
+  source: CanvasImageSource,
+  naturalW: number,
+  naturalH: number,
+  rect: NormalizedRect,
+): string {
+  const srcX = Math.max(0, Math.round(rect.x * naturalW));
+  const srcY = Math.max(0, Math.round(rect.y * naturalH));
+  const srcW = Math.max(6, Math.min(naturalW - srcX, Math.round(rect.w * naturalW)));
+  const srcH = Math.max(6, Math.min(naturalH - srcY, Math.round(rect.h * naturalH)));
+
+  const targetH = Math.max(52, Math.min(96, srcH * 4));
+  const scale = Math.max(1.8, Math.min(5, targetH / srcH));
+  const dstW = Math.max(24, Math.min(800, Math.round(srcW * scale)));
+  const dstH = Math.max(24, Math.min(280, Math.round(srcH * scale)));
+  const pad = 12;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = dstW + pad * 2;
+  canvas.height = dstH + pad * 2;
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return '';
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, srcX, srcY, srcW, srcH, pad, pad, dstW, dstH);
+
+    const imageData = ctx.getImageData(pad, pad, dstW, dstH);
+    const data = imageData.data;
+
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      // Warm beige/cream/white L2 outlined HUD digits: high R & G, not strongly purple/blue
+      const isWarmBright =
+        (r >= 150 && g >= 132 && b >= 82 && r >= b - 8 && g >= b - 22) ||
+        (r >= 195 && g >= 190 && b >= 185);
+      const val = isWarmBright ? 0 : 255;
+      data[i] = val;
+      data[i + 1] = val;
+      data[i + 2] = val;
+      data[i + 3] = 255;
+    }
+
+    ctx.putImageData(imageData, pad, pad);
+    return canvas.toDataURL('image/png');
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+/**
+ * Checks whether the center of a consumable icon likely displays the big dark-outlined cooldown countdown (e.g. "13").
+ */
+function hasCenterCooldownDigits(
+  source: CanvasImageSource,
+  naturalW: number,
+  naturalH: number,
+  centerRect: NormalizedRect,
+): boolean {
+  const srcX = Math.max(0, Math.round(centerRect.x * naturalW));
+  const srcY = Math.max(0, Math.round(centerRect.y * naturalH));
+  const srcW = Math.max(6, Math.min(naturalW - srcX, Math.round(centerRect.w * naturalW)));
+  const srcH = Math.max(6, Math.min(naturalH - srcY, Math.round(centerRect.h * naturalH)));
+
+  const sw = Math.min(36, srcW);
+  const sh = Math.min(28, srcH);
+  const canvas = document.createElement('canvas');
+  canvas.width = sw;
+  canvas.height = sh;
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return false;
+    ctx.drawImage(source, srcX, srcY, srcW, srcH, 0, 0, sw, sh);
+    const { data } = ctx.getImageData(0, 0, sw, sh);
+
+    let creamCount = 0;
+    let darkCount = 0;
+    let creamAdjacentDark = 0;
+    const isDark = (idx: number) =>
+      0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2] < 48;
+
+    for (let y = 1; y < sh - 1; y += 1) {
+      for (let x = 1; x < sw - 1; x += 1) {
+        const idx = (y * sw + x) * 4;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (lum < 48) darkCount += 1;
+        // Outlined cream countdown digits (like "13" in L2)
+        if (r >= 175 && g >= 160 && b >= 105 && r >= b + 15) {
+          creamCount += 1;
+          if (
+            isDark(idx - 4) ||
+            isDark(idx + 4) ||
+            isDark(idx - sw * 4) ||
+            isDark(idx + sw * 4)
+          ) {
+            creamAdjacentDark += 1;
+          }
+        }
+      }
+    }
+
+    const innerTotal = Math.max(1, (sw - 2) * (sh - 2));
+    return (
+      creamCount / innerTotal >= 0.06 &&
+      darkCount / innerTotal >= 0.12 &&
+      creamAdjacentDark / innerTotal >= 0.03
+    );
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+/**
+ * Fallback geometric check for wide warm-beige "99+" text spanning across the bottom of a shot slot.
+ */
+function hasWideShot99PlusGlyphs(
+  source: CanvasImageSource,
+  naturalW: number,
+  naturalH: number,
+  rect: NormalizedRect,
+): boolean {
+  const bottom = subRect(rect, 0.02, 0.48, 0.96, 0.46);
+  const srcX = Math.max(0, Math.round(bottom.x * naturalW));
+  const srcY = Math.max(0, Math.round(bottom.y * naturalH));
+  const srcW = Math.max(6, Math.min(naturalW - srcX, Math.round(bottom.w * naturalW)));
+  const srcH = Math.max(6, Math.min(naturalH - srcY, Math.round(bottom.h * naturalH)));
+
+  const sw = Math.min(36, srcW);
+  const sh = Math.min(18, srcH);
+  const canvas = document.createElement('canvas');
+  canvas.width = sw;
+  canvas.height = sh;
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return false;
+    ctx.drawImage(source, srcX, srcY, srcW, srcH, 0, 0, sw, sh);
+    const { data } = ctx.getImageData(0, 0, sw, sh);
+
+    let minX = sw;
+    let maxX = -1;
+    let hitRightThird = 0;
+    let hitLeftThird = 0;
+    for (let y = 0; y < sh; y += 1) {
+      for (let x = 0; x < sw; x += 1) {
+        const idx = (y * sw + x) * 4;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        if (r >= 165 && g >= 140 && b >= 95 && r >= b + 15) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (x >= sw * 0.68) hitRightThird += 1;
+          if (x <= sw * 0.34) hitLeftThird += 1;
+        }
+      }
+    }
+    const span = maxX >= minX ? (maxX - minX + 1) / sw : 0;
+    return span >= 0.68 && hitRightThird >= 4 && hitLeftThird >= 4;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
 function getWhitelistForField(field: TrackerScanField): string {
   if (field === 'expPercent') return WHITELIST_PCT;
   if (field === 'level' || field === 'expRaw') return WHITELIST_INT;
@@ -620,6 +818,12 @@ export function captureFrameDataUrlFromVideo(video: HTMLVideoElement): string | 
   }
 }
 
+type OcrJob =
+  | { key: string; kind: 'field'; png: string; whitelist: string }
+  | { key: string; kind: 'shot'; png: string; fallbackPng: string; wide99Fallback: boolean; whitelist: string }
+  | { key: string; kind: 'consumable'; png: string; whitelist: string }
+  | { key: string; kind: 'cooldown_sec'; png: string; whitelist: string };
+
 export async function scanTrackerZonesFromSource(
   source: HTMLVideoElement | string,
   zones: TrackerCaptureZones,
@@ -649,7 +853,7 @@ export async function scanTrackerZonesFromSource(
     return { fields: {}, consumables: {}, consumableDetails: {}, readCount: 0, rawSamples: {} };
   }
 
-  const jobs: { key: string; kind: 'field' | 'consumable'; png: string; whitelist: string }[] = [];
+  const jobs: OcrJob[] = [];
   const consumableDetails: Record<string, ConsumableSlotScanResult> = {};
   const skipOcrIds = new Set<string>();
   const presenceFields: Partial<Record<TrackerScanField, number>> = {};
@@ -659,12 +863,28 @@ export async function scanTrackerZonesFromSource(
   try {
     for (const [field, rect] of Object.entries(zones) as [TrackerScanField, NormalizedRect | null | undefined][]) {
       if (!rect) continue;
-      // Soulshots & spiritshots track presence only (Есть / Нет), avoiding OCR errors on "99+"
+      // Soulshots & spiritshots rule: "Есть" (1) only if icon is present AND stack is 99+ (or >= 99);
+      // if icon is missing/dimmed or stack < 99 -> "Нет" (0).
       if (field === 'soulshots' || field === 'spiritshots') {
         const presence = analyzeShotSlotPresence(drawSource, naturalW, naturalH, rect);
-        presenceFields[field] = presence.present ? 1 : 0;
-        presenceSamples[field] = presence.present ? 'present' : 'absent';
-        presenceReadCount += 1;
+        if (!presence.present) {
+          presenceFields[field] = 0;
+          presenceSamples[field] = 'absent_icon';
+          presenceReadCount += 1;
+          continue;
+        }
+        const stackRect = subRect(rect, 0.0, 0.42, 1.0, 0.58);
+        const warmPng = preprocessWarmOutlinedDigits(drawSource, naturalW, naturalH, stackRect);
+        const stdPng = preprocessNumericZone(drawSource, naturalW, naturalH, stackRect);
+        const wide99Fallback = hasWideShot99PlusGlyphs(drawSource, naturalW, naturalH, rect);
+        jobs.push({
+          key: field,
+          kind: 'shot',
+          png: warmPng || stdPng,
+          fallbackPng: stdPng,
+          wide99Fallback,
+          whitelist: WHITELIST_SHOT_STACK,
+        });
         continue;
       }
       const png = preprocessNumericZone(drawSource, naturalW, naturalH, rect);
@@ -684,13 +904,35 @@ export async function scanTrackerZonesFromSource(
         const tracksCooldown = options?.cooldownTrackedIds?.has(id) ?? false;
         const baseline = options?.slotBaselineLuminance?.[id];
         const analysis = analyzeSlotCooldown(drawSource, naturalW, naturalH, rect, baseline);
+        const fullIcon = isRoughlySquareSlot(rect, naturalW, naturalH);
+
         consumableDetails[id] = {
           count: null,
           capped99Plus: false,
           cooldownState: analysis.cooldownState,
+          cooldownSeconds: null,
           meanLuminance: analysis.meanLuminance,
           darkRatio: analysis.darkRatio,
         };
+
+        // Check center countdown overlay (< 60s remaining, e.g. "13") on full icon slots
+        if (fullIcon) {
+          const centerRect = subRect(rect, 0.14, 0.18, 0.72, 0.56);
+          if (
+            analysis.cooldownState === 'cooldown' ||
+            hasCenterCooldownDigits(drawSource, naturalW, naturalH, centerRect)
+          ) {
+            const cdPng = preprocessWarmOutlinedDigits(drawSource, naturalW, naturalH, centerRect);
+            if (cdPng) {
+              jobs.push({
+                key: id,
+                kind: 'cooldown_sec',
+                png: cdPng,
+                whitelist: WHITELIST_CD_SECONDS,
+              });
+            }
+          }
+        }
 
         // When cooldown darkening gradient covers the digits, keep the previous stack count instead of misreading
         if (tracksCooldown && analysis.cooldownState === 'cooldown' && analysis.digitsDimmed) {
@@ -698,7 +940,9 @@ export async function scanTrackerZonesFromSource(
           continue;
         }
 
-        const png = preprocessNumericZone(drawSource, naturalW, naturalH, rect);
+        // Strictly read the bottom-left stack corner for full-icon boxes so center cooldown digits ("13") never pollute stack count ("2")
+        const countRect = fullIcon ? subRect(rect, 0.01, 0.60, 0.62, 0.39) : rect;
+        const png = preprocessNumericZone(drawSource, naturalW, naturalH, countRect);
         if (png) {
           jobs.push({
             key: id,
@@ -737,7 +981,8 @@ export async function scanTrackerZonesFromSource(
       if (epoch !== workerEpoch) break;
       if (job.kind === 'consumable' && skipOcrIds.has(job.key)) continue;
       const text = await recognizePngWithWhitelist(job.png, job.whitelist, epoch);
-      rawSamples[job.key] = text;
+      rawSamples[job.kind === 'cooldown_sec' ? `${job.key}:cd` : job.key] = text;
+
       if (job.kind === 'field') {
         const field = job.key as TrackerScanField;
         const parsed = parseValueForField(field, text);
@@ -745,12 +990,44 @@ export async function scanTrackerZonesFromSource(
           fields[field] = parsed;
           readCount += 1;
         }
+      } else if (job.kind === 'shot') {
+        const field = job.key as TrackerScanField;
+        let parsed = parseOcrConsumableStack(text);
+        if (!parsed.capped99Plus && parsed.count === null && job.fallbackPng && job.fallbackPng !== job.png) {
+          const text2 = await recognizePngWithWhitelist(job.fallbackPng, job.whitelist, epoch);
+          rawSamples[`${job.key}:fb`] = text2;
+          parsed = parseOcrConsumableStack(text2);
+        }
+        // "Есть" (1) only for 99+ or numeric >= 99; "< 99" => "Нет" (0)
+        const isAtLeast99 = parsed.capped99Plus
+          ? true
+          : typeof parsed.count === 'number'
+            ? parsed.count >= 99
+            : job.wide99Fallback;
+        fields[field] = isAtLeast99 ? 1 : 0;
+        readCount += 1;
+      } else if (job.kind === 'cooldown_sec') {
+        const digits = text.replace(/[^\d]/g, '');
+        if (digits.length >= 1 && digits.length <= 2) {
+          const sec = Number.parseInt(digits, 10);
+          if (Number.isFinite(sec) && sec >= 1 && sec <= 99) {
+            const existingDetail = consumableDetails[job.key];
+            if (existingDetail) {
+              consumableDetails[job.key] = {
+                ...existingDetail,
+                cooldownState: 'cooldown',
+                cooldownSeconds: sec,
+              };
+            }
+          }
+        }
       } else {
         const parsed = parseOcrConsumableStack(text);
         const existingDetail = consumableDetails[job.key] ?? {
           count: null,
           capped99Plus: false,
           cooldownState: 'unknown' as const,
+          cooldownSeconds: null,
           meanLuminance: 0,
           darkRatio: 0,
         };

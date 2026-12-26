@@ -42,6 +42,7 @@ import {
   scanTrackerZonesFromSource,
   terminateTrackerOcrWorker,
 } from '../lib/trackerOcr';
+import { autoDetectTrackerZones } from '../lib/trackerAutoDetect';
 import { recognizeItemsWithIconsFromDataUrl, terminateFarmOcrWorker } from '../lib/farmOcr';
 import {
   computeDelta,
@@ -399,8 +400,8 @@ function ShotPresenceCard({
 
       <p className="text-[11px] text-[#7E8B9E]">
         {hasZone
-          ? 'Автоопределение по иконке слота (количество не учитывается).'
-          : 'Отслеживается только наличие. Для автопроверки выделите всю иконку в «Настроить зоны».'}
+          ? '«Есть» только при 99+ (или ≥ 99); при < 99 или отсутствии иконки — «Нет».'
+          : '«Есть» только при 99+. Для автопроверки нажмите «Автопоиск зон» или выделите иконку.'}
       </p>
     </div>
   );
@@ -451,11 +452,13 @@ export function TrackerView({
   const [scanningInventory, setScanningInventory] = useState(false);
   const [unmatchedInvItems, setUnmatchedInvItems] = useState<FarmItemEntry[]>([]);
   const [lastInventorySummary, setLastInventorySummary] = useState('');
+  const [autoDetecting, setAutoDetecting] = useState(false);
   const [slotRuntimeStatus, setSlotRuntimeStatus] = useState<
     Record<
       string,
       {
         cooldownState: 'ready' | 'cooldown' | 'unknown';
+        cooldownSeconds: number | null;
         capped99Plus: boolean;
         updatedAtMs: number;
       }
@@ -825,7 +828,11 @@ export function TrackerView({
             }
             next[cnsId] = {
               cooldownState: detail.cooldownState,
-              capped99Plus: detail.capped99Plus || Boolean(prev[cnsId]?.capped99Plus && detail.cooldownState === 'cooldown'),
+              cooldownSeconds:
+                detail.cooldownState === 'cooldown' ? detail.cooldownSeconds : null,
+              capped99Plus:
+                detail.capped99Plus ||
+                Boolean(prev[cnsId]?.capped99Plus && detail.cooldownState === 'cooldown'),
               updatedAtMs: scanNowMs,
             };
           }
@@ -1359,6 +1366,54 @@ export function TrackerView({
     if (frame) setCropFrameUrl(frame);
   };
 
+  const handleAutoDetectZones = async (frameOverride?: string) => {
+    setAutoDetecting(true);
+    setCaptureError('');
+    try {
+      const frame = frameOverride || (await grabSnapshotDataUrl());
+      if (!frame) return null;
+      const detected = await autoDetectTrackerZones(frame, {
+        showSoulshots: showSoul,
+        showSpiritshots: showSpirit,
+        consumables: tracker.consumables,
+      });
+      if (detected.foundLabels.length === 0) {
+        setCaptureError(
+          'Автопоиск не нашёл знакомые элементы интерфейса. Убедитесь, что окно игры открыто и не перекрыто, или выделите зоны вручную.',
+        );
+        return null;
+      }
+      const nextZones: TrackerCaptureZones = {
+        ...captureConfig.zones,
+        ...detected.zones,
+      };
+      const nextConsumableZones: Record<string, NormalizedRect | null> = {
+        ...(captureConfig.consumableZones ?? {}),
+        ...detected.consumableZones,
+      };
+      const selectedWin = desktopWindows.find((w) => w.id === selectedWindowId);
+      const sourceName = desktopAvailable
+        ? selectedWin?.name || captureConfig.sourceName
+        : browserSourceName || captureConfig.sourceName;
+      updateCaptureConfig({
+        ...(sourceName ? { sourceName } : {}),
+        zones: nextZones,
+        consumableZones: nextConsumableZones,
+      });
+      onNotify(
+        `Автопоиск: найдено ${detected.foundLabels.length}`,
+        detected.foundLabels.join(', '),
+        'info',
+      );
+      return { zones: nextZones, consumableZones: nextConsumableZones };
+    } catch {
+      setCaptureError('Ошибка автопоиска зон на кадре экрана.');
+      return null;
+    } finally {
+      setAutoDetecting(false);
+    }
+  };
+
   const handleSaveZones = (
     nextZones: TrackerCaptureZones,
     nextConsumableZones: Record<string, NormalizedRect | null>,
@@ -1437,7 +1492,6 @@ export function TrackerView({
   const configuredFieldList: { field: TrackerScanField; label: string }[] = [
     { field: 'level', label: 'Ур.' },
     { field: 'expPercent', label: 'Опыт %' },
-    { field: 'expRaw', label: 'XP' },
     { field: 'adena', label: 'Адена' },
     { field: 'coins', label: coinShortLabel },
     ...(showSoul ? [{ field: 'soulshots' as const, label: 'Души' }] : []),
@@ -1693,8 +1747,19 @@ export function TrackerView({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => void handleAutoDetectZones()}
+              disabled={!sourceReady || capturingFrame || autoDetecting}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#221D12] hover:bg-[#2E2615] border border-[#6E5626] text-[#F3CA7A] rounded-md transition-colors disabled:opacity-40 whitespace-nowrap"
+              title="Автоматически найти Уровень, % опыта, Адену, Монеты, Заряды Души/Духа и известные расходники на кадре игры"
+            >
+              <Sparkles className={`w-3.5 h-3.5 ${autoDetecting ? 'animate-pulse' : ''}`} />
+              <span>{autoDetecting ? 'Поиск зон...' : 'Автопоиск зон'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => void handleOpenCropModal()}
-              disabled={!sourceReady || capturingFrame}
+              disabled={!sourceReady || capturingFrame || autoDetecting}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#CBD5E1] hover:text-[#F1F5F9] rounded-md transition-colors disabled:opacity-40 whitespace-nowrap"
             >
               <Crop className="w-3.5 h-3.5 text-[#D4A14A]" />
@@ -2495,11 +2560,13 @@ export function TrackerView({
                       if (item.trackCooldown && hasSlotZone && runtime?.cooldownState === 'cooldown') {
                         return (
                           <span
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] rounded bg-[#1C2230] border border-[#3B4B66] text-[#93C5FD]"
-                            title="Обнаружено затемнение перезарядки — обновление количества временно пропущено"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono tabular-nums rounded bg-[#1C2230] border border-[#3B4B66] text-[#93C5FD]"
+                            title="Обнаружена перезарядка — обновление количества пропущено"
                           >
                             <Clock className="w-2.5 h-2.5 shrink-0" />
-                            Перезарядка
+                            {typeof runtime.cooldownSeconds === 'number'
+                              ? `КД ${runtime.cooldownSeconds}с`
+                              : 'Перезарядка'}
                           </span>
                         );
                       }
@@ -2733,6 +2800,8 @@ export function TrackerView({
         initialConsumableZones={captureConfig.consumableZones ?? {}}
         initialInventoryRect={captureConfig.inventoryRect ?? null}
         capturing={capturingFrame}
+        autoDetecting={autoDetecting}
+        onAutoDetect={handleAutoDetectZones}
         onRefreshFrame={() => void handleRefreshCropFrame()}
         onClose={() => setCropOpen(false)}
         onSave={handleSaveZones}
