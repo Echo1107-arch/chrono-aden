@@ -25,7 +25,7 @@ import {
 } from './schedule';
 
 const STORAGE_KEY = 'aden_chronometer_v1';
-export const CURRENT_DATA_VERSION = 2;
+export const CURRENT_DATA_VERSION = 3;
 export const DEFAULT_LOGIN_URL = 'https://arcaneworld.net/login';
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -299,7 +299,30 @@ export function saveLocalData(state: AppDataState, syncDesktop = true): void {
   }
 }
 
+const EVENT_GROUP_LABEL_RE = /(?:межсерверные|внутрисерверные)\s+(?:pvp[\s-]*)?ивенты\s*[:\-–—]?\s*/gi;
+
+function stripEventGroupLabel(text: string): string {
+  const cleaned = text.replace(EVENT_GROUP_LABEL_RE, '').replace(/\s{2,}/g, ' ').trim();
+  return cleaned || text.trim();
+}
+
+const LEAD_3_1_EVENT_IDS = new Set([
+  'aw-flag-capture',
+  'aw-pvp-battle-four',
+  'aw-pvp-throne-battle',
+]);
+const LEAD_3_1_TITLE_RE = /^(?:захват\s+флага|битва\s+четыр[её]х|битва\s+за\s+трон)$/i;
+
+function isThreeOneLeadEvent(id: string | undefined, cleanTitle: string): boolean {
+  if (typeof id === 'string') {
+    const baseId = id.startsWith('tmr_') ? id.slice(4) : id;
+    if (LEAD_3_1_EVENT_IDS.has(baseId)) return true;
+  }
+  return LEAD_3_1_TITLE_RE.test(cleanTitle);
+}
+
 function sanitizeState(raw: Partial<AppDataState>): AppDataState {
+  const shouldMigrateLeadAlertsV3 = typeof raw.version !== 'number' || raw.version < 3;
   const settings: AppSettings = {
     globalVolume:
       typeof raw.settings?.globalVolume === 'number'
@@ -585,10 +608,11 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
             typeof t.serverId === 'string' && serverMap.has(t.serverId)
               ? t.serverId
               : fallbackServerId;
+          const cleanTimerTitle = stripEventGroupLabel(t.title).slice(0, 80);
           return {
             id: typeof t.id === 'string' && t.id ? t.id : createId('tmr'),
             serverId: resolvedTimerServerId,
-            title: t.title.trim().slice(0, 80),
+            title: cleanTimerTitle,
             category: t.category || 'event',
             scope: t.scope === 'single' || t.scope === 'multi' || t.scope === 'global' ? t.scope : 'global',
             characterIds: Array.isArray(t.characterIds)
@@ -605,9 +629,12 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
             repeatIntervalSec: typeof t.repeatIntervalSec === 'number' ? Math.max(0, t.repeatIntervalSec) : 0,
             ...(alignToTopOfHour ? { alignToTopOfHour: true } : {}),
             weeklySchedule,
-            leadAlertMinutes: Array.isArray(t.leadAlertMinutes)
-              ? t.leadAlertMinutes.filter((m) => typeof m === 'number' && m > 0).slice(0, 10)
-              : [],
+            leadAlertMinutes:
+              shouldMigrateLeadAlertsV3 && isThreeOneLeadEvent(t.id, cleanTimerTitle)
+                ? [3, 1]
+                : Array.isArray(t.leadAlertMinutes)
+                  ? t.leadAlertMinutes.filter((m) => typeof m === 'number' && m > 0).slice(0, 10)
+                  : [],
             soundPreset: typeof t.soundPreset === 'string' ? t.soundPreset : 'inherit',
             alertEnabled: typeof t.alertEnabled === 'boolean' ? t.alertEnabled : true,
             status: t.status === 'paused' || t.status === 'completed' ? t.status : 'active',
@@ -650,12 +677,13 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
               };
             }
           }
+          const cleanTplTitle = stripEventGroupLabel(tpl.title).slice(0, 80);
           return {
             id: typeof tpl.id === 'string' && tpl.id ? tpl.id : createId('tpl'),
             ...(typeof tpl.serverId === 'string' && serverMap.has(tpl.serverId)
               ? { serverId: tpl.serverId }
               : {}),
-            title: tpl.title.trim().slice(0, 80),
+            title: cleanTplTitle,
             category: tpl.category || 'event',
             defaultDurationSec:
               typeof tpl.defaultDurationSec === 'number'
@@ -676,11 +704,14 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
               ? { alignToTopOfHour: true }
               : {}),
             weeklySchedule,
-            leadAlertMinutes: Array.isArray(tpl.leadAlertMinutes)
-              ? tpl.leadAlertMinutes
-                  .filter((m) => typeof m === 'number' && m > 0)
-                  .slice(0, 10)
-              : [15, 5],
+            leadAlertMinutes:
+              shouldMigrateLeadAlertsV3 && isThreeOneLeadEvent(tpl.id, cleanTplTitle)
+                ? [3, 1]
+                : Array.isArray(tpl.leadAlertMinutes)
+                  ? tpl.leadAlertMinutes
+                      .filter((m) => typeof m === 'number' && m > 0)
+                      .slice(0, 10)
+                  : [15, 5],
             recommendedSound:
               typeof tpl.recommendedSound === 'string'
                 ? tpl.recommendedSound

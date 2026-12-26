@@ -1714,7 +1714,13 @@ export default function App() {
         </header>
 
         {/* Active View Viewport */}
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1360px] w-full mx-auto">
+        <main
+          className={
+            activeView === 'calendar'
+              ? 'flex-1 px-4 sm:px-5 lg:px-6 py-3 max-w-full w-full mx-auto'
+              : 'flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1360px] w-full mx-auto'
+          }
+        >
           {activeView === 'overview' && (
             <OverviewView
               nowMs={nowMs}

@@ -271,7 +271,7 @@ export function getClassesForChronicle(chronicle?: ServerChronicle): string[] {
 export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
   {
     id: 'aw-flag-capture',
-    title: 'Внутрисерверные ивенты: Захват флага',
+    title: 'Захват флага',
     category: 'event',
     defaultDurationSec: 24 * 3600,
     repeatMode: 'weekly_schedule',
@@ -286,13 +286,13 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
       timezoneMode: 'server',
       sourceTimezone: 'utc+3',
     },
-    leadAlertMinutes: [15, 5],
+    leadAlertMinutes: [3, 1],
     recommendedSound: 'horn',
     description: 'Пн–Чт в 16:00 (МСК / UTC+03:00).',
   },
   {
     id: 'aw-catacombs',
-    title: 'Внутрисерверные ивенты: Катакомбы',
+    title: 'Катакомбы',
     category: 'instance',
     defaultDurationSec: 24 * 3600,
     repeatMode: 'weekly_schedule',
@@ -313,7 +313,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
   },
   {
     id: 'aw-lilith-anakim',
-    title: 'Внутрисерверные ивенты: Лилит и Анаким',
+    title: 'Лилит и Анаким',
     category: 'event',
     defaultDurationSec: 24 * 3600,
     repeatMode: 'weekly_schedule',
@@ -334,7 +334,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
   },
   {
     id: 'aw-field-bosses',
-    title: 'Внутрисерверные ивенты: Полевые боссы',
+    title: 'Полевые боссы',
     category: 'boss',
     defaultDurationSec: 24 * 3600,
     repeatMode: 'weekly_schedule',
@@ -359,7 +359,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
   },
   {
     id: 'aw-epic-bosses',
-    title: 'Межсерверные ивенты: Эпические боссы',
+    title: 'Эпические боссы',
     category: 'boss',
     defaultDurationSec: 24 * 3600,
     repeatMode: 'weekly_schedule',
@@ -380,7 +380,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
   },
   {
     id: 'aw-pvp-capture-point',
-    title: 'Межсерверные PvP-ивенты: Захват точки',
+    title: 'Захват точки',
     category: 'event',
     defaultDurationSec: 24 * 3600,
     repeatMode: 'weekly_schedule',
@@ -401,7 +401,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
   },
   {
     id: 'aw-pvp-battle-four',
-    title: 'Межсерверные PvP-ивенты: Битва четырёх',
+    title: 'Битва четырёх',
     category: 'event',
     defaultDurationSec: 24 * 3600,
     repeatMode: 'weekly_schedule',
@@ -416,13 +416,13 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
       timezoneMode: 'server',
       sourceTimezone: 'utc+3',
     },
-    leadAlertMinutes: [5, 1],
+    leadAlertMinutes: [3, 1],
     recommendedSound: 'pulse',
     description: 'Вт, Чт в 22:35; Ср, Пт в 02:55 (МСК / UTC+03:00).',
   },
   {
     id: 'aw-pvp-throne-battle',
-    title: 'Межсерверные PvP-ивенты: Битва за трон',
+    title: 'Битва за трон',
     category: 'event',
     defaultDurationSec: 24 * 3600,
     repeatMode: 'weekly_schedule',
@@ -437,7 +437,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
       timezoneMode: 'server',
       sourceTimezone: 'utc+3',
     },
-    leadAlertMinutes: [5, 1],
+    leadAlertMinutes: [3, 1],
     recommendedSound: 'horn',
     description: 'Вт, Чт в 23:00; Ср, Пт в 03:20 (МСК / UTC+03:00).',
   },
@@ -459,7 +459,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
   },
   {
     id: 'aw-olympiad',
-    title: 'Внутрисерверные ивенты: Олимпиада',
+    title: 'Олимпиада',
     category: 'event',
     defaultDurationSec: 24 * 3600,
     repeatMode: 'weekly_schedule',
@@ -475,7 +475,7 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
   },
   {
     id: 'aw-siege',
-    title: 'Межсерверные ивенты: Осады',
+    title: 'Осады',
     category: 'event',
     defaultDurationSec: 24 * 3600,
     repeatMode: 'weekly_schedule',
