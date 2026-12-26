@@ -18,7 +18,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { firebaseConfig } from './firebaseConfig';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
 import { isDesktopApp } from './storage';
 import {
@@ -34,7 +34,7 @@ import type {
   ServerProfile,
 } from '../types';
 
-export const APP_CLOUD_VERSION = '1.4.0-beta.3';
+export const APP_CLOUD_VERSION = '1.4.0-beta.4';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId || '';
 const LOCAL_DEVICE_CONFIG_KEY = 'aden_cloud_device_v1';
 const PAIRING_CODE_PREFIX = 'ADEN-AUTH-1.';
