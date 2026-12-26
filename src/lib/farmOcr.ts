@@ -497,7 +497,8 @@ function prepareItemsCapture(
         }
         let lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
         if (shouldInvert) lum = 255 - lum;
-        lum = (lum - 145) * 1.55 + 145;
+        // Slightly higher pivot & contrast keep thin Cyrillic strokes sharp on dark L2 panels
+        lum = (lum - 172) * 1.85 + 172;
         const clamped = lum <= 0 ? 0 : lum >= 255 ? 255 : Math.round(lum);
         data[i] = clamped;
         data[i + 1] = clamped;
@@ -1266,50 +1267,193 @@ export function parseItemsTableText(rawText: string): FarmItemEntry[] {
   return mergeFarmItems([], items);
 }
 
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  const al = a.length;
+  const bl = b.length;
+  if (al === 0) return bl;
+  if (bl === 0) return al;
+  let prev = new Uint16Array(bl + 1);
+  let cur = new Uint16Array(bl + 1);
+  for (let j = 0; j <= bl; j += 1) prev[j] = j;
+  for (let i = 1; i <= al; i += 1) {
+    cur[0] = i;
+    const ac = a.charCodeAt(i - 1);
+    for (let j = 1; j <= bl; j += 1) {
+      const cost = ac === b.charCodeAt(j - 1) ? 0 : 1;
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+    }
+    const tmp = prev;
+    prev = cur;
+    cur = tmp;
+  }
+  return prev[bl];
+}
+
+function analyzeItemNameQuality(rawName: string): { score: number; hasGlitch: boolean } {
+  const name = rawName.trim();
+  if (!name) return { score: -100, hasGlitch: true };
+  let score = Math.min(12, name.length * 0.3);
+  let hasGlitch = false;
+
+  const startsClean = /^[\p{Lu}]/u.test(name) || /^\+\d+\s+[\p{Lu}]/u.test(name);
+  if (startsClean) {
+    score += 4;
+  } else {
+    score -= 3;
+    hasGlitch = true;
+  }
+
+  const hasCyrillic = /[а-яёА-ЯЁ]/.test(name);
+  const words = name.split(/\s+/).filter(Boolean);
+  for (const rawWord of words) {
+    const word = rawWord.replace(/[()[\],.:;!?+'"-]/g, '');
+    if (!word) continue;
+    const wordHasCyr = /[а-яёА-ЯЁ]/.test(word);
+    const wordHasLat = /[a-zA-Z]/.test(word);
+
+    // Mixed Latin+Cyrillic inside a single word (e.g. "Mовая", "Anоkан")
+    if (wordHasCyr && wordHasLat) {
+      score -= 5;
+      hasGlitch = true;
+    }
+    // Lowercase letter immediately followed by uppercase inside the same word (e.g. "орнаруйМовая")
+    if (/[\p{Ll}][\p{Lu}]/u.test(word)) {
+      score -= 4;
+      hasGlitch = true;
+    }
+    // Latin gibberish word inside an otherwise Cyrillic item name (e.g. "Перо Ader", "Anokanunc")
+    if (hasCyrillic && wordHasLat && !wordHasCyr && word.length >= 3 && !/^[SRABCD]\d*$/i.test(word)) {
+      score -= 3;
+      hasGlitch = true;
+    }
+  }
+
+  return { score, hasGlitch };
+}
+
+function extractNumericSignature(norm: string): string {
+  const nums = norm.match(/\d+/g);
+  return nums ? nums.join('|') : '';
+}
+
+function extractParenTag(raw: string): string {
+  const tags = raw.match(/\([^)]*\)/g);
+  return tags ? tags.map((t) => t.toLowerCase().trim()).sort().join('|') : '';
+}
+
+const CYRILLIC_LOOKALIKE_MAP: Record<string, string> = {
+  a: 'а',
+  b: 'в',
+  c: 'с',
+  e: 'е',
+  h: 'н',
+  k: 'к',
+  m: 'м',
+  n: 'п',
+  o: 'о',
+  p: 'р',
+  t: 'т',
+  u: 'и',
+  x: 'х',
+  y: 'у',
+};
+
+function foldOcrHomoglyphs(norm: string): string {
+  return norm.replace(/[abcehkmnoptuxy]/g, (ch) => CYRILLIC_LOOKALIKE_MAP[ch] ?? ch);
+}
+
+function areSameItemFuzzy(
+  aRaw: string,
+  aNorm: string,
+  aHasGlitch: boolean,
+  bRaw: string,
+  bNorm: string,
+  bHasGlitch: boolean,
+): boolean {
+  if (aNorm === bNorm) return true;
+  if (Math.min(aNorm.length, bNorm.length) < 7) return false;
+  // Never merge items that differ in numbers (e.g. +4 vs +6, S80 vs S84) or bracket tags (e.g. (A) vs (S))
+  if (extractNumericSignature(aNorm) !== extractNumericSignature(bNorm)) return false;
+  if (extractParenTag(aRaw) !== extractParenTag(bRaw)) return false;
+
+  const aFold = aHasGlitch || bHasGlitch ? foldOcrHomoglyphs(aNorm) : aNorm;
+  const bFold = aHasGlitch || bHasGlitch ? foldOcrHomoglyphs(bNorm) : bNorm;
+  const maxLen = Math.max(aFold.length, bFold.length);
+  const dist = levenshteinDistance(aFold, bFold);
+  const sim = 1 - dist / maxLen;
+
+  // Two clean names must be near-identical (e.g. "Телепорт" vs "Телепорта") so "Черный Мифрил" != "Серый Мифрил"
+  if (!aHasGlitch && !bHasGlitch) {
+    return sim >= 0.90;
+  }
+
+  if (sim >= 0.68) return true;
+
+  // If one reading has an OCR glitch and shares a real >= 4-char word (e.g. "Перо Ангела" vs "Перо Ader")
+  const aWords = new Set(aFold.split(' ').filter((w) => w.length >= 4));
+  const bWords = bFold.split(' ').filter((w) => w.length >= 4);
+  const sharesWord = bWords.some((w) => aWords.has(w));
+  return sharesWord && sim >= 0.56;
+}
+
 /**
- * Merges item rows from scrolled screenshots by normalized name without duplicates.
- * Keeps the higher count and preserves captured item icons.
+ * Merges item rows from scrolled/polled screenshots without duplicates.
+ * Automatically collapses OCR-glitched duplicates (e.g. "орнаруйМовая Руда" -> "Орихаруконовая Руда"),
+ * keeps the cleaner spelling and higher count, and preserves captured item icons.
  */
 export function mergeFarmItems(
   existing: FarmItemEntry[],
   incoming: FarmItemEntry[],
 ): FarmItemEntry[] {
-  const byKey = new Map<string, FarmItemEntry>();
-  for (const item of existing) {
-    const key = normalizeItemName(item.name);
-    if (!key) continue;
-    const prev = byKey.get(key);
-    const icon = prev?.iconDataUrl ?? item.iconDataUrl;
-    if (!prev || item.count >= prev.count) {
-      byKey.set(key, {
-        name: item.name.trim(),
-        count: Math.max(0, Math.round(item.count)),
-        ...(icon ? { iconDataUrl: icon } : {}),
+  const merged: Array<{
+    entry: FarmItemEntry;
+    norm: string;
+    quality: { score: number; hasGlitch: boolean };
+  }> = [];
+
+  const absorb = (item: FarmItemEntry) => {
+    const cleanName = item.name.trim();
+    const norm = normalizeItemName(cleanName);
+    if (!norm) return;
+    const count = Math.max(0, Math.round(item.count));
+    const quality = analyzeItemNameQuality(cleanName);
+
+    const matchIdx = merged.findIndex((m) =>
+      areSameItemFuzzy(m.entry.name, m.norm, m.quality.hasGlitch, cleanName, norm, quality.hasGlitch),
+    );
+
+    if (matchIdx < 0) {
+      merged.push({
+        entry: {
+          name: cleanName,
+          count,
+          ...(item.iconDataUrl ? { iconDataUrl: item.iconDataUrl } : {}),
+        },
+        norm,
+        quality,
       });
-    } else if (!prev.iconDataUrl && item.iconDataUrl) {
-      byKey.set(key, { ...prev, iconDataUrl: item.iconDataUrl });
+      return;
     }
-  }
-  for (const item of incoming) {
-    const key = normalizeItemName(item.name);
-    if (!key) continue;
-    const prev = byKey.get(key);
-    if (!prev) {
-      byKey.set(key, {
-        name: item.name.trim(),
-        count: Math.max(0, Math.round(item.count)),
-        ...(item.iconDataUrl ? { iconDataUrl: item.iconDataUrl } : {}),
-      });
-    } else {
-      const icon = prev.iconDataUrl ?? item.iconDataUrl;
-      byKey.set(key, {
-        name: prev.name,
-        count: Math.max(prev.count, Math.round(item.count)),
+
+    const prev = merged[matchIdx];
+    const useIncomingName = quality.score > prev.quality.score;
+    const icon = prev.entry.iconDataUrl ?? item.iconDataUrl;
+    merged[matchIdx] = {
+      entry: {
+        name: useIncomingName ? cleanName : prev.entry.name,
+        count: Math.max(prev.entry.count, count),
         ...(icon ? { iconDataUrl: icon } : {}),
-      });
-    }
-  }
-  return Array.from(byKey.values());
+      },
+      norm: useIncomingName ? norm : prev.norm,
+      quality: useIncomingName ? quality : prev.quality,
+    };
+  };
+
+  for (const item of existing) absorb(item);
+  for (const item of incoming) absorb(item);
+
+  return merged.map((m) => m.entry);
 }
 
 export function computeFarmDelta(
