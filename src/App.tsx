@@ -4,6 +4,7 @@ import {
   CalendarClock,
   CalendarDays,
   Clock,
+  Cloud,
   HardDrive,
   LayoutDashboard,
   Menu,
@@ -18,12 +19,14 @@ import {
   X,
 } from 'lucide-react';
 import { CharacterModal } from './components/CharacterModal';
+import { CloudErrorBoundary } from './components/CloudErrorBoundary';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { type NewServerPreset, ServerModal } from './components/ServerModal';
 import { TemplateModal } from './components/TemplateModal';
 import { TimerModal } from './components/TimerModal';
 import { type ActiveToast, ToastStack } from './components/ToastStack';
 import { ARCANEWORLD_EVENT_TEMPLATES, EVENT_TEMPLATES } from './constants';
+import { useCloudTrackerSync } from './hooks/useCloudTrackerSync';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   clearAllCustomSounds,
@@ -73,7 +76,12 @@ import {
   saveLocalData,
   stripEventGroupLabel,
 } from './lib/storage';
-import { applyTimerDeductionsToCharacters, countLowStockItems } from './lib/tracker';
+import { type SyncedTrackerReportRecord } from './lib/cloudSync';
+import {
+  applyTimerDeductionsToCharacters,
+  countLowStockItems,
+  getOrCreateTracker,
+} from './lib/tracker';
 import type {
   ActiveView,
   AlertLogEntry,
@@ -88,6 +96,7 @@ import type {
 } from './types';
 import { CalendarView } from './views/CalendarView';
 import { type CharacterBoostKind, CharactersView } from './views/CharactersView';
+import { CloudHubView } from './views/CloudHubView';
 import { DataBackupView } from './views/DataBackupView';
 import { DEFAULT_FARM_CONFIG, FarmReportView } from './views/FarmReportView';
 import { OverviewView } from './views/OverviewView';
@@ -109,6 +118,7 @@ const NAV_ITEMS: {
   { id: 'farm', label: 'Фарм-отчёт', icon: BarChart3, desktopOnly: true },
   { id: 'characters', label: 'Персонажи', icon: Users },
   { id: 'tracker', label: 'Трекер', icon: TrendingUp },
+  { id: 'cloud', label: 'Облако (ПК)', icon: Cloud },
   { id: 'servers', label: 'Серверы', icon: Server },
   { id: 'sounds', label: 'Звуки и сигналы', icon: Volume2 },
   { id: 'templates', label: 'Шаблоны L2', icon: CalendarClock },
@@ -120,6 +130,7 @@ const VIEW_TITLES: Record<ActiveView, string> = {
   calendar: 'Расписание на неделю',
   timers: 'Таймеры',
   tracker: 'Трекер персонажей',
+  cloud: 'Облако — трекер со всех ПК',
   farm: 'Фарм-отчёт',
   characters: 'Персонажи',
   servers: 'Серверы и профили',
@@ -135,6 +146,7 @@ export default function App() {
   const [customSounds, setCustomSounds] = useState<CustomAudioMeta[]>([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const isOnline = useOnlineStatus();
+  const cloudSync = useCloudTrackerSync(data.characters, data.servers, isOnline);
 
   const [timerModalOpen, setTimerModalOpen] = useState(false);
   const [editingTimer, setEditingTimer] = useState<TimerItem | null>(null);
@@ -684,6 +696,112 @@ export default function App() {
     .map((tpl) =>
       activeHiddenSet.has(tpl.id) || tpl.hidden ? { ...tpl, hidden: true } : tpl,
     );
+
+  const handleImportCloudReport = useCallback(
+    (report: SyncedTrackerReportRecord) => {
+      const now = Date.now();
+      let updatedExisting = false;
+
+      setData((prev) => {
+        const targetServer =
+          prev.servers.find(
+            (s) => s.name.trim().toLowerCase() === report.serverName.trim().toLowerCase(),
+          ) ??
+          prev.servers.find((s) => s.id === prev.activeServerId) ??
+          prev.servers[0];
+
+        const matchIdx = prev.characters.findIndex(
+          (c) =>
+            c.name.trim().toLowerCase() === report.characterName.trim().toLowerCase() &&
+            (c.serverId === targetServer.id ||
+              c.server.trim().toLowerCase() === report.serverName.trim().toLowerCase()),
+        );
+
+        const buildConsumables = () =>
+          report.consumables.map((item) => ({
+            id: createId('cns'),
+            name: item.name,
+            count: item.count,
+            lowThreshold: item.lowThreshold,
+            trackingMode: 'manual' as const,
+            lastSyncedAtMs: report.sourceUpdatedAtMs || now,
+          }));
+
+        if (matchIdx >= 0) {
+          updatedExisting = true;
+          const existing = prev.characters[matchIdx];
+          const prevTracker = getOrCreateTracker(existing);
+          const nextTracker: CharacterTrackerState = {
+            ...prevTracker,
+            combatType: report.combatType,
+            expPercent: report.expPercent,
+            adena: report.adena,
+            coins: report.coins,
+            soulshots: report.soulshotsPresent ? Math.max(99, prevTracker.soulshots || 99) : 0,
+            spiritshots: report.spiritshotsPresent
+              ? Math.max(99, prevTracker.spiritshots || 99)
+              : 0,
+            consumables:
+              report.consumables.length > 0 ? buildConsumables() : prevTracker.consumables,
+            updatedAtMs: report.sourceUpdatedAtMs || now,
+          };
+          const nextChars = prev.characters.map((ch, idx) =>
+            idx === matchIdx
+              ? {
+                  ...ch,
+                  level: report.level,
+                  charClass: report.charClass || ch.charClass,
+                  tracker: nextTracker,
+                }
+              : ch,
+          );
+          return { ...prev, characters: nextChars };
+        }
+
+        const newChar: Character = {
+          id: createId('chr'),
+          serverId: targetServer.id,
+          name: report.characterName,
+          server: targetServer.name,
+          charClass: report.charClass || '',
+          level: report.level,
+          colorHex: report.colorHex || '#D4A14A',
+          crest: 'monogram',
+          soundPreset: prev.settings.defaultSound,
+          volume: 85,
+          muted: false,
+          notes: `Импортировано из облака (${report.deviceName})`,
+          createdAtMs: now,
+          tracker: {
+            combatType: report.combatType,
+            expPercent: report.expPercent,
+            expRaw: null,
+            adena: report.adena,
+            coins: report.coins,
+            soulshots: report.soulshotsPresent ? 99 : 0,
+            spiritshots: report.spiritshotsPresent ? 99 : 0,
+            consumables: buildConsumables(),
+            history: [],
+            updatedAtMs: report.sourceUpdatedAtMs || now,
+          },
+        };
+        return {
+          ...prev,
+          characters: [...prev.characters, newChar],
+        };
+      });
+
+      pushToast({
+        timerId: '',
+        title: updatedExisting
+          ? `Обновлён: ${report.characterName}`
+          : `Добавлен: ${report.characterName}`,
+        subtitle: `Данные трекера загружены с устройства «${report.deviceName}»`,
+        kind: 'info',
+      });
+    },
+    [pushToast],
+  );
 
   // Server profile handlers
   const handleSelectServer = (serverId: string) => {
@@ -1654,6 +1772,15 @@ export default function App() {
                     {activeLowStockCount}
                   </span>
                 )}
+                {item.id === 'cloud' && cloudSync.user && (
+                  <span
+                    className="inline-flex items-center gap-1 text-xs font-mono tabular-nums text-[#4ADE80]"
+                    title="Устройства онлайн в облаке"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#4ADE80]" />
+                    {cloudSync.onlineDevicesCount}
+                  </span>
+                )}
                 {item.id === 'data' && hasDesktopUpdate && (
                   <span
                     className="w-2 h-2 rounded-full bg-[#D4A14A] shrink-0"
@@ -1959,6 +2086,21 @@ export default function App() {
                 pushToast({ timerId: '', title, subtitle, kind })
               }
             />
+          )}
+
+          {activeView === 'cloud' && (
+            <CloudErrorBoundary onReset={cloudSync.clearError}>
+              <CloudHubView
+                nowMs={nowMs}
+                isOnline={isOnline}
+                localCharacterCount={data.characters.length}
+                cloud={cloudSync}
+                onImportReportToLocal={handleImportCloudReport}
+                onNotify={(title, subtitle, kind = 'info') =>
+                  pushToast({ timerId: '', title, subtitle, kind })
+                }
+              />
+            </CloudErrorBoundary>
           )}
 
           {activeView === 'characters' && (

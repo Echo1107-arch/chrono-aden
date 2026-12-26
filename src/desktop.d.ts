@@ -1,6 +1,7 @@
 export interface DesktopInfo {
   version: string;
   platform: string;
+  hostname?: string;
   dataDir: string;
   isPortable: boolean;
   alwaysOnTop: boolean;
@@ -136,6 +137,12 @@ export interface AdenDesktopBridge {
           };
         },
   ) => Promise<DesktopCaptureFrameResult>;
+  startDesktopGoogleAuth?: () => Promise<{
+    ok: boolean;
+    idToken?: string;
+    accessToken?: string;
+    error?: string;
+  }>;
 }
 
 declare global {

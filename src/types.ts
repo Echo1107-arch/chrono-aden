@@ -312,6 +312,7 @@ export type ActiveView =
   | 'calendar'
   | 'timers'
   | 'tracker'
+  | 'cloud'
   | 'characters'
   | 'servers'
   | 'sounds'

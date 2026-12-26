@@ -12,7 +12,10 @@ const {
   shell,
   Tray,
 } = require('electron');
+const crypto = require('crypto');
 const fs = require('fs');
+const http = require('http');
+const os = require('os');
 const path = require('path');
 
 let autoUpdater = null;
@@ -717,6 +720,7 @@ function registerIpcHandlers() {
     return {
       version: app.getVersion(),
       platform: process.platform,
+      hostname: os.hostname(),
       dataDir: DATA_DIR,
       isPortable: IS_PORTABLE,
       alwaysOnTop,
@@ -1329,6 +1333,176 @@ function registerIpcHandlers() {
         }
       }
     }
+  });
+
+  // === One-shot Localhost Google Auth Bridge for Electron ===
+  let activeAuthCancel = null;
+
+  ipcMain.handle('aden:desktop-google-auth', async () => {
+    if (typeof activeAuthCancel === 'function') {
+      try {
+        activeAuthCancel();
+      } catch {
+        // ignore previous cancel error
+      }
+      activeAuthCancel = null;
+    }
+
+    const distRoot = path.resolve(resolveDistDir());
+    const indexHtmlPath = path.join(distRoot, 'index.html');
+    if (!fs.existsSync(indexHtmlPath)) {
+      return {
+        ok: false,
+        error: 'Файлы интерфейса не найдены для запуска локального окна входа.',
+      };
+    }
+
+    const expectedState = crypto.randomBytes(32).toString('hex');
+
+    return await new Promise((resolve) => {
+      let settled = false;
+      let timeoutId = null;
+
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        if (timeoutId) clearTimeout(timeoutId);
+        activeAuthCancel = null;
+        try {
+          server.close();
+        } catch {
+          // ignore close error
+        }
+        resolve(result);
+      };
+
+      activeAuthCancel = () =>
+        finish({ ok: false, error: 'Запущен новый запрос входа.' });
+
+      const server = http.createServer((req, res) => {
+        try {
+          const parsedUrl = new URL(req.url || '/', 'http://localhost');
+
+          if (req.method === 'POST' && parsedUrl.pathname === '/__desktop_auth_callback') {
+            let body = '';
+            let bodyOverflow = false;
+            req.on('data', (chunk) => {
+              body += chunk.toString('utf-8');
+              if (body.length > 65536) {
+                bodyOverflow = true;
+                req.destroy();
+              }
+            });
+            req.on('end', () => {
+              if (bodyOverflow) {
+                res.writeHead(413, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false }));
+                return;
+              }
+              try {
+                const payload = JSON.parse(body || '{}');
+                const incomingState = typeof payload.state === 'string' ? payload.state : '';
+                const a = Buffer.from(incomingState, 'utf-8');
+                const b = Buffer.from(expectedState, 'utf-8');
+                if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+                  res.writeHead(403, { 'Content-Type': 'application/json' });
+                  res.end(JSON.stringify({ ok: false }));
+                  return;
+                }
+                const idToken = typeof payload.idToken === 'string' ? payload.idToken : '';
+                const accessToken =
+                  typeof payload.accessToken === 'string' ? payload.accessToken : '';
+                if (!idToken && !accessToken) {
+                  res.writeHead(400, { 'Content-Type': 'application/json' });
+                  res.end(JSON.stringify({ ok: false }));
+                  return;
+                }
+
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true }));
+
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                  if (mainWindow.isMinimized()) mainWindow.restore();
+                  mainWindow.show();
+                  mainWindow.focus();
+                }
+
+                setTimeout(() => {
+                  finish({ ok: true, idToken, accessToken });
+                }, 150);
+              } catch {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false }));
+              }
+            });
+            return;
+          }
+
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            res.writeHead(405);
+            res.end();
+            return;
+          }
+
+          let relPath = decodeURIComponent(parsedUrl.pathname || '/');
+          if (relPath === '/' || !relPath) relPath = '/index.html';
+          let fullPath = path.resolve(distRoot, `.${relPath}`);
+          if (fullPath !== distRoot && !fullPath.startsWith(distRoot + path.sep)) {
+            res.writeHead(403);
+            res.end('Forbidden');
+            return;
+          }
+          if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+            fullPath = indexHtmlPath;
+          }
+
+          const ext = path.extname(fullPath).toLowerCase();
+          const mime = MIME_TYPES[ext] || 'application/octet-stream';
+          res.writeHead(200, {
+            'Content-Type': mime,
+            'Cache-Control': 'no-store',
+          });
+          if (req.method === 'HEAD') {
+            res.end();
+            return;
+          }
+          fs.createReadStream(fullPath).pipe(res);
+        } catch {
+          res.writeHead(500);
+          res.end('Internal Error');
+        }
+      });
+
+      server.on('error', () => {
+        finish({
+          ok: false,
+          error: 'Не удалось открыть локальный порт авторизации на этом ПК.',
+        });
+      });
+
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+        if (!port) {
+          finish({ ok: false, error: 'Не удалось получить локальный порт для входа.' });
+          return;
+        }
+        timeoutId = setTimeout(() => {
+          finish({
+            ok: false,
+            error: 'Время ожидания входа в браузере истекло (3 мин). Попробуйте ещё раз.',
+          });
+        }, 180000);
+
+        const authUrl = `http://localhost:${port}/?desktopAuth=1&state=${expectedState}`;
+        void shell.openExternal(authUrl).catch(() => {
+          finish({
+            ok: false,
+            error: 'Не удалось открыть системный браузер для входа через Google.',
+          });
+        });
+      });
+    });
   });
 }
 

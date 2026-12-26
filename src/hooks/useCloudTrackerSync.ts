@@ -1,0 +1,430 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  APP_CLOUD_VERSION,
+  buildTrackerReportPayload,
+  deleteSyncedDevice,
+  deleteTrackerReport,
+  ensureUserWorkspace,
+  loadLocalDeviceConfig,
+  type LocalDeviceConfig,
+  saveLocalDeviceConfig,
+  signInWithGoogleSmart,
+  signOutCloud,
+  subscribeUserDevices,
+  subscribeUserTrackerReports,
+  type SyncedDeviceRecord,
+  type SyncedTrackerReportRecord,
+  upsertSyncedDevice,
+  upsertTrackerReport,
+} from '../lib/cloudSync';
+import { auth } from '../lib/firebase';
+import { isDesktopApp } from '../lib/storage';
+import type { Character, ServerProfile } from '../types';
+
+const PUBLISH_THROTTLE_MS = 10_000;
+const HEARTBEAT_INTERVAL_MS = 90_000;
+
+export interface CloudTrackerSyncApi {
+  authReady: boolean;
+  user: User | null;
+  authBusy: boolean;
+  deviceConfig: LocalDeviceConfig;
+  appVersion: string;
+  devices: SyncedDeviceRecord[];
+  reports: SyncedTrackerReportRecord[];
+  syncing: boolean;
+  lastSyncAtMs: number | null;
+  error: string | null;
+  onlineDevicesCount: number;
+  signIn: () => Promise<void>;
+  signOut: () => Promise<void>;
+  renameDevice: (nextName: string) => Promise<void>;
+  toggleAutoPublish: (enabled: boolean) => Promise<void>;
+  pushNow: () => Promise<number>;
+  removeDevice: (deviceId: string) => Promise<void>;
+  removeReport: (reportId: string) => Promise<void>;
+  clearError: () => void;
+}
+
+function formatReadableError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  try {
+    const parsed = JSON.parse(raw) as { error?: string };
+    if (parsed?.error) {
+      if (parsed.error.toLowerCase().includes('permission')) {
+        return 'Нет прав доступа к облаку. Проверьте, что вы вошли в аккаунт Google с подтверждённым email.';
+      }
+      return parsed.error;
+    }
+  } catch {
+    // Plain error message
+  }
+  if (raw.includes('popup-closed-by-user')) {
+    return 'Окно входа Google было закрыто до завершения.';
+  }
+  if (raw.includes('popup-blocked')) {
+    return 'Браузер заблокировал всплывающее окно Google. Разрешите всплывающие окна для сайта.';
+  }
+  if (raw.includes('network-request-failed')) {
+    return 'Нет соединения с серверами Google. Проверьте интернет.';
+  }
+  return raw;
+}
+
+export function useCloudTrackerSync(
+  characters: Character[],
+  servers: ServerProfile[],
+  isOnline: boolean,
+): CloudTrackerSyncApi {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [deviceConfig, setDeviceConfig] = useState<LocalDeviceConfig>(() =>
+    loadLocalDeviceConfig(),
+  );
+  const [appVersion, setAppVersion] = useState<string>(APP_CLOUD_VERSION);
+  const [devices, setDevices] = useState<SyncedDeviceRecord[]>([]);
+  const [reports, setReports] = useState<SyncedTrackerReportRecord[]>([]);
+  const [syncing, setSyncing] = useState(false);
+  const [lastSyncAtMs, setLastSyncAtMs] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [workspaceReadyUid, setWorkspaceReadyUid] = useState<string | null>(null);
+
+  const charactersRef = useRef(characters);
+  charactersRef.current = characters;
+  const serversRef = useRef(servers);
+  serversRef.current = servers;
+  const deviceConfigRef = useRef(deviceConfig);
+  deviceConfigRef.current = deviceConfig;
+  const appVersionRef = useRef(appVersion);
+  appVersionRef.current = appVersion;
+  const reportsRef = useRef(reports);
+  reportsRef.current = reports;
+
+  const lastPushedHashesRef = useRef<Map<string, string>>(new Map());
+  const lastPushAtMsRef = useRef<number>(0);
+  const pushInFlightRef = useRef<boolean>(false);
+
+  // Hydrate desktop hostname & version once on Electron launch
+  useEffect(() => {
+    if (!isDesktopApp() || !window.adenDesktop?.getInfo) return;
+    let active = true;
+    void window.adenDesktop.getInfo().then((info) => {
+      if (!active || !info) return;
+      if (info.version) setAppVersion(info.version);
+      if (info.hostname) {
+        setDeviceConfig((prev) => {
+          if (prev.deviceName === 'ПК Адена') {
+            return saveLocalDeviceConfig({
+              ...prev,
+              deviceName: `ПК (${info.hostname})`.slice(0, 60),
+            });
+          }
+          return prev;
+        });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (!nextUser) {
+        setWorkspaceReadyUid(null);
+        setDevices([]);
+        setReports([]);
+        setLastSyncAtMs(null);
+        lastPushedHashesRef.current.clear();
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Bootstrap workspace + device registration when authenticated
+  useEffect(() => {
+    if (!authReady || !user || !isOnline) return;
+    let cancelled = false;
+    const uid = user.uid;
+
+    const init = async () => {
+      try {
+        await ensureUserWorkspace(user);
+        if (cancelled) return;
+        await upsertSyncedDevice(uid, deviceConfigRef.current, {
+          appVersion: appVersionRef.current,
+          characterCount: charactersRef.current.length,
+          status: 'online',
+        });
+        if (cancelled) return;
+        setWorkspaceReadyUid(uid);
+        setError(null);
+      } catch (err) {
+        if (!cancelled) {
+          setError(formatReadableError(err));
+        }
+      }
+    };
+
+    void init();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, isOnline]);
+
+  // Realtime Firestore listeners (strictly gated on authReady && user)
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const uid = user.uid;
+
+    const unsubDevices = subscribeUserDevices(
+      uid,
+      (nextDevices) => {
+        setDevices(nextDevices);
+      },
+      (err) => {
+        setError(formatReadableError(err));
+      },
+    );
+
+    const unsubReports = subscribeUserTrackerReports(
+      uid,
+      (nextReports) => {
+        setReports(nextReports);
+      },
+      (err) => {
+        setError(formatReadableError(err));
+      },
+    );
+
+    return () => {
+      unsubDevices();
+      unsubReports();
+    };
+  }, [authReady, user]);
+
+  // Core push routine (forced or hash-deduplicated)
+  const runPublish = useCallback(
+    async (force: boolean): Promise<number> => {
+      if (!user || !isOnline || workspaceReadyUid !== user.uid) return 0;
+      if (pushInFlightRef.current) return 0;
+
+      const cfg = deviceConfigRef.current;
+      const chars = charactersRef.current;
+      const srvs = serversRef.current;
+      const builtList = chars.map((ch) => buildTrackerReportPayload(cfg, ch, srvs));
+
+      const toUpload = force
+        ? builtList
+        : builtList.filter((b) => lastPushedHashesRef.current.get(b.reportId) !== b.hash);
+
+      // Detect reports on this device whose local character was deleted
+      const localReportIds = new Set(builtList.map((b) => b.reportId));
+      const staleOwnReports = reportsRef.current.filter(
+        (r) => r.deviceId === cfg.deviceId && !localReportIds.has(r.id),
+      );
+
+      if (!force && toUpload.length === 0 && staleOwnReports.length === 0) {
+        return 0;
+      }
+
+      pushInFlightRef.current = true;
+      setSyncing(true);
+      try {
+        await upsertSyncedDevice(user.uid, cfg, {
+          appVersion: appVersionRef.current,
+          characterCount: chars.length,
+          status: 'online',
+        });
+
+        for (const item of toUpload) {
+          await upsertTrackerReport(user.uid, cfg.deviceId, item);
+          lastPushedHashesRef.current.set(item.reportId, item.hash);
+        }
+
+        for (const stale of staleOwnReports) {
+          await deleteTrackerReport(user.uid, stale.id);
+          lastPushedHashesRef.current.delete(stale.id);
+        }
+
+        const now = Date.now();
+        lastPushAtMsRef.current = now;
+        setLastSyncAtMs(now);
+        setError(null);
+        return toUpload.length;
+      } catch (err) {
+        setError(formatReadableError(err));
+        return 0;
+      } finally {
+        pushInFlightRef.current = false;
+        setSyncing(false);
+      }
+    },
+    [user, isOnline, workspaceReadyUid],
+  );
+
+  // Automatic throttled publish whenever local characters/tracker stats change
+  useEffect(() => {
+    if (!user || !isOnline || workspaceReadyUid !== user.uid) return;
+    if (!deviceConfig.autoPublish) return;
+
+    const elapsed = Date.now() - lastPushAtMsRef.current;
+    const waitMs = elapsed >= PUBLISH_THROTTLE_MS ? 600 : PUBLISH_THROTTLE_MS - elapsed;
+
+    const timer = window.setTimeout(() => {
+      void runPublish(false);
+    }, waitMs);
+
+    return () => window.clearTimeout(timer);
+  }, [characters, servers, deviceConfig, user, isOnline, workspaceReadyUid, runPublish]);
+
+  // Periodic lightweight device heartbeat (every 90s)
+  useEffect(() => {
+    if (!user || !isOnline || workspaceReadyUid !== user.uid) return;
+    const interval = window.setInterval(() => {
+      void upsertSyncedDevice(user.uid, deviceConfigRef.current, {
+        appVersion: appVersionRef.current,
+        characterCount: charactersRef.current.length,
+        status: deviceConfigRef.current.autoPublish ? 'online' : 'idle',
+      }).catch((err) => {
+        setError(formatReadableError(err));
+      });
+    }, HEARTBEAT_INTERVAL_MS);
+
+    return () => window.clearInterval(interval);
+  }, [user, isOnline, workspaceReadyUid]);
+
+  const signIn = useCallback(async () => {
+    setAuthBusy(true);
+    setError(null);
+    try {
+      await signInWithGoogleSmart();
+    } catch (err) {
+      setError(formatReadableError(err));
+      throw err;
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const signOutAction = useCallback(async () => {
+    setAuthBusy(true);
+    setError(null);
+    try {
+      await signOutCloud();
+    } catch (err) {
+      setError(formatReadableError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const renameDevice = useCallback(
+    async (nextName: string) => {
+      const updated = saveLocalDeviceConfig({
+        ...deviceConfigRef.current,
+        deviceName: nextName,
+      });
+      setDeviceConfig(updated);
+      lastPushedHashesRef.current.clear();
+      if (user && isOnline && workspaceReadyUid === user.uid) {
+        await runPublish(true);
+      }
+    },
+    [user, isOnline, workspaceReadyUid, runPublish],
+  );
+
+  const toggleAutoPublish = useCallback(
+    async (enabled: boolean) => {
+      const updated = saveLocalDeviceConfig({
+        ...deviceConfigRef.current,
+        autoPublish: enabled,
+      });
+      setDeviceConfig(updated);
+      if (user && isOnline && workspaceReadyUid === user.uid) {
+        try {
+          await upsertSyncedDevice(user.uid, updated, {
+            appVersion: appVersionRef.current,
+            characterCount: charactersRef.current.length,
+            status: enabled ? 'online' : 'idle',
+          });
+          if (enabled) {
+            await runPublish(true);
+          }
+        } catch (err) {
+          setError(formatReadableError(err));
+        }
+      }
+    },
+    [user, isOnline, workspaceReadyUid, runPublish],
+  );
+
+  const pushNow = useCallback(async () => {
+    return await runPublish(true);
+  }, [runPublish]);
+
+  const removeDevice = useCallback(
+    async (deviceId: string) => {
+      if (!user) return;
+      const reportIds = reportsRef.current
+        .filter((r) => r.deviceId === deviceId)
+        .map((r) => r.id);
+      try {
+        await deleteSyncedDevice(user.uid, deviceId, reportIds);
+        if (deviceId === deviceConfigRef.current.deviceId) {
+          lastPushedHashesRef.current.clear();
+        }
+      } catch (err) {
+        setError(formatReadableError(err));
+      }
+    },
+    [user],
+  );
+
+  const removeReport = useCallback(
+    async (reportId: string) => {
+      if (!user) return;
+      try {
+        await deleteTrackerReport(user.uid, reportId);
+        lastPushedHashesRef.current.delete(reportId);
+      } catch (err) {
+        setError(formatReadableError(err));
+      }
+    },
+    [user],
+  );
+
+  const clearError = useCallback(() => setError(null), []);
+
+  const nowCheck = Date.now();
+  const onlineDevicesCount = devices.filter(
+    (d) => nowCheck - d.lastSeenAtMs < 3 * 60 * 1000,
+  ).length;
+
+  return {
+    authReady,
+    user,
+    authBusy,
+    deviceConfig,
+    appVersion,
+    devices,
+    reports,
+    syncing,
+    lastSyncAtMs,
+    error,
+    onlineDevicesCount,
+    signIn,
+    signOut: signOutAction,
+    renameDevice,
+    toggleAutoPublish,
+    pushNow,
+    removeDevice,
+    removeReport,
+    clearError,
+  };
+}

@@ -1,0 +1,274 @@
+{
+  "entities": {
+    "UserWorkspace": {
+      "title": "UserWorkspace",
+      "description": "Private cloud workspace root for a single Google-authenticated user aggregating tracker telemetry from multiple PCs.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the workspace owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display label for the workspace owner (no PII)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace metadata was last updated."
+        }
+      },
+      "required": ["ownerId", "displayName", "createdAt", "updatedAt"]
+    },
+    "SyncedDevice": {
+      "title": "SyncedDevice",
+      "description": "Represents one installed device (PC or Web client) sending or viewing Lineage 2 tracker metrics across networks.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the device owner."
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Persistent device identifier generated per installation."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "User-editable device name (e.g. ПК #1, Ферма-2)."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["desktop", "web"],
+          "maxLength": 16,
+          "description": "Runtime platform of the device."
+        },
+        "appVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Installed app version string."
+        },
+        "characterCount": {
+          "type": "integer",
+          "description": "Number of characters currently synced by this device (0..100)."
+        },
+        "autoPublish": {
+          "type": "boolean",
+          "description": "Whether this device automatically publishes tracker updates."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["online", "idle"],
+          "maxLength": 16,
+          "description": "Current publishing status of the device."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest device heartbeat or sync."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the device registered."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "deviceId",
+        "name",
+        "platform",
+        "appVersion",
+        "characterCount",
+        "autoPublish",
+        "status",
+        "lastSeenAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyncedTrackerReport": {
+      "title": "SyncedTrackerReport",
+      "description": "Live character tracker telemetry published by one device for one Lineage 2 character.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the report owner."
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the source device publishing this character."
+        },
+        "deviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name of the source device."
+        },
+        "characterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Local character identifier on the source device."
+        },
+        "characterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Lineage 2 character nickname."
+        },
+        "serverName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Game server name."
+        },
+        "chronicle": {
+          "type": "string",
+          "enum": ["main", "essence"],
+          "maxLength": 16,
+          "description": "Server chronicle type determining coin label."
+        },
+        "charClass": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Character class label."
+        },
+        "combatType": {
+          "type": "string",
+          "enum": ["physical", "magic", "hybrid"],
+          "maxLength": 16,
+          "description": "Determines which shots (soulshots/spiritshots) apply."
+        },
+        "colorHex": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Accent hex color for the character card."
+        },
+        "level": {
+          "type": "integer",
+          "description": "Character level (1..140)."
+        },
+        "expPercent": {
+          "type": "number",
+          "description": "Experience percentage (0..100)."
+        },
+        "adena": {
+          "type": "integer",
+          "description": "Current Adena balance."
+        },
+        "coins": {
+          "type": "integer",
+          "description": "Current Einhasad / L-Coin balance."
+        },
+        "soulshotsPresent": {
+          "type": "boolean",
+          "description": "True when soulshots icon is active with 99+."
+        },
+        "spiritshotsPresent": {
+          "type": "boolean",
+          "description": "True when spiritshots icon is active with 99+."
+        },
+        "lowStockCount": {
+          "type": "integer",
+          "description": "Count of consumables currently below threshold."
+        },
+        "consumables": {
+          "type": "array",
+          "description": "Bounded list (max 24) of tracked consumables with name, count, optional lowThreshold, and isLow."
+        },
+        "pollingActive": {
+          "type": "boolean",
+          "description": "Whether live OCR polling is active on the source device."
+        },
+        "sourceUpdatedAtMs": {
+          "type": "integer",
+          "description": "Client epoch ms of the latest tracker scan on the source device."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this report document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this report document was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "deviceId",
+        "deviceName",
+        "characterId",
+        "characterName",
+        "serverName",
+        "chronicle",
+        "charClass",
+        "combatType",
+        "colorHex",
+        "level",
+        "expPercent",
+        "adena",
+        "coins",
+        "soulshotsPresent",
+        "spiritshotsPresent",
+        "lowStockCount",
+        "consumables",
+        "pollingActive",
+        "sourceUpdatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWorkspace" },
+      "description": "Owner-only workspace root document gating access to devices and tracker reports."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/SyncedDevice" },
+      "description": "Registered devices (up to 5+ PCs/browsers across any network) connected to this user's cloud hub."
+    },
+    "/users/{userId}/trackerReports/{reportId}": {
+      "schema": { "$ref": "#/entities/SyncedTrackerReport" },
+      "description": "Live per-device, per-character tracker metrics aggregated into one view in real time."
+    }
+  }
+}

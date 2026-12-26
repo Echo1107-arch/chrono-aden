@@ -1,0 +1,230 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidShortId(id, minLen, maxLen) {
+      return id is string
+        && id.size() >= minLen
+        && id.size() <= maxLen
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidHexColor(c) {
+      return c is string && c.size() == 7 && c.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidConsumableEntry(item) {
+      return item is map
+        && item.keys().hasAll(['name', 'count', 'isLow'])
+        && item.keys().hasOnly(['name', 'count', 'lowThreshold', 'isLow'])
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 80
+        && item.count is number && item.count >= 0 && item.count <= 999999999
+        && item.isLow is bool
+        && (!('lowThreshold' in item) || (item.lowThreshold is number && item.lowThreshold >= 0 && item.lowThreshold <= 999999999));
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserWorkspace(data, userId) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSyncedDevice(data, userId, deviceId) {
+      return data.keys().hasAll([
+          'ownerId', 'deviceId', 'name', 'platform', 'appVersion',
+          'characterCount', 'autoPublish', 'status', 'lastSeenAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'deviceId', 'name', 'platform', 'appVersion',
+          'characterCount', 'autoPublish', 'status', 'lastSeenAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidShortId(data.deviceId, 3, 48)
+        && data.deviceId == deviceId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.platform is string && data.platform.size() <= 16 && (data.platform == 'desktop' || data.platform == 'web')
+        && data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32
+        && data.characterCount is number && data.characterCount >= 0 && data.characterCount <= 100
+        && data.autoPublish is bool
+        && data.status is string && data.status.size() <= 16 && (data.status == 'online' || data.status == 'idle')
+        && data.lastSeenAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTrackerReport(data, userId, reportId) {
+      return data.keys().hasAll([
+          'ownerId', 'deviceId', 'deviceName', 'characterId', 'characterName',
+          'serverName', 'chronicle', 'charClass', 'combatType', 'colorHex',
+          'level', 'expPercent', 'adena', 'coins',
+          'soulshotsPresent', 'spiritshotsPresent', 'lowStockCount',
+          'consumables', 'pollingActive', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'deviceId', 'deviceName', 'characterId', 'characterName',
+          'serverName', 'chronicle', 'charClass', 'combatType', 'colorHex',
+          'level', 'expPercent', 'adena', 'coins',
+          'soulshotsPresent', 'spiritshotsPresent', 'lowStockCount',
+          'consumables', 'pollingActive', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidShortId(data.deviceId, 3, 48)
+        && data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 60
+        && isValidShortId(data.characterId, 1, 64)
+        && reportId == data.deviceId + '__' + data.characterId
+        && data.characterName is string && data.characterName.size() >= 1 && data.characterName.size() <= 60
+        && data.serverName is string && data.serverName.size() >= 1 && data.serverName.size() <= 60
+        && data.chronicle is string && data.chronicle.size() <= 16 && (data.chronicle == 'main' || data.chronicle == 'essence')
+        && data.charClass is string && data.charClass.size() <= 60
+        && data.combatType is string && data.combatType.size() <= 16 && (data.combatType == 'physical' || data.combatType == 'magic' || data.combatType == 'hybrid')
+        && isValidHexColor(data.colorHex)
+        && data.level is number && data.level >= 1 && data.level <= 140
+        && data.expPercent is number && data.expPercent >= 0 && data.expPercent <= 100
+        && data.adena is number && data.adena >= 0 && data.adena <= 999999999999999
+        && data.coins is number && data.coins >= 0 && data.coins <= 999999999999999
+        && data.soulshotsPresent is bool
+        && data.spiritshotsPresent is bool
+        && data.lowStockCount is number && data.lowStockCount >= 0 && data.lowStockCount <= 100
+        && data.consumables is list && data.consumables.size() <= 24
+        && (data.consumables.size() == 0 || isValidConsumableEntry(data.consumables[0]))
+        && data.pollingActive is bool
+        && data.sourceUpdatedAtMs is number && data.sourceUpdatedAtMs >= 0 && data.sourceUpdatedAtMs <= 9999999999999
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- /users/{userId} ---
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserWorkspace(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserWorkspace(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      // --- /users/{userId}/devices/{deviceId} ---
+      match /devices/{deviceId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidShortId(deviceId, 3, 48);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidShortId(deviceId, 3, 48)
+          && isValidSyncedDevice(incoming(), userId, deviceId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && incoming().lastSeenAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidShortId(deviceId, 3, 48)
+          && isValidSyncedDevice(incoming(), userId, deviceId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().deviceId == existing().deviceId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().lastSeenAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (
+            // Action: Device heartbeat / telemetry sync
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'platform', 'appVersion', 'characterCount', 'autoPublish', 'status', 'lastSeenAt', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidShortId(deviceId, 3, 48);
+      }
+
+      // --- /users/{userId}/trackerReports/{reportId} ---
+      match /trackerReports/{reportId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(reportId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(reportId)
+          && isValidTrackerReport(incoming(), userId, reportId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && exists(/databases/$(database)/documents/users/$(userId)/devices/$(incoming().deviceId));
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(reportId)
+          && isValidTrackerReport(incoming(), userId, reportId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().deviceId == existing().deviceId
+          && incoming().characterId == existing().characterId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && exists(/databases/$(database)/documents/users/$(userId)/devices/$(existing().deviceId))
+          && (
+            // Action: Live tracker telemetry update
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'deviceName', 'characterName', 'serverName', 'chronicle', 'charClass',
+              'combatType', 'colorHex', 'level', 'expPercent', 'adena', 'coins',
+              'soulshotsPresent', 'spiritshotsPresent', 'lowStockCount',
+              'consumables', 'pollingActive', 'sourceUpdatedAtMs', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(reportId);
+      }
+    }
+  }
+}
