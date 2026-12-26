@@ -52,5 +52,5 @@ contextBridge.exposeInMainWorld('adenDesktop', {
     };
   },
   listCaptureWindows: () => ipcRenderer.invoke('aden:list-capture-windows'),
-  captureWindowFrame: (sourceId) => ipcRenderer.invoke('aden:capture-window-frame', sourceId),
+  captureWindowFrame: (payload) => ipcRenderer.invoke('aden:capture-window-frame', payload),
 });

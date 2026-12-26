@@ -1152,13 +1152,33 @@ function registerIpcHandlers() {
   ipcMain.handle('aden:list-capture-windows', async () => {
     try {
       const sources = await desktopCapturer.getSources({
-        types: ['window'],
+        types: ['screen', 'window'],
         thumbnailSize: { width: 320, height: 180 },
         fetchWindowIcons: false,
       });
       const ownTitle = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getTitle() : '';
-      return sources
+      const displays = screen.getAllDisplays();
+
+      const screens = sources
+        .filter((s) => s.id.startsWith('screen:'))
+        .map((s, idx) => {
+          const disp = displays.find((d) => String(d.id) === String(s.display_id)) || displays[idx];
+          const sizeText = disp ? ` (${disp.bounds.width}×${disp.bounds.height})` : '';
+          const rawName = String(s.name || '').trim();
+          const label = rawName
+            ? `Весь экран: ${rawName}${sizeText}`
+            : `Весь экран ${idx + 1}${sizeText}`;
+          return {
+            id: s.id,
+            name: label.slice(0, 120),
+            kind: 'screen',
+            thumbnailDataUrl: s.thumbnail.isEmpty() ? '' : s.thumbnail.toDataURL(),
+          };
+        });
+
+      const windowsList = sources
         .filter((s) => {
+          if (!s.id.startsWith('window:')) return false;
           const name = String(s.name || '').trim();
           if (!name) return false;
           if (ownTitle && name === ownTitle) return false;
@@ -1168,20 +1188,53 @@ function registerIpcHandlers() {
         .map((s) => ({
           id: s.id,
           name: String(s.name || '').trim().slice(0, 120),
+          kind: 'window',
           thumbnailDataUrl: s.thumbnail.isEmpty() ? '' : s.thumbnail.toDataURL(),
-        }));
+        }))
+        .sort((a, b) => {
+          const re = /arcane\s*world|lineage|l2/i;
+          const aMatch = re.test(a.name) ? 0 : 1;
+          const bMatch = re.test(b.name) ? 0 : 1;
+          return aMatch - bMatch;
+        });
+
+      return [...windowsList, ...screens];
     } catch {
       return [];
     }
   });
 
-  ipcMain.handle('aden:capture-window-frame', async (_event, sourceId) => {
+  ipcMain.handle('aden:capture-window-frame', async (_event, payload) => {
+    const sourceId = typeof payload === 'string' ? payload : payload?.sourceId;
+    const hideSelf =
+      typeof payload === 'object' && payload !== null
+        ? Boolean(payload.hideSelf)
+        : String(sourceId || '').startsWith('screen:');
+
     if (typeof sourceId !== 'string' || !sourceId.trim()) {
-      return { ok: false, error: 'Окно игры не выбрано.' };
+      return { ok: false, error: 'Источник захвата не выбран.' };
     }
+
+    const canToggleOpacity =
+      hideSelf &&
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      mainWindow.isVisible();
+    let prevOpacity = 1;
+
     try {
+      if (canToggleOpacity) {
+        try {
+          prevOpacity = mainWindow.getOpacity();
+          mainWindow.setOpacity(0);
+          await new Promise((resolve) => setTimeout(resolve, 140));
+        } catch {
+          // Ignore opacity fallback issues on unsupported platforms
+        }
+      }
+
       const sources = await desktopCapturer.getSources({
-        types: ['window'],
+        types: ['screen', 'window'],
         thumbnailSize: { width: 2560, height: 1440 },
         fetchWindowIcons: false,
       });
@@ -1189,7 +1242,7 @@ function registerIpcHandlers() {
       if (!match) {
         return {
           ok: false,
-          error: 'Выбранное окно не найдено. Проверьте, что игра запущена, и выберите окно заново.',
+          error: 'Выбранный источник не найден. Нажмите «Обновить окна» и выберите снова.',
         };
       }
       if (match.thumbnail.isEmpty()) {
@@ -1205,18 +1258,29 @@ function registerIpcHandlers() {
           error: 'Окно игры слишком мало или свёрнуто.',
         };
       }
+      const isScreen = match.id.startsWith('screen:');
       return {
         ok: true,
         dataUrl: match.thumbnail.toDataURL(),
         width: size.width,
         height: size.height,
-        windowName: String(match.name || '').trim(),
+        windowName: isScreen
+          ? `Весь экран: ${String(match.name || '').trim()}`
+          : String(match.name || '').trim(),
       };
     } catch {
       return {
         ok: false,
-        error: 'Ошибка захвата окна. Попробуйте переключиться в режим «В окне» или «Без рамки».',
+        error: 'Ошибка захвата. Попробуйте выбрать «Весь экран» из списка источников.',
       };
+    } finally {
+      if (canToggleOpacity && mainWindow && !mainWindow.isDestroyed()) {
+        try {
+          mainWindow.setOpacity(prevOpacity);
+        } catch {
+          // Ignore restore errors
+        }
+      }
     }
   });
 }

@@ -136,8 +136,11 @@ export function FarmReportView({
           const matched = list.find((w) => w.name === config.sourceName);
           if (matched) return matched.id;
         }
-        const l2Guess = list.find((w) => /lineage|l2|arcaneworld/i.test(w.name));
-        return l2Guess?.id ?? list[0]?.id ?? '';
+        const l2Guess = list.find((w) =>
+          w.kind !== 'screen' && /arcane\s*world|lineage|l2/i.test(w.name),
+        );
+        const firstScreen = list.find((w) => w.kind === 'screen' || w.id.startsWith('screen:'));
+        return l2Guess?.id ?? firstScreen?.id ?? list[0]?.id ?? '';
       });
     } catch {
       setErrorMsg('Не удалось получить список открытых окон.');
@@ -168,7 +171,11 @@ export function FarmReportView({
     setCapturingFrame(true);
     setErrorMsg(null);
     try {
-      const res = await bridge.captureWindowFrame(selectedSourceId);
+      const isScreen = selectedSourceId.startsWith('screen:');
+      const res = await bridge.captureWindowFrame({
+        sourceId: selectedSourceId,
+        hideSelf: isScreen,
+      });
       if (!res.ok || !res.dataUrl) {
         setErrorMsg(res.error || 'Не удалось захватить кадр окна игры.');
         return null;
@@ -563,27 +570,46 @@ export function FarmReportView({
 
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto] gap-3 items-center">
           <div className="flex flex-col sm:flex-row sm:items-center gap-3 min-w-0">
-            <select
-              value={selectedSourceId}
-              onChange={(e) => {
-                const id = e.target.value;
-                setSelectedSourceId(id);
-                const found = windows.find((w) => w.id === id);
-                if (found) onUpdateConfig({ sourceName: found.name });
-              }}
-              className="flex-1 min-w-0 px-3 py-2 text-xs bg-[#0C0F14] border border-[#283344] rounded-md text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
-              aria-label="Окно игры"
-            >
-              {windows.length === 0 ? (
-                <option value="">Нет доступных окон — нажмите «Обновить окна»</option>
-              ) : (
-                windows.map((win) => (
-                  <option key={win.id} value={win.id}>
-                    {win.name}
-                  </option>
-                ))
-              )}
-            </select>
+              <select
+                value={selectedSourceId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setSelectedSourceId(id);
+                  const found = windows.find((w) => w.id === id);
+                  if (found) onUpdateConfig({ sourceName: found.name });
+                }}
+                className="flex-1 min-w-0 px-3 py-2 text-xs bg-[#0C0F14] border border-[#283344] rounded-md text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
+                aria-label="Источник захвата"
+              >
+                {windows.length === 0 ? (
+                  <option value="">Нет доступных источников — нажмите «Обновить окна»</option>
+                ) : (
+                  <>
+                    {windows.some((w) => w.kind === 'screen' || w.id.startsWith('screen:')) && (
+                      <optgroup label="Весь экран (если игры нет в списке окон)">
+                        {windows
+                          .filter((w) => w.kind === 'screen' || w.id.startsWith('screen:'))
+                          .map((win) => (
+                            <option key={win.id} value={win.id}>
+                              {win.name}
+                            </option>
+                          ))}
+                      </optgroup>
+                    )}
+                    {windows.some((w) => w.kind !== 'screen' && !w.id.startsWith('screen:')) && (
+                      <optgroup label="Окна приложений">
+                        {windows
+                          .filter((w) => w.kind !== 'screen' && !w.id.startsWith('screen:'))
+                          .map((win) => (
+                            <option key={win.id} value={win.id}>
+                              {win.name}
+                            </option>
+                          ))}
+                      </optgroup>
+                    )}
+                  </>
+                )}
+              </select>
 
             <div className="flex items-center gap-2 text-xs shrink-0">
               <span
@@ -615,6 +641,12 @@ export function FarmReportView({
             />
           )}
         </div>
+
+        {selectedSourceId.startsWith('screen:') && (
+          <p className="text-[11px] text-[#8C98AB]">
+            Выбран захват всего экрана: если окно игры не отображается в списке окон (особенность DirectX / античита), на момент снимка «Хронометр Адена» на долю секунды становится прозрачным, чтобы не перекрывать «Игровой отчет».
+          </p>
+        )}
 
         {errorMsg && (
           <div className="px-3.5 py-2.5 text-xs bg-[#2B171A] border border-[#5B252B] text-[#FCA5A5] rounded-md">
