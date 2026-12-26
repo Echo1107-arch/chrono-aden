@@ -114,6 +114,22 @@ export function FarmReportView({
   const livePollInFlightRef = useRef(false);
   const finishedAlertPlayedRef = useRef(false);
   const activeStartRef = useRef<number | null>(null);
+  const accumulatedElapsedMsRef = useRef<number>(0);
+  const runSegmentStartMsRef = useRef<number | null>(null);
+  const sessionTargetDurationSecRef = useRef<number>(Math.max(1, config.defaultDurationMin || 60) * 60);
+  const onNotifyRef = useRef(onNotify);
+  const onPlayFinishSoundRef = useRef(onPlayFinishSound);
+  const readSnapshotRef = useRef<
+    ((target: 'start' | 'end' | 'append-items', quiet?: boolean) => Promise<FarmReportSnapshot | null>) | null
+  >(null);
+
+  useEffect(() => {
+    onNotifyRef.current = onNotify;
+  }, [onNotify]);
+
+  useEffect(() => {
+    onPlayFinishSoundRef.current = onPlayFinishSound;
+  }, [onPlayFinishSound]);
 
   // Release OCR WASM worker memory on unmount
   useEffect(() => {
@@ -338,7 +354,11 @@ export function FarmReportView({
     [captureCurrentFrame, config.itemsRect, config.mode, config.reportRect, endSnap, onNotify, sessionState],
   );
 
-  // Session countdown timer loop
+  useEffect(() => {
+    readSnapshotRef.current = readSnapshotFromWindow;
+  }, [readSnapshotFromWindow]);
+
+  // Session countdown timer loop driven by wall-clock timestamps so parent 1s ticks never reset it
   useEffect(() => {
     if (sessionState !== 'running') {
       if (tickRef.current !== null) {
@@ -348,25 +368,43 @@ export function FarmReportView({
       return;
     }
 
-    tickRef.current = window.setInterval(() => {
-      setElapsedSec((prev) => prev + 1);
-      setRemainingSec((prev) => {
-        if (prev <= 1) {
-          if (!finishedAlertPlayedRef.current) {
-            finishedAlertPlayedRef.current = true;
-            onPlayFinishSound();
-            onNotify(
-              'Фарм-сессия завершена',
-              'Время истекло — откройте «Игровой отчет» и снимите финиш.',
-              'expired',
-            );
-          }
-          setSessionState('finished');
-          return 0;
+    if (runSegmentStartMsRef.current === null) {
+      runSegmentStartMsRef.current = Date.now();
+    }
+
+    const syncClock = () => {
+      const segStart = runSegmentStartMsRef.current;
+      const totalElapsedMs =
+        accumulatedElapsedMsRef.current + (segStart !== null ? Math.max(0, Date.now() - segStart) : 0);
+      const nextElapsed = Math.floor(totalElapsedMs / 1000);
+      const targetSec = Math.max(1, sessionTargetDurationSecRef.current);
+      const nextRemaining = Math.max(0, targetSec - nextElapsed);
+
+      setElapsedSec((prev) => (prev === nextElapsed ? prev : nextElapsed));
+      setRemainingSec((prev) => (prev === nextRemaining ? prev : nextRemaining));
+
+      if (nextRemaining <= 0) {
+        accumulatedElapsedMsRef.current = targetSec * 1000;
+        runSegmentStartMsRef.current = null;
+        if (tickRef.current !== null) {
+          window.clearInterval(tickRef.current);
+          tickRef.current = null;
         }
-        return prev - 1;
-      });
-    }, 1000);
+        if (!finishedAlertPlayedRef.current) {
+          finishedAlertPlayedRef.current = true;
+          onPlayFinishSoundRef.current();
+          onNotifyRef.current(
+            'Фарм-сессия завершена',
+            'Время истекло — откройте «Игровой отчет» и снимите финиш.',
+            'expired',
+          );
+        }
+        setSessionState('finished');
+      }
+    };
+
+    syncClock();
+    tickRef.current = window.setInterval(syncClock, 250);
 
     return () => {
       if (tickRef.current !== null) {
@@ -374,24 +412,26 @@ export function FarmReportView({
         tickRef.current = null;
       }
     };
-  }, [onNotify, onPlayFinishSound, sessionState]);
+  }, [sessionState]);
+
+  const hasCaptureZones = Boolean(config.reportRect || config.itemsRect);
 
   // Live polling loop when mode === 'live' and sessionState === 'running'
   useEffect(() => {
     if (config.mode !== 'live' || sessionState !== 'running') return;
-    if (!selectedSourceId || (!config.reportRect && !config.itemsRect)) return;
+    if (!selectedSourceId || !hasCaptureZones) return;
 
     const intervalMs = config.liveIntervalSec * 1000;
     const id = window.setInterval(() => {
-      if (livePollInFlightRef.current) return;
+      if (livePollInFlightRef.current || !readSnapshotRef.current) return;
       livePollInFlightRef.current = true;
-      void readSnapshotFromWindow('end', true).finally(() => {
+      void readSnapshotRef.current('end', true).finally(() => {
         livePollInFlightRef.current = false;
       });
     }, intervalMs);
 
     return () => window.clearInterval(id);
-  }, [config.itemsRect, config.liveIntervalSec, config.mode, config.reportRect, readSnapshotFromWindow, selectedSourceId, sessionState]);
+  }, [config.liveIntervalSec, config.mode, hasCaptureZones, selectedSourceId, sessionState]);
 
   const handleStartSession = async () => {
     setErrorMsg(null);
@@ -401,6 +441,9 @@ export function FarmReportView({
     onUpdateConfig({ defaultDurationMin: safeMin });
 
     const now = Date.now();
+    sessionTargetDurationSecRef.current = safeMin * 60;
+    accumulatedElapsedMsRef.current = 0;
+    runSegmentStartMsRef.current = null;
     setSessionStartedAtMs(now);
     activeStartRef.current = now;
     setElapsedSec(0);
@@ -412,15 +455,36 @@ export function FarmReportView({
       await readSnapshotFromWindow('start', false);
     }
 
+    runSegmentStartMsRef.current = Date.now();
+    setSessionState('running');
+  };
+
+  const handlePauseSession = () => {
+    if (runSegmentStartMsRef.current !== null) {
+      accumulatedElapsedMsRef.current += Math.max(0, Date.now() - runSegmentStartMsRef.current);
+      runSegmentStartMsRef.current = null;
+    }
+    const nextElapsed = Math.floor(accumulatedElapsedMsRef.current / 1000);
+    setElapsedSec(nextElapsed);
+    setRemainingSec(Math.max(0, sessionTargetDurationSecRef.current - nextElapsed));
+    setSessionState('paused');
+  };
+
+  const handleResumeSession = () => {
+    runSegmentStartMsRef.current = Date.now();
     setSessionState('running');
   };
 
   const handleResetSession = () => {
+    const targetSec = Math.max(1, Math.round(durationMin)) * 60;
+    sessionTargetDurationSecRef.current = targetSec;
+    accumulatedElapsedMsRef.current = 0;
+    runSegmentStartMsRef.current = null;
     setSessionState('idle');
     setSessionStartedAtMs(null);
     activeStartRef.current = null;
     setElapsedSec(0);
-    setRemainingSec(Math.max(1, durationMin) * 60);
+    setRemainingSec(targetSec);
     setPollCount(0);
     setLastPollAtMs(null);
     setStartSnap(null);
@@ -464,6 +528,8 @@ export function FarmReportView({
       `${formatFarmNumber(record.exp)} опыта · ${formatFarmNumber(record.adena)} аден`,
       'info',
     );
+    accumulatedElapsedMsRef.current = 0;
+    runSegmentStartMsRef.current = null;
     setSessionState('idle');
     setSessionStartedAtMs(null);
     activeStartRef.current = null;
@@ -731,7 +797,9 @@ export function FarmReportView({
                     disabled={sessionState === 'running'}
                     onClick={() => {
                       setDurationMin(min);
-                      setRemainingSec(min * 60);
+                      sessionTargetDurationSecRef.current = min * 60;
+                      const elapsed = Math.floor(accumulatedElapsedMsRef.current / 1000);
+                      setRemainingSec(sessionState === 'paused' ? Math.max(0, min * 60 - elapsed) : min * 60);
                     }}
                     className={`px-2.5 py-1.5 text-xs rounded border transition-colors disabled:opacity-50 ${
                       durationMin === min
@@ -753,7 +821,9 @@ export function FarmReportView({
                     onChange={(e) => {
                       const val = Math.max(1, Math.min(720, Number(e.target.value) || 1));
                       setDurationMin(val);
-                      setRemainingSec(val * 60);
+                      sessionTargetDurationSecRef.current = val * 60;
+                      const elapsed = Math.floor(accumulatedElapsedMsRef.current / 1000);
+                      setRemainingSec(sessionState === 'paused' ? Math.max(0, val * 60 - elapsed) : val * 60);
                     }}
                     className="w-16 px-2 py-1.5 text-xs font-mono tabular-nums bg-[#0C0F14] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A] disabled:opacity-50"
                     aria-label="Свой интервал замера в минутах"
@@ -834,7 +904,7 @@ export function FarmReportView({
             {sessionState === 'running' && (
               <button
                 type="button"
-                onClick={() => setSessionState('paused')}
+                onClick={handlePauseSession}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#1F2734] hover:bg-[#2A3446] border border-[#D4A14A]/50 text-[#E6B862] rounded-md transition-colors"
               >
                 <Pause className="w-3.5 h-3.5" />
@@ -844,7 +914,7 @@ export function FarmReportView({
             {sessionState === 'paused' && (
               <button
                 type="button"
-                onClick={() => setSessionState('running')}
+                onClick={handleResumeSession}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#D4A14A] hover:bg-[#E2B361] text-[#111317] rounded-md transition-colors"
               >
                 <Play className="w-3.5 h-3.5" />
