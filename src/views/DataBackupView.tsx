@@ -452,18 +452,6 @@ export function DataBackupView({
                     </span>
                   </button>
                 )}
-
-                {updateState?.status !== 'available' &&
-                  updateState?.status !== 'downloading' && (
-                    <button
-                      type="button"
-                      onClick={handleOpenReleasePage}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#0C0F14] hover:bg-[#1A212C] border border-[#232C3A] text-[#CBD5E1] rounded-md transition-colors whitespace-nowrap"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Страница релиза</span>
-                    </button>
-                  )}
               </div>
             </div>
 
