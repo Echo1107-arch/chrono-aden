@@ -41,7 +41,7 @@ import type {
   ServerProfile,
 } from '../types';
 
-export const APP_CLOUD_VERSION = '1.4.0-beta.11';
+export const APP_CLOUD_VERSION = '1.4.0';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId || '';
 const LOCAL_DEVICE_CONFIG_KEY = 'aden_cloud_device_v1';
 const PAIRING_CODE_PREFIX = 'ADEN-AUTH-1.';
