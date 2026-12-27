@@ -12,9 +12,11 @@ import {
 import {
   getPushEnvironmentInfo,
   type PushEnvironmentInfo,
+  refreshPushEnvironmentInfo,
   requestPushPermission,
   sendPushNotification,
 } from '../../lib/pushNotifications';
+import { APP_CLOUD_VERSION } from '../../lib/cloudSync';
 import { getLocalTimezoneLabel, SERVER_TIMEZONES } from '../../lib/schedule';
 import { PWAInstallButton } from '../PWAInstallButton';
 
@@ -57,6 +59,13 @@ export function MobilePushSheet({
     if (open) {
       setPushInfo(getPushEnvironmentInfo());
       setTestStatus(null);
+      let active = true;
+      void refreshPushEnvironmentInfo().then((info) => {
+        if (active) setPushInfo(info);
+      });
+      return () => {
+        active = false;
+      };
     }
   }, [open]);
 
@@ -71,7 +80,8 @@ export function MobilePushSheet({
     setTestStatus(null);
     try {
       const perm = await requestPushPermission();
-      setPushInfo(getPushEnvironmentInfo());
+      const refreshed = await refreshPushEnvironmentInfo();
+      setPushInfo(refreshed);
       if (perm === 'granted') {
         onSetBrowserNotifications(true);
         const sent = await sendPushNotification({
@@ -87,7 +97,9 @@ export function MobilePushSheet({
       } else if (perm === 'denied') {
         onSetBrowserNotifications(false);
         setTestStatus(
-          'Доступ заблокирован браузером. Разрешите уведомления в настройках сайта.',
+          refreshed.isNativeApp
+            ? 'Доступ запрещён системой. Откройте настройки Android → Приложения → Хронометр Адена → Уведомления.'
+            : 'Доступ заблокирован браузером. Разрешите уведомления в настройках сайта.',
         );
       }
     } finally {
@@ -106,8 +118,10 @@ export function MobilePushSheet({
       });
       setTestStatus(
         ok
-          ? 'Тестовое Push-уведомление отправлено.'
-          : 'Не удалось показать уведомление. Проверьте разрешение браузера.',
+          ? 'Тестовое уведомление отправлено.'
+          : pushInfo.isNativeApp
+            ? 'Не удалось показать уведомление. Проверьте разрешение в настройках Android.'
+            : 'Не удалось показать уведомление. Проверьте разрешение браузера.',
       );
     } finally {
       setBusy(false);
@@ -158,7 +172,9 @@ export function MobilePushSheet({
                   {pushActive
                     ? 'Push-уведомления активны'
                     : isDenied
-                      ? 'Push заблокированы в браузере'
+                      ? pushInfo.isNativeApp
+                        ? 'Уведомления отключены в Android'
+                        : 'Push заблокированы в браузере'
                       : pushInfo.needsIOSInstall
                         ? 'Для Push на iPhone установите PWA'
                         : 'Push-уведомления выключены'}
@@ -167,8 +183,12 @@ export function MobilePushSheet({
                   {pushInfo.needsIOSInstall
                     ? 'В iOS Safari нажмите «Поделиться» → «На экран «Домой»», затем откройте приложение с экрана и включите Push.'
                     : isDenied
-                      ? 'Откройте настройки браузера для этого сайта и разрешите отправку уведомлений.'
-                      : 'Системные уведомления телефона срабатывают на таймеры, события и нехватку зарядов с ПК.'}
+                      ? pushInfo.isNativeApp
+                        ? 'Откройте настройки телефона → Приложения → Хронометр Адена → Уведомления и включите доступ.'
+                        : 'Откройте настройки браузера для этого сайта и разрешите отправку уведомлений.'
+                      : pushInfo.isNativeApp
+                        ? 'Системные уведомления Android срабатывают на таймеры даже при заблокированном экране, а также на заряды с ПК.'
+                        : 'Системные уведомления телефона срабатывают на таймеры, события и нехватку зарядов с ПК.'}
                 </p>
               </div>
               {pushActive ? (
@@ -274,13 +294,19 @@ export function MobilePushSheet({
             </select>
           </div>
 
-          {/* Install PWA on phone */}
-          <div className="pt-1">
-            <PWAInstallButton variant="card" />
-          </div>
+          {/* Install PWA on phone (web only) */}
+          {!pushInfo.isNativeApp && (
+            <div className="pt-1">
+              <PWAInstallButton variant="card" />
+            </div>
+          )}
 
           {/* Utility links */}
-          <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#222B3A]">
+          <div
+            className={`grid gap-2 pt-2 border-t border-[#222B3A] ${
+              pushInfo.isNativeApp ? 'grid-cols-1' : 'grid-cols-2'
+            }`}
+          >
             <button
               type="button"
               onClick={() => {
@@ -292,18 +318,26 @@ export function MobilePushSheet({
               <HelpCircle className="w-4 h-4 text-[#D4A14A]" />
               <span>Помощь</span>
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onSwitchToDesktopView();
-              }}
-              className="min-h-[44px] px-3 text-xs font-medium bg-[#161C27] border border-[#242F40] text-[#CBD5E1] rounded-xl inline-flex items-center justify-center gap-1.5"
-            >
-              <Monitor className="w-4 h-4 text-[#9BA6B8]" />
-              <span>Полная версия</span>
-            </button>
+            {!pushInfo.isNativeApp && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onSwitchToDesktopView();
+                }}
+                className="min-h-[44px] px-3 text-xs font-medium bg-[#161C27] border border-[#242F40] text-[#CBD5E1] rounded-xl inline-flex items-center justify-center gap-1.5"
+              >
+                <Monitor className="w-4 h-4 text-[#9BA6B8]" />
+                <span>Полная версия</span>
+              </button>
+            )}
           </div>
+
+          {pushInfo.isNativeApp && (
+            <p className="text-center text-[11px] font-mono text-[#697588]">
+              Android-приложение · v{APP_CLOUD_VERSION}
+            </p>
+          )}
         </div>
       </div>
     </div>

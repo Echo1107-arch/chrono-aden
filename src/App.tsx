@@ -35,10 +35,14 @@ import { useCloudTrackerSync } from './hooks/useCloudTrackerSync';
 import { useMobileMode } from './hooks/useMobileMode';
 import { useMultiWindowTracker } from './hooks/useMultiWindowTracker';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { App as CapApp } from '@capacitor/app';
 import {
+  initNativeAndroidChrome,
+  isNativeMobileApp,
   loadCloudPushAlertsEnabled,
   saveCloudPushAlertsEnabled,
   sendPushNotification,
+  syncNativeTimerNotifications,
 } from './lib/pushNotifications';
 import {
   clearAllCustomSounds,
@@ -1104,6 +1108,75 @@ export default function App() {
     .map((tpl) =>
       activeHiddenSet.has(tpl.id) || tpl.hidden ? { ...tpl, hidden: true } : tpl,
     );
+
+  // Initialize native Android status bar, notification channel, and hardware back button
+  const nativeModalStateRef = useRef({
+    timerModalOpen,
+    charModalOpen,
+    groupModalOpen,
+    helpOpen,
+  });
+  nativeModalStateRef.current = {
+    timerModalOpen,
+    charModalOpen,
+    groupModalOpen,
+    helpOpen,
+  };
+
+  useEffect(() => {
+    if (!isNativeMobileApp()) return;
+    void initNativeAndroidChrome();
+
+    let disposed = false;
+    let removeBackListener: (() => Promise<void>) | null = null;
+    void CapApp.addListener('backButton', () => {
+      const m = nativeModalStateRef.current;
+      if (m.timerModalOpen) {
+        setTimerModalOpen(false);
+        return;
+      }
+      if (m.charModalOpen) {
+        setCharModalOpen(false);
+        return;
+      }
+      if (m.groupModalOpen) {
+        setGroupModalOpen(false);
+        return;
+      }
+      if (m.helpOpen) {
+        setHelpOpen(false);
+        return;
+      }
+      void CapApp.minimizeApp();
+    }).then((handle) => {
+      if (disposed) {
+        void handle.remove();
+      } else {
+        removeBackListener = () => handle.remove();
+      }
+    });
+
+    return () => {
+      disposed = true;
+      void removeBackListener?.();
+    };
+  }, []);
+
+  // Keep native Android OS notification schedule synchronized with active timers
+  useEffect(() => {
+    if (!isNativeMobileApp()) return;
+    void syncNativeTimerNotifications(
+      activeTimers,
+      activeCharacters,
+      activeServer.name,
+      data.settings.browserNotifications,
+    );
+  }, [
+    activeTimers,
+    activeCharacters,
+    activeServer.name,
+    data.settings.browserNotifications,
+  ]);
 
   const handleImportCloudReport = useCallback(
     (report: SyncedTrackerReportRecord) => {

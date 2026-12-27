@@ -24,6 +24,7 @@ import {
 import { COIN_SHORT_LABELS } from '../../constants';
 import type { CloudTrackerSyncApi } from '../../hooks/useCloudTrackerSync';
 import type { SyncedTrackerReportRecord } from '../../lib/cloudSync';
+import { isNativeMobileApp } from '../../lib/pushNotifications';
 import { formatCompactNumber, formatFullNumber } from '../../lib/tracker';
 import type { Character, CharacterGroup } from '../../types';
 
@@ -473,24 +474,32 @@ export function MobileCloudMonitorTab({
             )}
           </form>
 
-          <div className="relative py-1">
-            <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-[#222B3A]" />
-            </div>
-            <div className="relative flex justify-center">
-              <span className="bg-[#131820] px-3 text-[11px] text-[#7E8B9E]">или</span>
-            </div>
-          </div>
+          {isNativeMobileApp() ? (
+            <p className="text-[11px] text-[#7E8B9E] leading-relaxed text-center pt-1">
+              Используйте Email и пароль от того же аккаунта, в который выполнен вход на ПК в разделе «Облако (ПК)».
+            </p>
+          ) : (
+            <>
+              <div className="relative py-1">
+                <div className="absolute inset-0 flex items-center">
+                  <div className="w-full border-t border-[#222B3A]" />
+                </div>
+                <div className="relative flex justify-center">
+                  <span className="bg-[#131820] px-3 text-[11px] text-[#7E8B9E]">или</span>
+                </div>
+              </div>
 
-          <button
-            type="button"
-            disabled={cloud.authBusy || !isOnline}
-            onClick={() => void handleGoogleSignIn()}
-            className="w-full min-h-[46px] text-sm font-medium bg-[#1A212D] active:bg-[#232D3E] border border-[#2A3547] text-[#F1F5F9] rounded-xl transition-colors flex items-center justify-center gap-2"
-          >
-            <Sparkles className="w-4 h-4 text-[#D4A14A]" />
-            <span>Войти через Google</span>
-          </button>
+              <button
+                type="button"
+                disabled={cloud.authBusy || !isOnline}
+                onClick={() => void handleGoogleSignIn()}
+                className="w-full min-h-[46px] text-sm font-medium bg-[#1A212D] active:bg-[#232D3E] border border-[#2A3547] text-[#F1F5F9] rounded-xl transition-colors flex items-center justify-center gap-2"
+              >
+                <Sparkles className="w-4 h-4 text-[#D4A14A]" />
+                <span>Войти через Google</span>
+              </button>
+            </>
+          )}
         </section>
       </div>
     );

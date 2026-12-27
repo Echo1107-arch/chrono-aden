@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   CalendarClock,
@@ -11,7 +11,11 @@ import {
 import type { CloudTrackerSyncApi } from '../../hooks/useCloudTrackerSync';
 import type { SyncedTrackerReportRecord } from '../../lib/cloudSync';
 import type { BoostThresholds } from '../../lib/format';
-import { getPushEnvironmentInfo } from '../../lib/pushNotifications';
+import {
+  getPushEnvironmentInfo,
+  type PushEnvironmentInfo,
+  refreshPushEnvironmentInfo,
+} from '../../lib/pushNotifications';
 import type {
   ActiveView,
   Character,
@@ -115,8 +119,21 @@ export function MobileAppShell({
 }: MobileAppShellProps) {
   const [tab, setTab] = useState<MobileTabId>('events');
   const [pushSheetOpen, setPushSheetOpen] = useState(false);
+  const [pushInfo, setPushInfo] = useState<PushEnvironmentInfo>(() =>
+    getPushEnvironmentInfo(),
+  );
 
-  const pushInfo = useMemo(() => getPushEnvironmentInfo(), [pushSheetOpen, browserNotificationsEnabled]);
+  useEffect(() => {
+    let active = true;
+    setPushInfo(getPushEnvironmentInfo());
+    void refreshPushEnvironmentInfo().then((info) => {
+      if (active) setPushInfo(info);
+    });
+    return () => {
+      active = false;
+    };
+  }, [pushSheetOpen, browserNotificationsEnabled]);
+
   const pushActive = browserNotificationsEnabled && pushInfo.permission === 'granted';
   const cloudPushActive = pushActive && cloudPushEnabled;
 

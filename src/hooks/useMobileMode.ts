@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { isNativeMobileApp } from '../lib/pushNotifications';
 import { isDesktopApp } from '../lib/storage';
 
 const VIEW_MODE_PREF_KEY = 'aden_view_mode_pref_v1';
@@ -28,9 +29,10 @@ function readInitialModePref(): AppViewModePref {
 
 export function useMobileMode() {
   const desktopElectron = isDesktopApp();
+  const nativeMobile = isNativeMobileApp();
   const [isSmallViewport, setIsSmallViewport] = useState<boolean>(() => detectSmallViewport());
   const [modePref, setModePref] = useState<AppViewModePref>(() =>
-    desktopElectron ? 'desktop' : readInitialModePref(),
+    nativeMobile ? 'mobile' : desktopElectron ? 'desktop' : readInitialModePref(),
   );
 
   useEffect(() => {
@@ -44,7 +46,7 @@ export function useMobileMode() {
 
   const setViewMode = useCallback(
     (next: AppViewModePref) => {
-      if (desktopElectron) return;
+      if (desktopElectron || nativeMobile) return;
       setModePref(next);
       try {
         window.localStorage.setItem(VIEW_MODE_PREF_KEY, next);
@@ -52,15 +54,17 @@ export function useMobileMode() {
         // Ignore storage errors
       }
     },
-    [desktopElectron],
+    [desktopElectron, nativeMobile],
   );
 
   const isMobileMode =
-    !desktopElectron &&
-    (modePref === 'mobile' || (modePref === 'auto' && isSmallViewport));
+    nativeMobile ||
+    (!desktopElectron &&
+      (modePref === 'mobile' || (modePref === 'auto' && isSmallViewport)));
 
   return {
     isMobileMode,
+    isNativeMobile: nativeMobile,
     isSmallViewport,
     modePref,
     setViewMode,
