@@ -13,6 +13,7 @@ import {
   Plus,
   Server,
   SlidersHorizontal,
+  Smartphone,
   TrendingUp,
   Users,
   Volume2,
@@ -22,6 +23,7 @@ import {
 import { CharacterGroupModal } from './components/CharacterGroupModal';
 import { CharacterModal } from './components/CharacterModal';
 import { CloudErrorBoundary } from './components/CloudErrorBoundary';
+import { MobileAppShell } from './components/mobile/MobileAppShell';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { type NewServerPreset, ServerModal } from './components/ServerModal';
 import { TabHelpModal } from './components/TabHelpModal';
@@ -30,8 +32,14 @@ import { TimerModal } from './components/TimerModal';
 import { type ActiveToast, ToastStack } from './components/ToastStack';
 import { ARCANEWORLD_EVENT_TEMPLATES, EVENT_TEMPLATES } from './constants';
 import { useCloudTrackerSync } from './hooks/useCloudTrackerSync';
+import { useMobileMode } from './hooks/useMobileMode';
 import { useMultiWindowTracker } from './hooks/useMultiWindowTracker';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import {
+  loadCloudPushAlertsEnabled,
+  saveCloudPushAlertsEnabled,
+  sendPushNotification,
+} from './lib/pushNotifications';
 import {
   clearAllCustomSounds,
   deleteCustomSound,
@@ -159,7 +167,16 @@ export default function App() {
   const [customSounds, setCustomSounds] = useState<CustomAudioMeta[]>([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [cloudPushEnabled, setCloudPushEnabled] = useState<boolean>(() =>
+    loadCloudPushAlertsEnabled(),
+  );
+  const { isMobileMode, setViewMode } = useMobileMode();
   const isOnline = useOnlineStatus();
+
+  const handleSetCloudPushEnabled = useCallback((enabled: boolean) => {
+    setCloudPushEnabled(enabled);
+    saveCloudPushAlertsEnabled(enabled);
+  }, []);
 
   const handleUpdateCharacterTracker = useCallback(
     (charId: string, tracker: CharacterTrackerState, level?: number) => {
@@ -462,6 +479,73 @@ export default function App() {
     handleSyncCloudCharacters,
   );
 
+  // Track last sent cloud shot-alert push timestamps to avoid spam
+  const cloudShotPushSentRef = useRef<Map<string, number>>(new Map());
+  const prevCloudShotOkRef = useRef<Map<string, { soul: boolean; spirit: boolean }>>(
+    new Map(),
+  );
+
+  useEffect(() => {
+    if (!cloudSync.user || !cloudPushEnabled || !data.settings.browserNotifications) return;
+    const now = Date.now();
+    const COOLDOWN_MS = 10 * 60 * 1000;
+
+    for (const rep of cloudSync.reports) {
+      // Only push alerts from other devices (e.g. desktop PCs reporting to this phone)
+      if (rep.deviceId === cloudSync.deviceConfig.deviceId) continue;
+      if (!rep.pollingActive) continue;
+      const freshnessMs = now - (rep.sourceUpdatedAtMs || rep.updatedAtMs || 0);
+      if (freshnessMs > 4 * 60 * 1000) continue;
+
+      const prevState = prevCloudShotOkRef.current.get(rep.id);
+      const needsSoul = rep.combatType === 'physical' || rep.combatType === 'hybrid';
+      const needsSpirit = rep.combatType === 'magic' || rep.combatType === 'hybrid';
+
+      const soulMissingNow = needsSoul && !rep.soulshotsPresent;
+      const spiritMissingNow = needsSpirit && !rep.spiritshotsPresent;
+
+      // Fire when transitioning from present -> missing OR first live alert if cooldown allows
+      if (soulMissingNow && (!prevState || prevState.soul)) {
+        const key = `${rep.id}:soul`;
+        const lastSent = cloudShotPushSentRef.current.get(key) ?? 0;
+        if (now - lastSent > COOLDOWN_MS) {
+          cloudShotPushSentRef.current.set(key, now);
+          void sendPushNotification({
+            title: `Нет Зарядов Души — ${rep.characterName}`,
+            body: `${rep.serverName} · ${rep.deviceName}`,
+            tag: `cloud-soul-${rep.characterId}`,
+            urgent: true,
+          });
+        }
+      }
+
+      if (spiritMissingNow && (!prevState || prevState.spirit)) {
+        const key = `${rep.id}:spirit`;
+        const lastSent = cloudShotPushSentRef.current.get(key) ?? 0;
+        if (now - lastSent > COOLDOWN_MS) {
+          cloudShotPushSentRef.current.set(key, now);
+          void sendPushNotification({
+            title: `Нет Зарядов Духа — ${rep.characterName}`,
+            body: `${rep.serverName} · ${rep.deviceName}`,
+            tag: `cloud-spirit-${rep.characterId}`,
+            urgent: true,
+          });
+        }
+      }
+
+      prevCloudShotOkRef.current.set(rep.id, {
+        soul: rep.soulshotsPresent,
+        spirit: rep.spiritshotsPresent,
+      });
+    }
+  }, [
+    cloudSync.user,
+    cloudSync.reports,
+    cloudSync.deviceConfig.deviceId,
+    cloudPushEnabled,
+    data.settings.browserNotifications,
+  ]);
+
   const [timerModalOpen, setTimerModalOpen] = useState(false);
   const [editingTimer, setEditingTimer] = useState<TimerItem | null>(null);
   const [timerDraft, setTimerDraft] = useState<Partial<TimerItem> | null>(null);
@@ -752,16 +836,12 @@ export default function App() {
               soundLabel,
               triggeredAtMs: now,
             });
-            if (
-              current.settings.browserNotifications &&
-              typeof Notification !== 'undefined' &&
-              Notification.permission === 'granted'
-            ) {
-              try {
-                new Notification(timer.title, { body: subtitle });
-              } catch {
-                // Ignore notification API errors
-              }
+            if (current.settings.browserNotifications) {
+              void sendPushNotification({
+                title: timer.title,
+                body: subtitle,
+                tag: `timer-lead-${timer.id}-${leadMin}`,
+              });
             }
           }
         }
@@ -793,16 +873,13 @@ export default function App() {
               soundLabel,
               triggeredAtMs: now,
             });
-            if (
-              current.settings.browserNotifications &&
-              typeof Notification !== 'undefined' &&
-              Notification.permission === 'granted'
-            ) {
-              try {
-                new Notification(timer.title, { body: subtitle });
-              } catch {
-                // Ignore notification API errors
-              }
+            if (current.settings.browserNotifications) {
+              void sendPushNotification({
+                title: timer.title,
+                body: subtitle,
+                tag: `timer-expired-${timer.id}`,
+                urgent: true,
+              });
             }
 
             // Auto-cycle weekly schedules or recurring interval timers
@@ -894,16 +971,12 @@ export default function App() {
                 soundLabel: chSoundLabel,
                 triggeredAtMs: now,
               });
-              if (
-                current.settings.browserNotifications &&
-                typeof Notification !== 'undefined' &&
-                Notification.permission === 'granted'
-              ) {
-                try {
-                  new Notification(title, { body: subtitle });
-                } catch {
-                  // Ignore notification API errors
-                }
+              if (current.settings.browserNotifications) {
+                void sendPushNotification({
+                  title,
+                  body: subtitle,
+                  tag: `boost-lead-${ch.id}-${def.key}-${leadMin}`,
+                });
               }
             }
           }
@@ -928,16 +1001,13 @@ export default function App() {
                 soundLabel: chSoundLabel,
                 triggeredAtMs: now,
               });
-              if (
-                current.settings.browserNotifications &&
-                typeof Notification !== 'undefined' &&
-                Notification.permission === 'granted'
-              ) {
-                try {
-                  new Notification(title, { body: subtitle });
-                } catch {
-                  // Ignore notification API errors
-                }
+              if (current.settings.browserNotifications) {
+                void sendPushNotification({
+                  title,
+                  body: subtitle,
+                  tag: `boost-expired-${ch.id}-${def.key}`,
+                  urgent: true,
+                });
               }
             }
           }
@@ -2156,14 +2226,73 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0C0F14] text-[#E6E9EF] flex">
-      {/* Mobile Sidebar Backdrop */}
-      {mobileMenuOpen && (
-        <div
-          className="fixed inset-0 z-40 bg-black/70 lg:hidden"
-          onClick={() => setMobileMenuOpen(false)}
-          aria-hidden="true"
+      {isMobileMode ? (
+        <MobileAppShell
+          nowMs={nowMs}
+          isOnline={isOnline}
+          servers={data.servers}
+          activeServer={activeServer}
+          timers={activeTimers}
+          characters={activeCharacters}
+          allCharacters={data.characters}
+          groups={activeGroups}
+          allGroups={data.characterGroups ?? []}
+          displayTimezone={data.settings.displayTimezone}
+          globalMuted={data.settings.globalMuted}
+          browserNotificationsEnabled={data.settings.browserNotifications}
+          cloudPushEnabled={cloudPushEnabled}
+          boostThresholds={boostThresholds}
+          cloud={cloudSync}
+          onSelectServer={handleSelectServer}
+          onToggleMute={() =>
+            handleUpdateSettings({ globalMuted: !data.settings.globalMuted })
+          }
+          onSetBrowserNotifications={(enabled) =>
+            handleUpdateSettings({ browserNotifications: enabled })
+          }
+          onSetCloudPushEnabled={handleSetCloudPushEnabled}
+          onChangeTimezone={(tz) => handleUpdateSettings({ displayTimezone: tz })}
+          onNewTimer={() => openNewTimer()}
+          onEditTimer={openEditTimer}
+          onResetTimer={handleResetTimer}
+          onTogglePause={handleTogglePause}
+          onDeleteTimer={handleDeleteTimer}
+          onAddCharacter={() => {
+            setEditingCharacter(null);
+            setCharModalOpen(true);
+          }}
+          onEditCharacter={(ch) => {
+            setEditingCharacter(ch);
+            setCharModalOpen(true);
+          }}
+          onCreateGroup={() => {
+            setEditingGroup(null);
+            setGroupModalOpen(true);
+          }}
+          onEditGroup={(grp) => {
+            setEditingGroup(grp);
+            setGroupModalOpen(true);
+          }}
+          onImportCloudReport={handleImportCloudReport}
+          onNotify={(title, subtitle, kind = 'info') =>
+            pushToast({ timerId: '', title, subtitle, kind })
+          }
+          onSwitchToDesktopView={() => setViewMode('desktop')}
+          onOpenHelpForView={(view) => {
+            setActiveView(view);
+            setHelpOpen(true);
+          }}
         />
-      )}
+      ) : (
+        <>
+          {/* Mobile Sidebar Backdrop */}
+          {mobileMenuOpen && (
+            <div
+              className="fixed inset-0 z-40 bg-black/70 lg:hidden"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-hidden="true"
+            />
+          )}
 
       {/* Left Sidebar Rail */}
       <aside
@@ -2291,6 +2420,16 @@ export default function App() {
         </nav>
 
         <div className="p-4 border-t border-[#202836] space-y-2.5">
+          {!isDesktopApp() && (
+            <button
+              type="button"
+              onClick={() => setViewMode('mobile')}
+              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium bg-[#18202C] hover:bg-[#212B3B] border border-[#2B3749] text-[#E6E9EF] rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <Smartphone className="w-3.5 h-3.5 text-[#D4A14A]" />
+              <span>Мобильная версия</span>
+            </button>
+          )}
           <PWAInstallButton variant="sidebar" />
           {audioNeedsUnlock && (
             <button
@@ -2808,6 +2947,8 @@ export default function App() {
           )}
         </main>
       </div>
+        </>
+      )}
 
       {/* Modals */}
       <TimerModal
@@ -2878,7 +3019,11 @@ export default function App() {
       />
 
       {!isOnline && (
-        <div className="fixed bottom-4 left-4 z-40 px-3 py-1.5 text-xs font-medium bg-[#262016] border border-[#D4A14A]/50 text-[#E6B862] rounded-md shadow-lg">
+        <div
+          className={`fixed left-4 z-40 px-3 py-1.5 text-xs font-medium bg-[#262016] border border-[#D4A14A]/50 text-[#E6B862] rounded-md shadow-lg ${
+            isMobileMode ? 'bottom-20 right-4 text-center' : 'bottom-4'
+          }`}
+        >
           Автономный режим — все локальные данные доступны
         </div>
       )}
