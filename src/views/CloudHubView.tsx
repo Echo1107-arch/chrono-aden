@@ -57,6 +57,38 @@ function reportHasAlert(report: SyncedTrackerReportRecord): boolean {
   return report.consumables.some((c) => c.isLow);
 }
 
+function isBetterReport(
+  candidate: SyncedTrackerReportRecord,
+  current: SyncedTrackerReportRecord,
+): boolean {
+  if (candidate.pollingActive !== current.pollingActive) {
+    return candidate.pollingActive;
+  }
+  const candSrc = candidate.sourceUpdatedAtMs || 0;
+  const currSrc = current.sourceUpdatedAtMs || 0;
+  if (candSrc !== currSrc) return candSrc > currSrc;
+  return (candidate.updatedAtMs || 0) > (current.updatedAtMs || 0);
+}
+
+function deduplicateCloudReports(
+  reports: SyncedTrackerReportRecord[],
+): SyncedTrackerReportRecord[] {
+  const byIdentity = new Map<string, SyncedTrackerReportRecord>();
+  for (const rep of reports) {
+    const nameKey = rep.characterName.trim().toLowerCase();
+    const srvKey = rep.serverName.trim().toLowerCase();
+    const key = nameKey ? `${nameKey}::${srvKey}` : rep.characterId || rep.id;
+    const existing = byIdentity.get(key);
+    if (!existing || isBetterReport(rep, existing)) {
+      byIdentity.set(key, rep);
+    }
+  }
+  return Array.from(byIdentity.values()).sort((a, b) => {
+    if (a.pollingActive !== b.pollingActive) return a.pollingActive ? -1 : 1;
+    return (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
+  });
+}
+
 export function CloudHubView({
   nowMs,
   isOnline,
@@ -77,10 +109,18 @@ export function CloudHubView({
   const [pairingCopied, setPairingCopied] = useState(false);
   const runningDesktop = isDesktopApp();
 
+  const deduplicatedAllReports = useMemo(
+    () => deduplicateCloudReports(cloud.reports),
+    [cloud.reports],
+  );
+
   const filteredReports = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return cloud.reports.filter((rep) => {
-      if (selectedDeviceId !== 'all' && rep.deviceId !== selectedDeviceId) return false;
+    const baseList =
+      selectedDeviceId === 'all'
+        ? deduplicatedAllReports
+        : cloud.reports.filter((rep) => rep.deviceId === selectedDeviceId);
+    return baseList.filter((rep) => {
       if (onlyAlerts && !reportHasAlert(rep)) return false;
       if (q) {
         const hay = `${rep.characterName} ${rep.serverName} ${rep.deviceName} ${rep.charClass}`.toLowerCase();
@@ -88,7 +128,7 @@ export function CloudHubView({
       }
       return true;
     });
-  }, [cloud.reports, selectedDeviceId, onlyAlerts, searchQuery]);
+  }, [deduplicatedAllReports, cloud.reports, selectedDeviceId, onlyAlerts, searchQuery]);
 
   const totals = useMemo(() => {
     let adena = 0;
@@ -407,7 +447,9 @@ export function CloudHubView({
                 onChange={(e) => void cloud.toggleAutoPublish(e.target.checked)}
                 className="accent-[#D4A14A] rounded cursor-pointer"
               />
-              <span>Автоотправка трекера с этого ПК ({localCharacterCount} перс.)</span>
+              <span>
+                Автоотправка трекера с этого ПК ({cloud.publishedCharacterCount} из {localCharacterCount} перс.)
+              </span>
             </label>
             <span className="inline-flex items-center gap-1.5 text-[#4ADE80]">
               <Users className="w-3.5 h-3.5" />

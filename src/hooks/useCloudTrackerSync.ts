@@ -30,9 +30,57 @@ import {
 import { auth } from '../lib/firebase';
 import { isDesktopApp } from '../lib/storage';
 import type { Character, ServerProfile } from '../types';
+import { characterHasConfiguredZones } from './useMultiWindowTracker';
 
 const PUBLISH_THROTTLE_MS = 10_000;
 const HEARTBEAT_INTERVAL_MS = 90_000;
+const FRESH_POLLING_MS = 3 * 60 * 1000;
+
+function normalizeCharIdentity(name: string, serverName: string): string {
+  return `${name.trim().toLowerCase()}::${serverName.trim().toLowerCase()}`;
+}
+
+function selectCharactersToPublish(
+  chars: Character[],
+  activeIds: Set<string>,
+  existingReports: SyncedTrackerReportRecord[],
+  cloudChars: SyncedCharacterRecord[],
+  deviceId: string,
+): Character[] {
+  const now = Date.now();
+  const otherActiveCharIds = new Set<string>();
+  const otherReportedCharIds = new Set<string>();
+
+  for (const rep of existingReports) {
+    if (rep.deviceId === deviceId) continue;
+    otherReportedCharIds.add(rep.characterId);
+    if (rep.pollingActive && now - (rep.updatedAtMs || rep.sourceUpdatedAtMs || 0) < FRESH_POLLING_MS) {
+      otherActiveCharIds.add(rep.characterId);
+    }
+  }
+
+  const cloudCharById = new Map<string, SyncedCharacterRecord>();
+  for (const rec of cloudChars) {
+    cloudCharById.set(rec.characterId, rec);
+  }
+
+  return chars.filter((ch) => {
+    // 1. Always publish characters currently live-polling on THIS PC
+    if (activeIds.has(ch.id)) return true;
+
+    // 2. Publish characters with local OCR zones on THIS PC, unless another PC is actively polling them right now
+    if (characterHasConfiguredZones(ch)) {
+      return !otherActiveCharIds.has(ch.id);
+    }
+
+    // 3. Manual-only characters (no OCR zones on this PC): only publish if no other PC reports them
+    //    AND this PC originally created/updated them (prevents PC2 from duplicating PC1's Google roster)
+    if (otherReportedCharIds.has(ch.id)) return false;
+    const cloudRec = cloudCharById.get(ch.id);
+    if (!cloudRec) return true;
+    return !cloudRec.sourceDeviceId || cloudRec.sourceDeviceId === deviceId;
+  });
+}
 
 export interface CloudTrackerSyncApi {
   authReady: boolean;
@@ -44,6 +92,7 @@ export interface CloudTrackerSyncApi {
   reports: SyncedTrackerReportRecord[];
   cloudCharacters: SyncedCharacterRecord[];
   cloudRosterReady: boolean;
+  publishedCharacterCount: number;
   syncing: boolean;
   lastSyncAtMs: number | null;
   error: string | null;
@@ -196,9 +245,16 @@ export function useCloudTrackerSync(
       try {
         await ensureUserWorkspace(user);
         if (cancelled) return;
+        const publishCount = selectCharactersToPublish(
+          charactersRef.current,
+          activeTrackerCharIdsRef.current,
+          reportsRef.current,
+          cloudCharactersRef.current,
+          deviceConfigRef.current.deviceId,
+        ).length;
         await upsertSyncedDevice(uid, deviceConfigRef.current, {
           appVersion: appVersionRef.current,
-          characterCount: charactersRef.current.length,
+          characterCount: publishCount,
           status: 'online',
         });
         if (cancelled) return;
@@ -286,7 +342,16 @@ export function useCloudTrackerSync(
       const chars = charactersRef.current;
       const srvs = serversRef.current;
       const activeIds = activeTrackerCharIdsRef.current;
-      const builtList = chars.map((ch) =>
+
+      const ownedChars = selectCharactersToPublish(
+        chars,
+        activeIds,
+        reportsRef.current,
+        cloudCharactersRef.current,
+        cfg.deviceId,
+      );
+
+      const builtList = ownedChars.map((ch) =>
         buildTrackerReportPayload(cfg, ch, srvs, activeIds.has(ch.id)),
       );
 
@@ -294,7 +359,7 @@ export function useCloudTrackerSync(
         ? builtList
         : builtList.filter((b) => lastPushedHashesRef.current.get(b.reportId) !== b.hash);
 
-      // Detect reports on this device whose local character was deleted
+      // Detect stale reports on this device (deleted characters or characters now tracked on another PC)
       const localReportIds = new Set(builtList.map((b) => b.reportId));
       const staleOwnReports = reportsRef.current.filter(
         (r) => r.deviceId === cfg.deviceId && !localReportIds.has(r.id),
@@ -309,7 +374,7 @@ export function useCloudTrackerSync(
       try {
         await upsertSyncedDevice(user.uid, cfg, {
           appVersion: appVersionRef.current,
-          characterCount: chars.length,
+          characterCount: builtList.length,
           status: 'online',
         });
 
@@ -341,7 +406,7 @@ export function useCloudTrackerSync(
 
   // Automatic throttled publish whenever local characters/tracker stats change
   useEffect(() => {
-    if (!user || !isOnline || workspaceReadyUid !== user.uid) return;
+    if (!user || !isOnline || workspaceReadyUid !== user.uid || !cloudRosterReady) return;
     if (!deviceConfig.autoPublish) return;
 
     const elapsed = Date.now() - lastPushAtMsRef.current;
@@ -360,8 +425,34 @@ export function useCloudTrackerSync(
     user,
     isOnline,
     workspaceReadyUid,
+    cloudRosterReady,
     runPublish,
   ]);
+
+  // Automatically clean up stale own duplicate reports when reports snapshot updates
+  useEffect(() => {
+    if (!user || !isOnline || workspaceReadyUid !== user.uid || !cloudRosterReady) return;
+    const cfg = deviceConfigRef.current;
+    const ownReports = reports.filter((r) => r.deviceId === cfg.deviceId);
+    if (ownReports.length === 0) return;
+
+    const desiredIds = new Set(
+      selectCharactersToPublish(
+        charactersRef.current,
+        activeTrackerCharIdsRef.current,
+        reports,
+        cloudCharactersRef.current,
+        cfg.deviceId,
+      ).map((ch) => `${cfg.deviceId}__${ch.id}`),
+    );
+    const hasStaleOwn = ownReports.some((r) => !desiredIds.has(r.id));
+    if (!hasStaleOwn) return;
+
+    const timer = window.setTimeout(() => {
+      void runPublish(false);
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [reports, user, isOnline, workspaceReadyUid, cloudRosterReady, runPublish]);
 
   // Two-way roster push: upload new or edited local characters to /users/{uid}/characters
   const pushCharactersRoster = useCallback(
@@ -378,7 +469,26 @@ export function useCloudTrackerSync(
         return 0;
       }
 
-      const builtList = chars.map((ch) => buildSyncedCharacterPayload(cfg.deviceId, ch, srvs));
+      // Prevent creating duplicate cloud docs if the same character (name + server) already exists under another ID
+      const cloudIdByIdentity = new Map<string, string>();
+      for (const rec of cloudCharactersRef.current) {
+        const key = normalizeCharIdentity(rec.name, rec.serverName);
+        if (!cloudIdByIdentity.has(key)) {
+          cloudIdByIdentity.set(key, rec.characterId);
+        }
+      }
+
+      const builtList = chars
+        .map((ch) => buildSyncedCharacterPayload(cfg.deviceId, ch, srvs))
+        .filter((item) => {
+          const identity = normalizeCharIdentity(
+            item.mutableFields.name,
+            item.mutableFields.serverName,
+          );
+          const existingCloudId = cloudIdByIdentity.get(identity);
+          return !existingCloudId || existingCloudId === item.characterId;
+        });
+
       const toUpload = force
         ? builtList
         : builtList.filter((b) => lastSyncedCharHashesRef.current.get(b.characterId) !== b.hash);
@@ -417,9 +527,16 @@ export function useCloudTrackerSync(
   useEffect(() => {
     if (!user || !isOnline || workspaceReadyUid !== user.uid) return;
     const interval = window.setInterval(() => {
+      const publishCount = selectCharactersToPublish(
+        charactersRef.current,
+        activeTrackerCharIdsRef.current,
+        reportsRef.current,
+        cloudCharactersRef.current,
+        deviceConfigRef.current.deviceId,
+      ).length;
       void upsertSyncedDevice(user.uid, deviceConfigRef.current, {
         appVersion: appVersionRef.current,
-        characterCount: charactersRef.current.length,
+        characterCount: publishCount,
         status: deviceConfigRef.current.autoPublish ? 'online' : 'idle',
       }).catch((err) => {
         setError(formatReadableError(err));
@@ -504,9 +621,16 @@ export function useCloudTrackerSync(
       setDeviceConfig(updated);
       if (user && isOnline && workspaceReadyUid === user.uid) {
         try {
+          const publishCount = selectCharactersToPublish(
+            charactersRef.current,
+            activeTrackerCharIdsRef.current,
+            reportsRef.current,
+            cloudCharactersRef.current,
+            updated.deviceId,
+          ).length;
           await upsertSyncedDevice(user.uid, updated, {
             appVersion: appVersionRef.current,
-            characterCount: charactersRef.current.length,
+            characterCount: publishCount,
             status: enabled ? 'online' : 'idle',
           });
           if (enabled) {
@@ -579,6 +703,13 @@ export function useCloudTrackerSync(
   const onlineDevicesCount = devices.filter(
     (d) => nowCheck - d.lastSeenAtMs < 3 * 60 * 1000,
   ).length;
+  const publishedCharacterCount = selectCharactersToPublish(
+    characters,
+    activeTrackerCharIds,
+    reports,
+    cloudCharacters,
+    deviceConfig.deviceId,
+  ).length;
 
   return {
     authReady,
@@ -590,6 +721,7 @@ export function useCloudTrackerSync(
     reports,
     cloudCharacters,
     cloudRosterReady,
+    publishedCharacterCount,
     syncing,
     lastSyncAtMs,
     error,

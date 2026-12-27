@@ -1255,6 +1255,13 @@ export function TrackerView({
                           <td className="py-2 px-2.5 text-right font-mono tabular-nums text-[11px] text-[#8C98AB] whitespace-nowrap">
                             {rt.scanningNow ? (
                               <span className="text-[#E6B862]">Чтение…</span>
+                            ) : rt.captureError ? (
+                              <span
+                                className="text-[#F87171]"
+                                title={rt.captureError}
+                              >
+                                Ошибка
+                              </span>
                             ) : rt.lastScanAtMs ? (
                               `#${rt.pollCount} · ${formatDateTimeInTz(rt.lastScanAtMs, displayTimezone).slice(-8)}`
                             ) : (

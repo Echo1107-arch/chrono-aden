@@ -212,10 +212,25 @@ export default function App() {
           ? []
           : prev.characters.filter((c) => !deletedSet.has(c.id));
 
+        // Deduplicate incoming cloud roster by normalized name + serverName (newest wins)
+        const dedupedCloudByIdentity = new Map<string, SyncedCharacterRecord>();
+        for (const rec of cloudChars) {
+          const identityKey = `${rec.name.trim().toLowerCase()}::${rec.serverName.trim().toLowerCase()}`;
+          const prevRec = dedupedCloudByIdentity.get(identityKey);
+          if (
+            !prevRec ||
+            (rec.trackerUpdatedAtMs || rec.updatedAtMs || 0) >
+              (prevRec.trackerUpdatedAtMs || prevRec.updatedAtMs || 0)
+          ) {
+            dedupedCloudByIdentity.set(identityKey, rec);
+          }
+        }
+        const uniqueCloudChars = Array.from(dedupedCloudByIdentity.values());
+
         const merged = [...baseChars];
         const matchedLocalIndices = new Set<number>();
 
-        for (const rec of cloudChars) {
+        for (const rec of uniqueCloudChars) {
           const srv = resolveServerForCloud(rec);
           let idx = merged.findIndex((c) => c.id === rec.characterId);
           if (idx < 0) {

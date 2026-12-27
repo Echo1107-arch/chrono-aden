@@ -1211,6 +1211,50 @@ function registerIpcHandlers() {
     }
   });
 
+  // Coalesce simultaneous parallel window captures (within 300ms) into a single DWM getSources call
+  const captureSnapshotCache = new Map();
+  function getCoalescedDesktopSources(isScreenTarget, thumbW, thumbH, allowCache) {
+    const key = `${isScreenTarget ? 's' : 'w'}:${thumbW}x${thumbH}`;
+    const now = Date.now();
+    if (allowCache) {
+      const existing = captureSnapshotCache.get(key);
+      if (existing && (existing.inFlight || now - existing.ts < 300)) {
+        return existing.promise;
+      }
+    }
+    const entry = { ts: now, inFlight: true, promise: null };
+    const promise = desktopCapturer
+      .getSources({
+        types: [isScreenTarget ? 'screen' : 'window'],
+        thumbnailSize: { width: thumbW, height: thumbH },
+        fetchWindowIcons: false,
+      })
+      .then((sources) => {
+        entry.inFlight = false;
+        entry.ts = Date.now();
+        if (allowCache) {
+          setTimeout(() => {
+            if (captureSnapshotCache.get(key) === entry) {
+              captureSnapshotCache.delete(key);
+            }
+          }, 320);
+        }
+        return sources;
+      })
+      .catch((err) => {
+        entry.inFlight = false;
+        if (captureSnapshotCache.get(key) === entry) {
+          captureSnapshotCache.delete(key);
+        }
+        throw err;
+      });
+    entry.promise = promise;
+    if (allowCache) {
+      captureSnapshotCache.set(key, entry);
+    }
+    return promise;
+  }
+
   ipcMain.handle('aden:capture-window-frame', async (_event, payload) => {
     const sourceId = typeof payload === 'string' ? payload : payload?.sourceId;
     const hideSelf =
@@ -1270,16 +1314,16 @@ function registerIpcHandlers() {
       const thumbW = Math.max(640, Math.min(regions ? 1920 : 2560, maxDisplay.w));
       const thumbH = Math.max(360, Math.min(regions ? 1080 : 1440, maxDisplay.h));
 
-      let sources = await desktopCapturer.getSources({
-        types: [isScreenTarget ? 'screen' : 'window'],
-        thumbnailSize: { width: thumbW, height: thumbH },
-        fetchWindowIcons: false,
-      });
+      const sources = await getCoalescedDesktopSources(
+        isScreenTarget,
+        thumbW,
+        thumbH,
+        !hideSelf && !regions,
+      );
       const match = sources.find((s) => s.id === sourceId);
       const thumb = match ? match.thumbnail : null;
       const matchName = match ? String(match.name || '').trim() : '';
       const matchIsScreen = match ? match.id.startsWith('screen:') : isScreenTarget;
-      sources = [];
 
       if (!match || !thumb) {
         return {

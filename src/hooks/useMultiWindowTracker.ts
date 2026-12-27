@@ -99,6 +99,31 @@ export function characterHasConfiguredZones(character: Character): boolean {
   );
 }
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, errorMessage: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(errorMessage));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 export function useMultiWindowTracker(
   characters: Character[],
   onUpdateTracker: (
@@ -117,12 +142,13 @@ export function useMultiWindowTracker(
   charactersRef.current = characters;
   const onUpdateTrackerRef = useRef(onUpdateTracker);
   onUpdateTrackerRef.current = onUpdateTracker;
-  const runtimesRef = useRef(runtimes);
-  runtimesRef.current = runtimes;
+  const runtimesRef = useRef<Record<string, CharacterTrackerRuntime>>({});
+  const liveActiveIdsRef = useRef<Set<string>>(new Set());
   const desktopWindowsRef = useRef(desktopWindows);
   desktopWindowsRef.current = desktopWindows;
 
   const streamsMapRef = useRef<Map<string, StreamEntry>>(new Map());
+  const streamCooldownUntilRef = useRef<Map<string, number>>(new Map());
   const inFlightMapRef = useRef<Map<string, boolean>>(new Map());
   const intervalsMapRef = useRef<Map<string, { timerId: number; intervalSec: number }>>(
     new Map(),
@@ -138,14 +164,21 @@ export function useMultiWindowTracker(
 
   const patchRuntime = useCallback(
     (charId: string, patch: Partial<CharacterTrackerRuntime>) => {
+      const curRef = runtimesRef.current[charId] ?? EMPTY_CHAR_RUNTIME;
+      runtimesRef.current = {
+        ...runtimesRef.current,
+        [charId]: { ...curRef, ...patch },
+      };
+      if (typeof patch.liveActive === 'boolean') {
+        if (patch.liveActive) liveActiveIdsRef.current.add(charId);
+        else liveActiveIdsRef.current.delete(charId);
+      }
       setRuntimes((prev) => {
         const cur = prev[charId] ?? EMPTY_CHAR_RUNTIME;
-        const next: Record<string, CharacterTrackerRuntime> = {
+        return {
           ...prev,
           [charId]: { ...cur, ...patch },
         };
-        runtimesRef.current = next;
-        return next;
       });
     },
     [],
@@ -186,6 +219,7 @@ export function useMultiWindowTracker(
   // Cleanup everything on app unmount
   useEffect(() => {
     return () => {
+      liveActiveIdsRef.current.clear();
       for (const timeoutId of startTimeoutsMapRef.current.values()) {
         window.clearTimeout(timeoutId);
       }
@@ -208,7 +242,9 @@ export function useMultiWindowTracker(
   // Auto-bind available desktop windows to characters based on saved sourceName (avoiding duplicate assignments)
   const reconcileDesktopWindows = useCallback(
     (list: DesktopCaptureWindow[]) => {
-      setRuntimes((prev) => {
+      const applyReconcile = (
+        prev: Record<string, CharacterTrackerRuntime>,
+      ): Record<string, CharacterTrackerRuntime> => {
         const next: Record<string, CharacterTrackerRuntime> = { ...prev };
         const usedIds = new Set<string>();
 
@@ -254,9 +290,11 @@ export function useMultiWindowTracker(
           }
         }
 
-        runtimesRef.current = next;
         return next;
-      });
+      };
+
+      runtimesRef.current = applyReconcile(runtimesRef.current);
+      setRuntimes((prev) => applyReconcile(prev));
     },
     [],
   );
@@ -289,6 +327,7 @@ export function useMultiWindowTracker(
     const validIds = new Set(characters.map((c) => c.id));
     for (const charId of Array.from(intervalsMapRef.current.keys())) {
       if (!validIds.has(charId)) {
+        liveActiveIdsRef.current.delete(charId);
         clearCharTimers(charId);
         stopCharStream(charId);
       }
@@ -303,12 +342,18 @@ export function useMultiWindowTracker(
       if (!sourceId.startsWith('window:')) return null;
       if (!navigator.mediaDevices?.getUserMedia) return null;
 
+      const cooldownUntil = streamCooldownUntilRef.current.get(sourceId) ?? 0;
+      if (cooldownUntil > Date.now()) {
+        return null;
+      }
+
       const existing = streamsMapRef.current.get(charId);
       if (
         existing &&
         existing.sourceId === sourceId &&
         existing.stream.getVideoTracks().some((t) => t.readyState === 'live') &&
-        existing.video.videoWidth >= 20
+        existing.video.videoWidth >= 20 &&
+        existing.video.readyState >= 2
       ) {
         return existing.video;
       }
@@ -320,8 +365,11 @@ export function useMultiWindowTracker(
         streamsMapRef.current.delete(charId);
       }
 
+      let acquiredStream: MediaStream | null = null;
+      let timedOut = false;
+
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
+        const gumPromise = navigator.mediaDevices.getUserMedia({
           audio: false,
           video: {
             mandatory: {
@@ -334,13 +382,25 @@ export function useMultiWindowTracker(
           } as unknown as MediaTrackConstraints,
         });
 
+        // Clean up stream if getUserMedia resolves after timeout
+        gumPromise
+          .then((lateStream) => {
+            if (timedOut) {
+              for (const t of lateStream.getTracks()) t.stop();
+            }
+          })
+          .catch(() => undefined);
+
+        const stream = await withTimeout(gumPromise, 2500, 'getUserMedia timeout');
+        acquiredStream = stream;
+
         const video = document.createElement('video');
         video.muted = true;
         video.playsInline = true;
         video.srcObject = stream;
 
         await new Promise<void>((resolve, reject) => {
-          const timeoutId = window.setTimeout(() => reject(new Error('timeout')), 3000);
+          const timeoutId = window.setTimeout(() => reject(new Error('metadata timeout')), 2500);
           video.onloadedmetadata = () => {
             window.clearTimeout(timeoutId);
             resolve();
@@ -351,21 +411,29 @@ export function useMultiWindowTracker(
           };
         });
 
-        await video.play();
+        await withTimeout(video.play(), 1500, 'video play timeout');
         if (video.videoWidth < 20 || video.videoHeight < 20) {
-          await new Promise((resolve) => window.setTimeout(resolve, 150));
+          await new Promise((resolve) => window.setTimeout(resolve, 180));
         }
 
         if (video.videoWidth < 20 || video.videoHeight < 20) {
           for (const t of stream.getTracks()) t.stop();
+          streamCooldownUntilRef.current.set(sourceId, Date.now() + 45_000);
           return null;
         }
 
         const label =
           desktopWindowsRef.current.find((w) => w.id === sourceId)?.name || sourceId;
         streamsMapRef.current.set(charId, { sourceId, stream, video, label });
+        streamCooldownUntilRef.current.delete(sourceId);
         return video;
       } catch {
+        timedOut = true;
+        if (acquiredStream) {
+          for (const t of acquiredStream.getTracks()) t.stop();
+        }
+        // Fall back directly to Electron desktopCapturer for 45s so parallel windows don't stall
+        streamCooldownUntilRef.current.set(sourceId, Date.now() + 45_000);
         return null;
       }
     },
@@ -380,6 +448,9 @@ export function useMultiWindowTracker(
         prevStream.video.pause();
         prevStream.video.srcObject = null;
         streamsMapRef.current.delete(charId);
+      }
+      if (windowId) {
+        streamCooldownUntilRef.current.delete(windowId);
       }
 
       patchRuntime(charId, { windowId, captureError: '' });
@@ -581,10 +652,14 @@ export function useMultiWindowTracker(
           if (liveVideo) {
             source = liveVideo;
           } else {
-            const res = await window.adenDesktop.captureWindowFrame({
-              sourceId,
-              hideSelf: false,
-            });
+            const res = await withTimeout(
+              window.adenDesktop.captureWindowFrame({
+                sourceId,
+                hideSelf: false,
+              }),
+              7000,
+              'Таймаут захвата окна игры.',
+            );
             if (!res.ok || !res.dataUrl) {
               patchRuntime(charId, {
                 captureError: res.error || 'Не удалось захватить кадр окна.',
@@ -615,10 +690,14 @@ export function useMultiWindowTracker(
         const cooldownTrackedIds = new Set(
           curTracker.consumables.filter((item) => item.trackCooldown).map((item) => item.id),
         );
-        const result = await scanTrackerZonesFromSource(source, zones, consumableZones, {
-          slotBaselineLuminance: baselineMap,
-          cooldownTrackedIds,
-        });
+        const result = await withTimeout(
+          scanTrackerZonesFromSource(source, zones, consumableZones, {
+            slotBaselineLuminance: baselineMap,
+            cooldownTrackedIds,
+          }),
+          25000,
+          'Таймаут распознавания OCR.',
+        );
         const scanNowMs = Date.now();
 
         const detailEntries = Object.entries(result.consumableDetails);
@@ -827,7 +906,12 @@ export function useMultiWindowTracker(
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
         if (msg !== 'Tracker OCR terminated') {
-          patchRuntime(charId, { captureError: 'Ошибка распознавания цифр с кадра.' });
+          patchRuntime(charId, {
+            captureError:
+              msg && /Таймаут|окно/i.test(msg)
+                ? msg
+                : 'Ошибка распознавания цифр с кадра.',
+          });
         }
       } finally {
         inFlightMapRef.current.set(charId, false);
@@ -843,9 +927,13 @@ export function useMultiWindowTracker(
       const clampedSec = Math.max(2, Math.min(300, Math.round(intervalSec || 5)));
 
       const begin = () => {
-        if (!runtimesRef.current[charId]?.liveActive) return;
+        if (!liveActiveIdsRef.current.has(charId)) return;
         void scanCharNow(charId);
         const timerId = window.setInterval(() => {
+          if (!liveActiveIdsRef.current.has(charId)) {
+            clearCharTimers(charId);
+            return;
+          }
           void scanCharNow(charId);
         }, clampedSec * 1000);
         intervalsMapRef.current.set(charId, { timerId, intervalSec: clampedSec });
@@ -867,8 +955,7 @@ export function useMultiWindowTracker(
   // If the user changes intervalSec while a character is live, smoothly reschedule only that character
   useEffect(() => {
     for (const ch of characters) {
-      const rt = runtimesRef.current[ch.id];
-      if (!rt?.liveActive) continue;
+      if (!liveActiveIdsRef.current.has(ch.id)) continue;
       const desiredSec = Math.max(
         2,
         Math.min(300, Math.round(ch.tracker?.captureConfig?.intervalSec ?? 5)),
@@ -920,8 +1007,7 @@ export function useMultiWindowTracker(
 
   const toggleCharLive = useCallback(
     (charId: string): boolean => {
-      const rt = runtimesRef.current[charId] ?? EMPTY_CHAR_RUNTIME;
-      if (rt.liveActive) {
+      if (liveActiveIdsRef.current.has(charId)) {
         stopCharLive(charId);
         return false;
       }
@@ -934,9 +1020,9 @@ export function useMultiWindowTracker(
     (charIds: string[]): { started: number; skipped: number } => {
       let started = 0;
       let skipped = 0;
+      let staggerIndex = 0;
       for (const charId of charIds) {
-        const rt = runtimesRef.current[charId] ?? EMPTY_CHAR_RUNTIME;
-        if (rt.liveActive) {
+        if (liveActiveIdsRef.current.has(charId)) {
           started += 1;
           continue;
         }
@@ -945,9 +1031,13 @@ export function useMultiWindowTracker(
           skipped += 1;
           continue;
         }
-        const ok = startCharLive(charId, started * 450);
-        if (ok) started += 1;
-        else skipped += 1;
+        const ok = startCharLive(charId, staggerIndex * 350);
+        if (ok) {
+          started += 1;
+          staggerIndex += 1;
+        } else {
+          skipped += 1;
+        }
       }
       return { started, skipped };
     },
@@ -955,17 +1045,24 @@ export function useMultiWindowTracker(
   );
 
   const stopAllLive = useCallback(() => {
-    for (const charId of Object.keys(runtimesRef.current)) {
-      if (runtimesRef.current[charId]?.liveActive) {
-        clearCharTimers(charId);
-      }
+    const activeIds = new Set<string>([
+      ...liveActiveIdsRef.current,
+      ...Object.keys(runtimesRef.current).filter((id) => runtimesRef.current[id]?.liveActive),
+    ]);
+    liveActiveIdsRef.current.clear();
+    for (const charId of activeIds) {
+      clearCharTimers(charId);
     }
+    const nextRef: Record<string, CharacterTrackerRuntime> = {};
+    for (const [id, rt] of Object.entries(runtimesRef.current)) {
+      nextRef[id] = rt.liveActive ? { ...rt, liveActive: false } : rt;
+    }
+    runtimesRef.current = nextRef;
     setRuntimes((prev) => {
       const next: Record<string, CharacterTrackerRuntime> = {};
       for (const [id, rt] of Object.entries(prev)) {
         next[id] = rt.liveActive ? { ...rt, liveActive: false } : rt;
       }
-      runtimesRef.current = next;
       return next;
     });
   }, [clearCharTimers]);
