@@ -13,8 +13,11 @@ import {
   isUntouchedStarterCharacters,
   loadLocalDeviceConfig,
   type LocalDeviceConfig,
+  registerWithEmailPassword,
+  resetCloudPassword,
   saveLocalDeviceConfig,
   signInWithDesktopPairingCode,
+  signInWithEmailPassword,
   signInWithGoogleSmart,
   signOutCloud,
   subscribeUserCharacters,
@@ -87,6 +90,9 @@ export interface CloudTrackerSyncApi {
   error: string | null;
   onlineDevicesCount: number;
   signIn: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  registerWithEmail: (email: string, password: string, displayName?: string) => Promise<void>;
+  resetPassword: (email: string) => Promise<void>;
   signInWithPairingCode: (rawCode: string) => Promise<void>;
   generatePairingCode: () => Promise<string>;
   signOut: () => Promise<void>;
@@ -99,24 +105,51 @@ export interface CloudTrackerSyncApi {
   clearError: () => void;
 }
 
-function formatReadableError(err: unknown): string {
+function formatReadableError(
+  err: unknown,
+  context?: 'email' | 'pairing' | 'google',
+): string {
   const raw = err instanceof Error ? err.message : String(err);
   try {
     const parsed = JSON.parse(raw) as { error?: string; operationType?: string; path?: string };
     if (parsed?.error) {
       if (parsed.error.toLowerCase().includes('permission')) {
         const whereHint = parsed.operationType ? ` (${parsed.operationType})` : '';
-        return `Нет прав доступа к облачной базе${whereHint}. Убедитесь, что правила опубликованы в Firestore → Rules → Publish и вход выполнен через Google.`;
+        return `Нет прав доступа к облачной базе${whereHint}. Опубликуйте обновлённые правила в Firestore → Rules → Publish (без проверки email_verified).`;
       }
       return parsed.error;
     }
   } catch {
     // Plain error message
   }
+  if (raw.includes('operation-not-allowed')) {
+    return 'Вход по Email и паролю ещё не включён в Firebase Console: откройте Authentication → Sign-in method → Email/Password → Enable.';
+  }
+  if (raw.includes('email-already-in-use')) {
+    return 'Этот Email уже зарегистрирован. Переключитесь на «Вход» или нажмите «Забыли пароль?».';
+  }
+  if (raw.includes('invalid-email')) {
+    return 'Некорректный формат Email.';
+  }
+  if (raw.includes('weak-password')) {
+    return 'Пароль слишком простой — введите минимум 6 символов.';
+  }
+  if (raw.includes('too-many-requests')) {
+    return 'Слишком много попыток входа. Подождите пару минут и попробуйте снова.';
+  }
+  if (raw.includes('user-disabled')) {
+    return 'Этот аккаунт отключён в Firebase Console.';
+  }
+  if (raw.includes('user-not-found') || raw.includes('wrong-password')) {
+    return 'Неверный Email или пароль. Проверьте данные или нажмите «Забыли пароль?».';
+  }
   if (raw.includes('unauthorized-domain')) {
-    return 'Домен localhost не добавлен в разрешённые домены Firebase. Используйте кнопку «Войти по коду из веб-версии» ниже (код создаётся за 1 клик в веб-версии) или добавьте localhost в Firebase Console.';
+    return 'Домен localhost не добавлен в разрешённые домены Firebase. Войдите по Email и паролю или через код из веб-версии.';
   }
   if (raw.includes('invalid-credential') || raw.includes('expired')) {
+    if (context === 'email') {
+      return 'Неверный Email или пароль. Проверьте данные или нажмите «Забыли пароль?».';
+    }
     return 'Срок действия кода входа истёк (действует ~1 час). Создайте новый код в веб-версии и вставьте его снова.';
   }
   if (raw.includes('popup-closed-by-user')) {
@@ -126,7 +159,7 @@ function formatReadableError(err: unknown): string {
     return 'Браузер заблокировал всплывающее окно Google. Разрешите всплывающие окна для сайта.';
   }
   if (raw.includes('network-request-failed')) {
-    return 'Нет соединения с серверами Google. Проверьте интернет.';
+    return 'Нет соединения с облачным сервером. Проверьте интернет.';
   }
   return raw;
 }
@@ -545,7 +578,49 @@ export function useCloudTrackerSync(
     try {
       await signInWithGoogleSmart();
     } catch (err) {
-      setError(formatReadableError(err));
+      setError(formatReadableError(err, 'google'));
+      throw err;
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const signInWithEmailAction = useCallback(async (email: string, password: string) => {
+    setAuthBusy(true);
+    setError(null);
+    try {
+      await signInWithEmailPassword(email, password);
+    } catch (err) {
+      setError(formatReadableError(err, 'email'));
+      throw err;
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const registerWithEmailAction = useCallback(
+    async (email: string, password: string, displayName?: string) => {
+      setAuthBusy(true);
+      setError(null);
+      try {
+        await registerWithEmailPassword(email, password, displayName);
+      } catch (err) {
+        setError(formatReadableError(err, 'email'));
+        throw err;
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    [],
+  );
+
+  const resetPasswordAction = useCallback(async (email: string) => {
+    setAuthBusy(true);
+    setError(null);
+    try {
+      await resetCloudPassword(email);
+    } catch (err) {
+      setError(formatReadableError(err, 'email'));
       throw err;
     } finally {
       setAuthBusy(false);
@@ -558,7 +633,7 @@ export function useCloudTrackerSync(
     try {
       await signInWithDesktopPairingCode(rawCode);
     } catch (err) {
-      setError(formatReadableError(err));
+      setError(formatReadableError(err, 'pairing'));
       throw err;
     } finally {
       setAuthBusy(false);
@@ -720,6 +795,9 @@ export function useCloudTrackerSync(
     error,
     onlineDevicesCount,
     signIn,
+    signInWithEmail: signInWithEmailAction,
+    registerWithEmail: registerWithEmailAction,
+    resetPassword: resetPasswordAction,
     signInWithPairingCode: signInWithPairingCodeAction,
     generatePairingCode: generatePairingCodeAction,
     signOut: signOutAction,

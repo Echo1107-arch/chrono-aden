@@ -7,12 +7,16 @@ import {
   Coins,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   Globe,
   KeyRound,
   Layers,
   Loader2,
+  Lock,
   LogIn,
   LogOut,
+  Mail,
   Monitor,
   Pencil,
   RefreshCw,
@@ -20,6 +24,7 @@ import {
   Sparkles,
   Trash2,
   UploadCloud,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import type { CloudTrackerSyncApi } from '../hooks/useCloudTrackerSync';
@@ -110,7 +115,15 @@ export function CloudHubView({
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState(cloud.deviceConfig.deviceName);
   const [confirmDeleteDeviceId, setConfirmDeleteDeviceId] = useState<string | null>(null);
-  const [showPairingInput, setShowPairingInput] = useState<boolean>(() => isDesktopApp());
+  const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [displayNameInput, setDisplayNameInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [localAuthError, setLocalAuthError] = useState<string | null>(null);
+  const [resetSentEmail, setResetSentEmail] = useState<string | null>(null);
+  const [showPairingInput, setShowPairingInput] = useState<boolean>(false);
   const [pairingInput, setPairingInput] = useState('');
   const [generatedPairingCode, setGeneratedPairingCode] = useState('');
   const [pairingCopied, setPairingCopied] = useState(false);
@@ -240,9 +253,69 @@ export function CloudHubView({
   };
 
   const handleSignIn = async () => {
+    setLocalAuthError(null);
+    setResetSentEmail(null);
     try {
       await cloud.signIn();
       onNotify('Вход выполнен', 'Облачная синхронизация подключена', 'info');
+    } catch {
+      // Error displayed in banner
+    }
+  };
+
+  const handleEmailAuthSubmit = async () => {
+    setLocalAuthError(null);
+    setResetSentEmail(null);
+    const cleanEmail = emailInput.trim();
+    if (!cleanEmail) {
+      setLocalAuthError('Введите Email.');
+      return;
+    }
+    if (!passwordInput) {
+      setLocalAuthError('Введите пароль.');
+      return;
+    }
+    if (authTab === 'register') {
+      if (passwordInput.length < 6) {
+        setLocalAuthError('Пароль должен содержать минимум 6 символов.');
+        return;
+      }
+      if (passwordInput !== confirmPasswordInput) {
+        setLocalAuthError('Пароли не совпадают.');
+        return;
+      }
+      try {
+        await cloud.registerWithEmail(cleanEmail, passwordInput, displayNameInput.trim() || undefined);
+        setPasswordInput('');
+        setConfirmPasswordInput('');
+        onNotify('Аккаунт создан', 'Облачная синхронизация подключена', 'info');
+      } catch {
+        // Error displayed in banner
+      }
+      return;
+    }
+
+    try {
+      await cloud.signInWithEmail(cleanEmail, passwordInput);
+      setPasswordInput('');
+      onNotify('Вход выполнен', 'Облачная синхронизация подключена', 'info');
+    } catch {
+      // Error displayed in banner
+    }
+  };
+
+  const handleResetPassword = async () => {
+    setLocalAuthError(null);
+    setResetSentEmail(null);
+    const cleanEmail = emailInput.trim();
+    if (!cleanEmail) {
+      setLocalAuthError('Сначала введите Email, чтобы отправить письмо для сброса пароля.');
+      return;
+    }
+    try {
+      await cloud.resetPassword(cleanEmail);
+      setResetSentEmail(cleanEmail);
+      onNotify('Письмо отправлено', `Инструкция по сбросу пароля отправлена на ${cleanEmail}`, 'info');
     } catch {
       // Error displayed in banner
     }
@@ -325,7 +398,7 @@ export function CloudHubView({
               <div className="text-xs font-semibold text-[#E6B862]">1. Войдите на каждом ПК</div>
               <p className="text-xs text-[#9BA6B8] leading-relaxed">
                 Установите «Хронометр Адена» на нужные ПК (дома, на работе, на сервере) и войдите
-                в один и тот же аккаунт Google.
+                в один и тот же аккаунт (по Email или через Google).
               </p>
             </div>
             <div className="bg-[#0D1118] border border-[#1F2937] rounded-lg p-4 space-y-1.5">
@@ -344,12 +417,15 @@ export function CloudHubView({
             </div>
           </div>
 
-          {cloud.error && (
+          {(localAuthError || cloud.error) && (
             <div className="bg-[#2B171A] border border-[#5B252B] rounded-lg p-3.5 text-xs text-[#FCA5A5] flex items-start justify-between gap-3">
-              <span>{cloud.error}</span>
+              <span>{localAuthError || cloud.error}</span>
               <button
                 type="button"
-                onClick={cloud.clearError}
+                onClick={() => {
+                  setLocalAuthError(null);
+                  cloud.clearError();
+                }}
                 className="text-[#FCA5A5]/70 hover:text-[#FCA5A5] shrink-0"
               >
                 Скрыть
@@ -357,25 +433,217 @@ export function CloudHubView({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-3 pt-1">
+          {resetSentEmail && (
+            <div className="bg-[#12211B] border border-[#245A3D] rounded-lg p-3.5 text-xs text-[#A7F3D0] flex items-start justify-between gap-3">
+              <span>
+                Письмо для сброса пароля отправлено на <strong>{resetSentEmail}</strong>. Проверьте
+                входящие и папку «Спам».
+              </span>
+              <button
+                type="button"
+                onClick={() => setResetSentEmail(null)}
+                className="text-[#A7F3D0]/70 hover:text-[#A7F3D0] shrink-0"
+              >
+                Скрыть
+              </button>
+            </div>
+          )}
+
+          {/* Email + Password Auth Card */}
+          <div className="bg-[#0D1118] border border-[#243044] rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex bg-[#131924] border border-[#222C3C] rounded-lg p-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab('login');
+                    setLocalAuthError(null);
+                    setResetSentEmail(null);
+                    cloud.clearError();
+                  }}
+                  className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    authTab === 'login'
+                      ? 'bg-[#D4A14A] text-[#111317]'
+                      : 'text-[#9BA6B8] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  Вход по Email
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab('register');
+                    setLocalAuthError(null);
+                    setResetSentEmail(null);
+                    cloud.clearError();
+                  }}
+                  className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    authTab === 'register'
+                      ? 'bg-[#D4A14A] text-[#111317]'
+                      : 'text-[#9BA6B8] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  Регистрация
+                </button>
+              </div>
+              <span className="text-[11px] text-[#7E8B9E]">
+                Без подтверждения почты · работает сразу на всех ПК
+              </span>
+            </div>
+
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleEmailAuthSubmit();
+              }}
+            >
+              {authTab === 'register' && (
+                <div>
+                  <label className="block text-[11px] font-medium text-[#9BA6B8] mb-1">
+                    Имя профиля (необязательно)
+                  </label>
+                  <input
+                    type="text"
+                    value={displayNameInput}
+                    onChange={(e) => setDisplayNameInput(e.target.value)}
+                    disabled={cloud.authBusy || !isOnline}
+                    maxLength={60}
+                    placeholder="Например: Coremar"
+                    autoComplete="name"
+                    className="w-full px-3 py-2 text-sm bg-[#121721] border border-[#2A3649] focus:border-[#D4A14A] rounded-md text-[#F1F5F9] placeholder:text-[#526075] focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-medium text-[#9BA6B8] mb-1">Email</label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="email"
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
+                    disabled={cloud.authBusy || !isOnline}
+                    placeholder="you@example.com"
+                    autoComplete="email"
+                    className="w-full pl-9 pr-3 py-2 text-sm bg-[#121721] border border-[#2A3649] focus:border-[#D4A14A] rounded-md text-[#F1F5F9] placeholder:text-[#526075] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className={authTab === 'register' ? 'grid grid-cols-1 sm:grid-cols-2 gap-3' : ''}>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#9BA6B8] mb-1">
+                    Пароль
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      value={passwordInput}
+                      onChange={(e) => setPasswordInput(e.target.value)}
+                      disabled={cloud.authBusy || !isOnline}
+                      placeholder={authTab === 'register' ? 'Минимум 6 символов' : 'Введите пароль'}
+                      autoComplete={authTab === 'register' ? 'new-password' : 'current-password'}
+                      className="w-full pl-9 pr-9 py-2 text-sm bg-[#121721] border border-[#2A3649] focus:border-[#D4A14A] rounded-md text-[#F1F5F9] placeholder:text-[#526075] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#64748B] hover:text-[#CBD5E1]"
+                      aria-label={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {authTab === 'register' && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#9BA6B8] mb-1">
+                      Повторите пароль
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        value={confirmPasswordInput}
+                        onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                        disabled={cloud.authBusy || !isOnline}
+                        placeholder="Ещё раз пароль"
+                        autoComplete="new-password"
+                        className="w-full pl-9 pr-3 py-2 text-sm bg-[#121721] border border-[#2A3649] focus:border-[#D4A14A] rounded-md text-[#F1F5F9] placeholder:text-[#526075] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <button
+                  type="submit"
+                  disabled={cloud.authBusy || !isOnline}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
+                >
+                  {cloud.authBusy ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>{authTab === 'register' ? 'Создание аккаунта…' : 'Выполняется вход…'}</span>
+                    </>
+                  ) : authTab === 'register' ? (
+                    <>
+                      <UserPlus className="w-4 h-4" />
+                      <span>Создать аккаунт</span>
+                    </>
+                  ) : (
+                    <>
+                      <LogIn className="w-4 h-4" />
+                      <span>Войти</span>
+                    </>
+                  )}
+                </button>
+
+                {authTab === 'login' && (
+                  <button
+                    type="button"
+                    disabled={cloud.authBusy || !isOnline}
+                    onClick={() => void handleResetPassword()}
+                    className="text-xs text-[#9BA6B8] hover:text-[#E6B862] transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    Забыли пароль?
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+
+          <div className="flex items-center gap-3 text-[11px] text-[#64748B]">
+            <div className="h-px flex-1 bg-[#1E2634]" />
+            <span>или через Google</span>
+            <div className="h-px flex-1 bg-[#1E2634]" />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               disabled={cloud.authBusy || !isOnline}
               onClick={() => void handleSignIn()}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#E6E9EF] bg-[#161C26] hover:bg-[#1F2735] border border-[#2C384C] disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
             >
               {cloud.authBusy ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Ожидание входа Google…</span>
+                  <span>Ожидание входа…</span>
                 </>
               ) : (
                 <>
-                  <LogIn className="w-4 h-4" />
+                  <LogIn className="w-4 h-4 text-[#E6B862]" />
                   <span>Войти через Google</span>
                 </>
               )}
             </button>
+
             {!isOnline && (
               <span className="inline-flex items-center gap-1.5 text-xs text-[#FCA5A5]">
                 <CloudOff className="w-3.5 h-3.5" />
@@ -383,16 +651,14 @@ export function CloudHubView({
               </span>
             )}
 
-            {!showPairingInput && (
-              <button
-                type="button"
-                onClick={() => setShowPairingInput(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[#CBD5E1] bg-[#161C26] hover:bg-[#1F2735] border border-[#293446] rounded-lg transition-colors cursor-pointer"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-[#E6B862]" />
-                <span>Войти по коду из веб-версии</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowPairingInput((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[#9BA6B8] hover:text-[#E6E9EF] bg-[#121721] hover:bg-[#19202D] border border-[#232D3E] rounded-lg transition-colors cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-[#E6B862]" />
+              <span>{showPairingInput ? 'Скрыть вход по коду' : 'Войти по коду из веб-версии'}</span>
+            </button>
           </div>
 
           {showPairingInput && (
@@ -400,18 +666,17 @@ export function CloudHubView({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-semibold text-[#E6B862]">
                   <KeyRound className="w-4 h-4 shrink-0" />
-                  <span>Быстрое подключение ПК по коду из веб-версии</span>
+                  <span>Быстрое подключение ПК по коду из веб-версии (Google)</span>
                 </div>
               </div>
               <p className="text-xs text-[#9BA6B8] leading-relaxed">
-                Если при входе через браузер на ПК возникает ошибка{' '}
+                Если при входе через Google на ПК возникает ошибка{' '}
                 <code className="px-1 py-0.5 rounded bg-[#141A24] text-[#FCA5A5]">
                   auth/unauthorized-domain
                 </code>
                 , откройте веб-версию «Хронометр Адена», нажмите{' '}
                 <strong className="text-[#E6E9EF]">«Код входа для ПК (.exe)»</strong> во вкладке
-                «Облако (ПК)» и вставьте код сюда. Один код подходит для всех 5 ПК, а вход
-                сохранится навсегда.
+                «Облако (ПК)» и вставьте код сюда.
               </p>
               <form
                 className="flex flex-col sm:flex-row gap-2"
@@ -473,7 +738,7 @@ export function CloudHubView({
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#E6B862]">
               <Cloud className="w-4 h-4" />
-              {cloud.user.displayName || 'Аккаунт Google'}
+              {cloud.user.displayName || cloud.user.email || 'Облачный аккаунт'}
             </span>
             <span className="text-[#3A4658]">·</span>
             {editingName ? (
@@ -532,7 +797,7 @@ export function CloudHubView({
             <span className="inline-flex items-center gap-1.5 text-[#4ADE80]">
               <Users className="w-3.5 h-3.5" />
               <span>
-                Список персонажей в Google: {cloud.cloudCharacters.length} (автосинхронизация)
+                Список персонажей в облаке: {cloud.cloudCharacters.length} (автосинхронизация)
               </span>
             </span>
             {cloud.lastSyncAtMs && (

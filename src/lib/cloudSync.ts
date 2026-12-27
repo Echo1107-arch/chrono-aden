@@ -1,8 +1,12 @@
 import {
+  createUserWithEmailAndPassword,
   GoogleAuthProvider,
+  sendPasswordResetEmail,
   signInWithCredential,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import {
@@ -37,7 +41,7 @@ import type {
   ServerProfile,
 } from '../types';
 
-export const APP_CLOUD_VERSION = '1.4.0-beta.9';
+export const APP_CLOUD_VERSION = '1.4.0-beta.10';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId || '';
 const LOCAL_DEVICE_CONFIG_KEY = 'aden_cloud_device_v1';
 const PAIRING_CODE_PREFIX = 'ADEN-AUTH-1.';
@@ -275,6 +279,47 @@ export async function signInWithGoogleSmart(): Promise<User> {
   return result.user;
 }
 
+export async function signInWithEmailPassword(email: string, password: string): Promise<User> {
+  const cleanEmail = email.trim();
+  if (!cleanEmail || !password) {
+    throw new Error('Введите Email и пароль.');
+  }
+  const result = await signInWithEmailAndPassword(auth, cleanEmail, password);
+  return result.user;
+}
+
+export async function registerWithEmailPassword(
+  email: string,
+  password: string,
+  displayName?: string,
+): Promise<User> {
+  const cleanEmail = email.trim();
+  if (!cleanEmail) {
+    throw new Error('Введите Email.');
+  }
+  if (password.length < 6) {
+    throw new Error('Пароль должен содержать минимум 6 символов.');
+  }
+  const result = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+  const cleanName = (displayName || '').trim().slice(0, 60);
+  if (cleanName) {
+    try {
+      await updateProfile(result.user, { displayName: cleanName });
+    } catch {
+      // Non-fatal: workspace doc will still store the fallback name
+    }
+  }
+  return result.user;
+}
+
+export async function resetCloudPassword(email: string): Promise<void> {
+  const cleanEmail = email.trim();
+  if (!cleanEmail) {
+    throw new Error('Введите Email, на который зарегистрирован аккаунт.');
+  }
+  await sendPasswordResetEmail(auth, cleanEmail);
+}
+
 export async function signOutCloud(): Promise<void> {
   await signOut(auth);
 }
@@ -283,7 +328,8 @@ export async function ensureUserWorkspace(user: User): Promise<void> {
   const uid = user.uid;
   const path = `users/${uid}`;
   const ref = doc(db, 'users', uid);
-  const displayName = clampString(user.displayName || '', 'Игрок Адена', 80);
+  const emailName = user.email ? user.email.split('@')[0] : '';
+  const displayName = clampString(user.displayName || emailName || '', 'Игрок Адена', 80);
 
   let exists = false;
   try {
