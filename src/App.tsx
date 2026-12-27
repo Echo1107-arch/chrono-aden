@@ -6,6 +6,7 @@ import {
   Clock,
   Cloud,
   HardDrive,
+  HelpCircle,
   LayoutDashboard,
   Menu,
   PictureInPicture2,
@@ -23,6 +24,7 @@ import { CharacterModal } from './components/CharacterModal';
 import { CloudErrorBoundary } from './components/CloudErrorBoundary';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { type NewServerPreset, ServerModal } from './components/ServerModal';
+import { TabHelpModal } from './components/TabHelpModal';
 import { TemplateModal } from './components/TemplateModal';
 import { TimerModal } from './components/TimerModal';
 import { type ActiveToast, ToastStack } from './components/ToastStack';
@@ -156,6 +158,7 @@ export default function App() {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [customSounds, setCustomSounds] = useState<CustomAudioMeta[]>([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const isOnline = useOnlineStatus();
 
   const handleUpdateCharacterTracker = useCallback(
@@ -2381,6 +2384,15 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setHelpOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border bg-[#131820] hover:bg-[#1B222E] border-[#263141] text-[#CBD5E1] transition-colors whitespace-nowrap shrink-0"
+              title={`Открыть руководство для вкладки «${VIEW_TITLES[activeView]}»`}
+            >
+              <HelpCircle className="w-4 h-4 text-[#D4A14A]" />
+              <span className="hidden sm:inline">Помощь</span>
+            </button>
             {isDesktopApp() && window.adenDesktop?.toggleWidget && (
               <button
                 type="button"
@@ -2850,6 +2862,12 @@ export default function App() {
         defaultTimezone={data.settings.serverTimezone}
         onClose={() => setServerModalOpen(false)}
         onSave={handleSaveServer}
+      />
+
+      <TabHelpModal
+        open={helpOpen}
+        activeView={activeView}
+        onClose={() => setHelpOpen(false)}
       />
 
       {/* Active Notification Toasts */}

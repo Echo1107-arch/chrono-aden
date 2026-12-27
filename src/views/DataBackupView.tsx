@@ -127,7 +127,7 @@ export function DataBackupView({
     if (!bridge?.setUpdateChannel) return;
     const next = await bridge.setUpdateChannel(channel);
     setUpdateState(next);
-    if (bridge.checkForUpdates && next.status !== 'downloading' && next.status !== 'downloaded') {
+    if (bridge.checkForUpdates && next.status !== 'downloading') {
       const checked = await bridge.checkForUpdates();
       setUpdateState(checked);
     }
@@ -410,7 +410,11 @@ export function DataBackupView({
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors whitespace-nowrap"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>Скачать обновление</span>
+                      <span>
+                        {updateState.isDowngrade
+                          ? 'Перейти на стабильную'
+                          : 'Скачать обновление'}
+                      </span>
                     </button>
                   ) : (
                     <button
@@ -419,7 +423,11 @@ export function DataBackupView({
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors whitespace-nowrap"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Открыть загрузку</span>
+                      <span>
+                        {updateState.isDowngrade
+                          ? 'Скачать стабильную'
+                          : 'Открыть загрузку'}
+                      </span>
                     </button>
                   )
                 ) : (
@@ -474,23 +482,29 @@ export function DataBackupView({
                   )}
                   {updateState.status === 'available' && (
                     <span className="text-[#E6B862] font-medium">
-                      {updateState.isPrerelease
-                        ? `Доступна бета-версия v${updateState.latestVersion || '—'}`
-                        : `Доступна новая версия v${updateState.latestVersion || '—'}`}
+                      {updateState.isDowngrade
+                        ? `Доступна стабильная версия v${updateState.latestVersion || '—'} (переход с бета-версии)`
+                        : updateState.isPrerelease
+                          ? `Доступна бета-версия v${updateState.latestVersion || '—'}`
+                          : `Доступна новая версия v${updateState.latestVersion || '—'}`}
                       {!updateState.canAutoUpdate && ' (ручное скачивание)'}.
                     </span>
                   )}
                   {updateState.status === 'downloading' && (
                     <span className="text-[#E6B862] tabular-nums">
-                      Загрузка обновления v{updateState.latestVersion || ''}...{' '}
+                      {updateState.isDowngrade
+                        ? `Загрузка стабильной версии v${updateState.latestVersion || ''}... `
+                        : `Загрузка обновления v${updateState.latestVersion || ''}... `}
                       {updateState.downloadPercent}%
                     </span>
                   )}
                   {updateState.status === 'downloaded' && (
                     <span className="text-[#6EE7B7] font-medium">
-                      {updateState.isPrerelease
-                        ? `Бета-версия v${updateState.latestVersion || ''} загружена и готова к установке.`
-                        : `Обновление v${updateState.latestVersion || ''} загружено и готово к установке.`}
+                      {updateState.isDowngrade
+                        ? `Стабильная версия v${updateState.latestVersion || ''} загружена и готова к установке.`
+                        : updateState.isPrerelease
+                          ? `Бета-версия v${updateState.latestVersion || ''} загружена и готова к установке.`
+                          : `Обновление v${updateState.latestVersion || ''} загружено и готово к установке.`}
                     </span>
                   )}
                   {updateState.status === 'error' && (

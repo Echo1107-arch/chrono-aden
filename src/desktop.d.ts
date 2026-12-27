@@ -64,6 +64,7 @@ export interface DesktopUpdateState {
   currentVersion: string;
   latestVersion: string | null;
   isPrerelease: boolean;
+  isDowngrade?: boolean;
   releaseNotes: string | null;
   releaseUrl: string;
   repoSlug: string;

@@ -94,6 +94,7 @@ let updateState = {
   currentVersion: '1.0.0',
   latestVersion: null,
   isPrerelease: false,
+  isDowngrade: false,
   releaseNotes: null,
   releaseUrl: RELEASES_PAGE_URL,
   repoSlug: UPDATE_REPO_SLUG,
@@ -162,6 +163,9 @@ function atomicWrite(filePath, content) {
 }
 
 function loadDesktopPrefs() {
+  const defaultChannel = isPrereleaseVersion(app.getVersion()) ? 'beta' : 'stable';
+  updateChannel = defaultChannel;
+  updateState.channel = updateChannel;
   try {
     if (!fs.existsSync(PREFS_FILE)) return;
     const raw = JSON.parse(fs.readFileSync(PREFS_FILE, 'utf-8'));
@@ -1118,24 +1122,23 @@ function registerIpcHandlers() {
 
   ipcMain.handle('aden:set-update-channel', (_event, rawChannel) => {
     const nextChannel = rawChannel === 'beta' ? 'beta' : 'stable';
-    if (updateChannel !== nextChannel) {
-      updateChannel = nextChannel;
-      saveDesktopPrefs();
-      applyUpdaterChannel();
-      if (updateState.status !== 'downloading' && updateState.status !== 'downloaded') {
-        setUpdateState({
-          status: 'idle',
-          channel: updateChannel,
-          latestVersion: null,
-          isPrerelease: false,
-          releaseNotes: null,
-          error: null,
-          downloadPercent: 0,
-          checkedAtMs: null,
-        });
-      } else {
-        setUpdateState({ channel: updateChannel });
-      }
+    updateChannel = nextChannel;
+    saveDesktopPrefs();
+    applyUpdaterChannel();
+    if (updateState.status !== 'downloading') {
+      setUpdateState({
+        status: 'idle',
+        channel: updateChannel,
+        latestVersion: null,
+        isPrerelease: false,
+        isDowngrade: false,
+        releaseNotes: null,
+        error: null,
+        downloadPercent: 0,
+        checkedAtMs: null,
+      });
+    } else {
+      setUpdateState({ channel: updateChannel });
     }
     return getUpdateSnapshot();
   });
@@ -1831,14 +1834,39 @@ function broadcastUpdateState() {
 
 function applyUpdaterChannel() {
   if (!autoUpdater || !canUseAutoUpdater()) return;
+  const currentIsBeta = isPrereleaseVersion(app.getVersion());
+  const [owner, repo] = UPDATE_REPO_SLUG.split('/');
   if (updateChannel === 'beta') {
-    autoUpdater.channel = 'beta';
+    autoUpdater.allowDowngrade = false;
     autoUpdater.allowPrerelease = true;
+    autoUpdater.channel = 'beta';
+    try {
+      autoUpdater.setFeedURL({
+        provider: 'github',
+        owner,
+        repo,
+        channel: 'beta',
+        releaseType: 'prerelease',
+      });
+    } catch {
+      // Fallback to property-based configuration above
+    }
   } else {
-    autoUpdater.channel = 'latest';
+    autoUpdater.allowDowngrade = currentIsBeta;
     autoUpdater.allowPrerelease = false;
+    autoUpdater.channel = 'latest';
+    try {
+      autoUpdater.setFeedURL({
+        provider: 'github',
+        owner,
+        repo,
+        channel: 'latest',
+        releaseType: 'release',
+      });
+    } catch {
+      // Fallback to property-based configuration above
+    }
   }
-  autoUpdater.allowDowngrade = false;
 }
 
 function initAutoUpdater() {
@@ -1860,6 +1888,8 @@ function initAutoUpdater() {
 
   autoUpdater.on('update-available', (info) => {
     const version = info && info.version ? normalizeVersion(info.version) : null;
+    const current = normalizeVersion(app.getVersion());
+    const isDowngrade = Boolean(version && compareVersions(version, current) < 0);
     const tagUrl = version
       ? `https://github.com/${UPDATE_REPO_SLUG}/releases/tag/v${version}`
       : RELEASES_PAGE_URL;
@@ -1867,6 +1897,7 @@ function initAutoUpdater() {
       status: 'available',
       latestVersion: version,
       isPrerelease: isPrereleaseVersion(version),
+      isDowngrade,
       releaseNotes: stripReleaseNotes(info && info.releaseNotes),
       releaseUrl: sanitizeReleaseUrl(tagUrl),
       downloadPercent: 0,
@@ -1881,6 +1912,7 @@ function initAutoUpdater() {
       latestVersion:
         info && info.version ? normalizeVersion(info.version) : normalizeVersion(app.getVersion()),
       isPrerelease: false,
+      isDowngrade: false,
       releaseNotes: null,
       releaseUrl: RELEASES_PAGE_URL,
       downloadPercent: 0,
@@ -1903,10 +1935,13 @@ function initAutoUpdater() {
 
   autoUpdater.on('update-downloaded', (info) => {
     const version = info && info.version ? normalizeVersion(info.version) : updateState.latestVersion;
+    const current = normalizeVersion(app.getVersion());
+    const isDowngrade = Boolean(version && compareVersions(version, current) < 0);
     setUpdateState({
       status: 'downloaded',
       latestVersion: version,
       isPrerelease: isPrereleaseVersion(version),
+      isDowngrade,
       releaseNotes: stripReleaseNotes(info && info.releaseNotes) || updateState.releaseNotes,
       downloadPercent: 100,
       error: null,
@@ -2009,12 +2044,20 @@ async function checkViaGitHubApi({ silent }) {
     const current = normalizeVersion(app.getVersion());
     const releaseUrl = sanitizeReleaseUrl(payload && payload.html_url);
     const isPre = Boolean(payload && payload.prerelease) || isPrereleaseVersion(latest);
+    const cmp = latest ? compareVersions(latest, current) : 0;
+    const isBetaToStableSwitch =
+      updateChannel === 'stable' &&
+      isPrereleaseVersion(current) &&
+      Boolean(latest) &&
+      !isPre &&
+      latest !== current;
 
-    if (latest && compareVersions(latest, current) > 0) {
+    if (latest && (cmp > 0 || isBetaToStableSwitch)) {
       setUpdateState({
         status: 'available',
         latestVersion: latest,
         isPrerelease: isPre,
+        isDowngrade: cmp < 0,
         releaseNotes: stripReleaseNotes(payload && payload.body),
         releaseUrl,
         downloadPercent: 0,
@@ -2026,6 +2069,7 @@ async function checkViaGitHubApi({ silent }) {
         status: 'up-to-date',
         latestVersion: latest || current,
         isPrerelease: isPre,
+        isDowngrade: false,
         releaseNotes: null,
         releaseUrl,
         downloadPercent: 0,
@@ -2100,6 +2144,7 @@ async function downloadUpdate() {
   }
   try {
     initAutoUpdater();
+    applyUpdaterChannel();
     lastCheckSilent = false;
     setUpdateState({
       status: 'downloading',
