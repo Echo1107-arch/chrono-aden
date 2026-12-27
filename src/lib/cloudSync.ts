@@ -9,6 +9,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   query,
@@ -34,7 +35,7 @@ import type {
   ServerProfile,
 } from '../types';
 
-export const APP_CLOUD_VERSION = '1.4.0-beta.4';
+export const APP_CLOUD_VERSION = '1.4.0-beta.5';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId || '';
 const LOCAL_DEVICE_CONFIG_KEY = 'aden_cloud_device_v1';
 const PAIRING_CODE_PREFIX = 'ADEN-AUTH-1.';
@@ -174,14 +175,6 @@ export function saveLocalDeviceConfig(cfg: LocalDeviceConfig): LocalDeviceConfig
   return safe;
 }
 
-function isFirestoreNotFound(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const code = (err as { code?: unknown }).code;
-  if (code === 'not-found') return true;
-  const msg = (err as { message?: unknown }).message;
-  return typeof msg === 'string' && msg.includes('No document to update');
-}
-
 function timestampToMs(ts: unknown): number {
   if (ts && typeof ts === 'object' && typeof (ts as Timestamp).toMillis === 'function') {
     return (ts as Timestamp).toMillis();
@@ -290,25 +283,34 @@ export async function ensureUserWorkspace(user: User): Promise<void> {
   const ref = doc(db, 'users', uid);
   const displayName = clampString(user.displayName || '', 'Игрок Адена', 80);
 
+  let exists = false;
+  try {
+    const snap = await getDoc(ref);
+    exists = snap.exists();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+
+  if (!exists) {
+    try {
+      await setDoc(ref, {
+        ownerId: uid,
+        displayName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (createErr) {
+      handleFirestoreError(createErr, OperationType.CREATE, path);
+    }
+    return;
+  }
+
   try {
     await updateDoc(ref, {
       displayName,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    if (isFirestoreNotFound(err)) {
-      try {
-        await setDoc(ref, {
-          ownerId: uid,
-          displayName,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } catch (createErr) {
-        handleFirestoreError(createErr, OperationType.CREATE, path);
-      }
-      return;
-    }
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
@@ -337,22 +339,31 @@ export async function upsertSyncedDevice(
     updatedAt: serverTimestamp(),
   };
 
+  let exists = false;
+  try {
+    const snap = await getDoc(ref);
+    exists = snap.exists();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+
+  if (!exists) {
+    try {
+      await setDoc(ref, {
+        ownerId: uid,
+        deviceId,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+      });
+    } catch (createErr) {
+      handleFirestoreError(createErr, OperationType.CREATE, path);
+    }
+    return;
+  }
+
   try {
     await updateDoc(ref, mutableFields);
   } catch (err) {
-    if (isFirestoreNotFound(err)) {
-      try {
-        await setDoc(ref, {
-          ownerId: uid,
-          deviceId,
-          ...mutableFields,
-          createdAt: serverTimestamp(),
-        });
-      } catch (createErr) {
-        handleFirestoreError(createErr, OperationType.CREATE, path);
-      }
-      return;
-    }
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
@@ -452,27 +463,36 @@ export async function upsertTrackerReport(
   const path = `users/${uid}/trackerReports/${built.reportId}`;
   const ref = doc(db, 'users', uid, 'trackerReports', built.reportId);
 
+  let exists = false;
+  try {
+    const snap = await getDoc(ref);
+    exists = snap.exists();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+
+  if (!exists) {
+    try {
+      await setDoc(ref, {
+        ownerId: uid,
+        deviceId: safeDeviceId,
+        characterId: built.characterId,
+        ...built.mutableFields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (createErr) {
+      handleFirestoreError(createErr, OperationType.CREATE, path);
+    }
+    return;
+  }
+
   try {
     await updateDoc(ref, {
       ...built.mutableFields,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    if (isFirestoreNotFound(err)) {
-      try {
-        await setDoc(ref, {
-          ownerId: uid,
-          deviceId: safeDeviceId,
-          characterId: built.characterId,
-          ...built.mutableFields,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } catch (createErr) {
-        handleFirestoreError(createErr, OperationType.CREATE, path);
-      }
-      return;
-    }
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }

@@ -54,10 +54,11 @@ export interface CloudTrackerSyncApi {
 function formatReadableError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   try {
-    const parsed = JSON.parse(raw) as { error?: string };
+    const parsed = JSON.parse(raw) as { error?: string; operationType?: string; path?: string };
     if (parsed?.error) {
       if (parsed.error.toLowerCase().includes('permission')) {
-        return 'Нет прав доступа к облаку. Проверьте, что вы вошли в аккаунт Google с подтверждённым email.';
+        const whereHint = parsed.operationType ? ` (${parsed.operationType})` : '';
+        return `Нет прав доступа к облачной базе${whereHint}. Убедитесь, что правила опубликованы в Firestore → Rules → Publish и вход выполнен через Google.`;
       }
       return parsed.error;
     }
