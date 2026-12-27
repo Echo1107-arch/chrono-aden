@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopCaptureWindow } from '../desktop';
-import { recognizeItemsWithIconsFromDataUrl, terminateFarmOcrWorker } from '../lib/farmOcr';
+import { terminateFarmOcrWorker } from '../lib/farmOcr';
 import { isDesktopApp } from '../lib/storage';
 import {
   getEffectiveCombatType,
   getOrCreateTracker,
-  matchInventoryItemsToConsumables,
   showsSoulshots,
   showsSpiritshots,
 } from '../lib/tracker';
@@ -116,11 +115,7 @@ export interface MultiWindowTrackerApi {
 export function characterHasConfiguredZones(character: Character): boolean {
   const cfg = character.tracker?.captureConfig;
   if (!cfg) return false;
-  return (
-    Object.values(cfg.zones ?? {}).some(Boolean) ||
-    Object.values(cfg.consumableZones ?? {}).some(Boolean) ||
-    Boolean(cfg.inventoryRect && cfg.syncInventoryOnPoll)
-  );
+  return Object.values(cfg.zones ?? {}).some(Boolean);
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, errorMessage: string): Promise<T> {
@@ -187,7 +182,6 @@ export function useMultiWindowTracker(
       Record<'soulshots' | 'spiritshots', { target: boolean; count: number } | null>
     >
   >(new Map());
-  const slotBaselineLumMapRef = useRef<Map<string, Record<string, number>>>(new Map());
 
   const patchRuntime = useCallback(
     (charId: string, patch: Partial<CharacterTrackerRuntime>) => {
@@ -648,7 +642,6 @@ export function useMultiWindowTracker(
       const curTracker = getOrCreateTracker(ch);
       const cfg = curTracker.captureConfig;
       const zones = cfg?.zones ?? {};
-      const consumableZones = cfg?.consumableZones ?? {};
       if (!characterHasConfiguredZones(ch)) {
         patchRuntime(charId, {
           captureError: 'Сначала разметьте хотя бы одну зону захвата.',
@@ -708,58 +701,21 @@ export function useMultiWindowTracker(
           source = entry.video;
         }
 
-        let baselineMap = slotBaselineLumMapRef.current.get(charId);
-        if (!baselineMap) {
-          baselineMap = {};
-          slotBaselineLumMapRef.current.set(charId, baselineMap);
-        }
-
-        const cooldownTrackedIds = new Set(
-          curTracker.consumables.filter((item) => item.trackCooldown).map((item) => item.id),
-        );
         const result = await withTimeout(
-          scanTrackerZonesFromSource(source, zones, consumableZones, {
-            slotBaselineLuminance: baselineMap,
-            cooldownTrackedIds,
-          }),
+          scanTrackerZonesFromSource(source, zones),
           25000,
           'Таймаут распознавания OCR.',
         );
         const scanNowMs = Date.now();
-
-        const detailEntries = Object.entries(result.consumableDetails);
         const prevRt = runtimesRef.current[charId] ?? EMPTY_CHAR_RUNTIME;
-        let nextSlotStatus = prevRt.slotRuntimeStatus;
-        if (detailEntries.length > 0) {
-          nextSlotStatus = { ...prevRt.slotRuntimeStatus };
-          for (const [cnsId, detail] of detailEntries) {
-            if (detail.cooldownState === 'ready' && detail.meanLuminance >= 50) {
-              const prevBase = baselineMap[cnsId] ?? 0;
-              baselineMap[cnsId] = Math.max(prevBase * 0.96, detail.meanLuminance);
-            }
-            nextSlotStatus[cnsId] = {
-              cooldownState: detail.cooldownState,
-              cooldownSeconds:
-                detail.cooldownState === 'cooldown' ? detail.cooldownSeconds : null,
-              capped99Plus:
-                detail.capped99Plus ||
-                Boolean(
-                  prevRt.slotRuntimeStatus[cnsId]?.capped99Plus &&
-                    detail.cooldownState === 'cooldown',
-                ),
-              updatedAtMs: scanNowMs,
-            };
-          }
-        }
 
         patchRuntime(charId, {
           lastScanAtMs: scanNowMs,
           pollCount: prevRt.pollCount + 1,
           lastReadFields: result.readCount,
-          slotRuntimeStatus: nextSlotStatus,
         });
 
-        if (result.readCount === 0 && !(cfg?.syncInventoryOnPoll && cfg.inventoryRect)) {
+        if (result.readCount === 0) {
           return;
         }
 
@@ -849,75 +805,7 @@ export function useMultiWindowTracker(
           }
         }
 
-        const cnsEntries = Object.entries(result.consumables);
         const nowMs = Date.now();
-        let workingConsumables = freshTracker.consumables;
-        let cnsChanged = false;
-
-        if (cnsEntries.length > 0) {
-          workingConsumables = workingConsumables.map((item) => {
-            if (
-              item.trackingMode === 'manual' ||
-              item.trackingMode === 'timer' ||
-              item.trackingMode === 'inventory'
-            ) {
-              return item;
-            }
-            const parsedCount = result.consumables[item.id];
-            if (typeof parsedCount === 'number' && parsedCount !== item.count) {
-              cnsChanged = true;
-              return {
-                ...item,
-                count: parsedCount,
-                lastSyncedAtMs: nowMs,
-                lastSyncedSource: 'slot_ocr' as const,
-              };
-            }
-            return item;
-          });
-        }
-
-        if (cfg?.syncInventoryOnPoll && cfg.inventoryRect) {
-          const frameUrl =
-            typeof source === 'string' ? source : captureFrameDataUrlFromVideo(source);
-          if (frameUrl) {
-            const invItems = await recognizeItemsWithIconsFromDataUrl(frameUrl, cfg.inventoryRect);
-            const { matchedUpdates, unmatchedItems } = matchInventoryItemsToConsumables(
-              workingConsumables,
-              invItems,
-            );
-            if (Object.keys(matchedUpdates).length > 0) {
-              workingConsumables = workingConsumables.map((item) => {
-                if (
-                  typeof result.consumables[item.id] === 'number' &&
-                  item.trackingMode !== 'inventory'
-                ) {
-                  return item;
-                }
-                const upd = matchedUpdates[item.id];
-                if (upd && upd.count !== item.count) {
-                  cnsChanged = true;
-                  return {
-                    ...item,
-                    count: upd.count,
-                    lastSyncedAtMs: nowMs,
-                    lastSyncedSource: 'inventory' as const,
-                  };
-                }
-                return item;
-              });
-            }
-            patchRuntime(charId, {
-              unmatchedInvItems: unmatchedItems.slice(0, 12),
-              lastInventorySummary: `Инвентарь: найдено ${invItems.length}, совпало ${Object.keys(matchedUpdates).length}`,
-            });
-          }
-        }
-
-        if (cnsChanged) {
-          patch.consumables = workingConsumables;
-          changed = true;
-        }
 
         if (changed) {
           onUpdateTrackerRef.current(
@@ -1149,7 +1037,7 @@ export function useMultiWindowTracker(
             const detected = await autoDetectTrackerZones(frame, {
               showSoulshots: showsSoulshots(combatType),
               showSpiritshots: showsSpiritshots(combatType),
-              consumables: curTracker.consumables,
+              consumables: [],
             });
 
             if (detected.foundLabels.length === 0) {

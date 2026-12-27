@@ -14,7 +14,6 @@ import {
 import {
   CATEGORY_LABELS,
   CHRONICLE_SHORT_LABELS,
-  HERO_BANNER_SRC,
 } from '../constants';
 import {
   formatCountdown,
@@ -192,13 +191,6 @@ export function OverviewView({
     }
   };
 
-  const activeTimers = timers.filter((t) => t.status === 'active');
-  const urgentCount = activeTimers.filter((t) => {
-    const rem = getRemainingMs(t, nowMs);
-    return rem > 0 && rem <= 3600 * 1000;
-  }).length;
-  const expiredCount = activeTimers.filter((t) => getRemainingMs(t, nowMs) <= 0).length;
-  const activeCharCount = characters.filter((c) => !c.muted).length;
 
   const expiringPaUrgencies = characters
     .map((c) => getBoostUrgency(c.premiumAccount, nowMs, boostThresholds))
@@ -525,91 +517,47 @@ export function OverviewView({
         </div>
       ) : (
         <div className="space-y-8">
-      {/* Compact Hero Strip with Subtle Scrim */}
-      <div className="relative overflow-hidden rounded-lg border border-[#232C3A] bg-[#131820]">
-        <img
-          src={HERO_BANNER_SRC}
-          alt="Антикварный хронометр"
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 w-full h-full object-cover opacity-25 pointer-events-none select-none"
-        />
-        <div
-          className="relative px-6 py-6 md:px-8 md:py-7 bg-gradient-to-r from-[#0C0F14]/95 via-[#0C0F14]/80 to-[#0C0F14]/45 flex flex-col md:flex-row md:items-end justify-between gap-6"
-        >
-          <div className="max-w-xl">
-            <h2 className="text-xl md:text-2xl font-display font-bold text-[#F1F5F9] text-balance">
-              Контроль событий, боссов и сроков предметов
-            </h2>
-            <p className="text-sm text-[#A6B1C2] mt-1.5 leading-relaxed">
-              Все таймеры, персонажи и звуковые сигналы хранятся только в вашем браузере и работают без интернета и внешних сервисов.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => onGoToView('templates')}
-              className="px-4 py-2 text-xs font-medium text-[#E6E9EF] bg-[#1A212C]/90 hover:bg-[#232D3C] border border-[#2F3B4D] rounded-md transition-colors whitespace-nowrap shrink-0"
-            >
-              Шаблоны L2
-            </button>
-            <button
-              type="button"
-              onClick={onNewTimer}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Новый таймер</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* 5-column Flat KPI Strip */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 border border-[#232C3A] rounded-lg bg-[#131820] divide-y xl:divide-y-0 xl:divide-x divide-[#232C3A]">
-        <div className="px-5 py-4">
-          <p className="text-xs text-[#8C98AB]">Активных таймеров</p>
-          <p className="text-2xl font-mono font-semibold tabular-nums text-[#F1F5F9] mt-1">
-            {activeTimers.length}
-          </p>
-        </div>
-        <div className="px-5 py-4">
-          <p className="text-xs text-[#8C98AB]">Истекают в течение часа</p>
-          <p className={`text-2xl font-mono font-semibold tabular-nums mt-1 ${urgentCount > 0 ? 'text-[#FBBF24]' : 'text-[#F1F5F9]'}`}>
-            {urgentCount}
-          </p>
-        </div>
-        <div className="px-5 py-4">
-          <p className="text-xs text-[#8C98AB]">Ожидают сброса</p>
-          <p className={`text-2xl font-mono font-semibold tabular-nums mt-1 ${expiredCount > 0 ? 'text-[#F87171]' : 'text-[#F1F5F9]'}`}>
-            {expiredCount}
-          </p>
-        </div>
-        <div className="px-5 py-4">
+      {/* Top KPI (PA & Bonuses) + Quick Actions */}
+      <div className="border border-[#232C3A] rounded-lg bg-[#131820] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="min-w-0">
           <p className="text-xs text-[#8C98AB]">
             {activeBonusDefs.length > 0
               ? `ПА и бонусы (до ${warningLabel})`
               : `ПА истекает (до ${warningLabel})`}
           </p>
-          <p className={`text-2xl font-mono font-semibold tabular-nums mt-1 ${expiringBoostsColor}`}>
-            {expiringBoostsCount}
-          </p>
-          {expiringBoostsCount > 0 && activeBonusDefs.length > 0 && (
-            <p className="text-[11px] font-mono tabular-nums text-[#7E8B9E] mt-0.5 truncate">
-              ПА: {expiringPaUrgencies.length}
-              {expiringByBonus.length === 1
-                ? ` · ${expiringByBonus[0].def.label}: ${expiringByBonus[0].urgs.length}`
-                : expiringExtraUrgencies.length > 0
-                  ? ` · Бонусы: ${expiringExtraUrgencies.length}`
-                  : ''}
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mt-1">
+            <p className={`text-2xl font-mono font-semibold tabular-nums ${expiringBoostsColor}`}>
+              {expiringBoostsCount}
             </p>
-          )}
+            {expiringBoostsCount > 0 && activeBonusDefs.length > 0 && (
+              <p className="text-xs font-mono tabular-nums text-[#7E8B9E] truncate">
+                ПА: {expiringPaUrgencies.length}
+                {expiringByBonus.length === 1
+                  ? ` · ${expiringByBonus[0].def.label}: ${expiringByBonus[0].urgs.length}`
+                  : expiringExtraUrgencies.length > 0
+                    ? ` · Бонусы: ${expiringExtraUrgencies.length}`
+                    : ''}
+              </p>
+            )}
+          </div>
         </div>
-        <div className="px-5 py-4">
-          <p className="text-xs text-[#8C98AB]">Персонажей со звуком</p>
-          <p className="text-2xl font-mono font-semibold tabular-nums text-[#F1F5F9] mt-1">
-            {activeCharCount}
-            <span className="text-sm font-normal text-[#64748B]"> / {characters.length}</span>
-          </p>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onGoToView('templates')}
+            className="px-4 py-2 text-xs font-medium text-[#E6E9EF] bg-[#1A212C] hover:bg-[#232D3C] border border-[#2F3B4D] rounded-md transition-colors whitespace-nowrap shrink-0"
+          >
+            Шаблоны L2
+          </button>
+          <button
+            type="button"
+            onClick={onNewTimer}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Новый таймер</span>
+          </button>
         </div>
       </div>
 

@@ -42,8 +42,6 @@ interface TrackerRegionCropModalProps {
   ) => void;
 }
 
-const CONSUMABLE_COLORS = ['#34D399', '#2DD4BF', '#A78BFA', '#F472B6', '#FBBF24', '#60A5FA'];
-
 export function TrackerRegionCropModal({
   open,
   frameDataUrl,
@@ -51,7 +49,6 @@ export function TrackerRegionCropModal({
   coinLabel,
   showSoulshots,
   showSpiritshots,
-  consumables,
   initialZones,
   initialConsumableZones,
   initialInventoryRect,
@@ -119,24 +116,6 @@ export function TrackerRegionCropModal({
           },
         ]
       : []),
-    {
-      id: 'inventoryRect',
-      label: 'Инвентарь (список)',
-      shortLabel: 'Инвентарь',
-      hint: 'область строк «название + кол-во» в инвентаре или отчёте',
-      color: '#10B981',
-      kind: 'field' as const,
-    },
-    ...consumables.map((item, idx) => ({
-      id: `cns:${item.id}`,
-      label: item.name,
-      shortLabel: item.name,
-      hint: item.trackCooldown
-        ? `всю иконку «${item.name}» на панели (для чтения числа и затемнения перезарядки)`
-        : `счётчик «${item.name}» на панели быстрого доступа`,
-      color: CONSUMABLE_COLORS[idx % CONSUMABLE_COLORS.length],
-      kind: 'consumable' as const,
-    })),
   ];
 
   const [activeTargetId, setActiveTargetId] = useState<string>('level');
@@ -148,16 +127,24 @@ export function TrackerRegionCropModal({
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [dragCurrent, setDragCurrent] = useState<{ x: number; y: number } | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const initialZonesRef = useRef(initialZones);
+  initialZonesRef.current = initialZones;
+  const initialConsumableZonesRef = useRef(initialConsumableZones);
+  initialConsumableZonesRef.current = initialConsumableZones;
+  const initialInventoryRectRef = useRef(initialInventoryRect);
+  initialInventoryRectRef.current = initialInventoryRect;
 
   useEffect(() => {
     if (!open) return;
-    setZones({ ...initialZones });
-    setConsumableZones({ ...initialConsumableZones });
-    setInventoryRect(initialInventoryRect ? { ...initialInventoryRect } : null);
+    setZones({ ...initialZonesRef.current });
+    setConsumableZones({ ...initialConsumableZonesRef.current });
+    setInventoryRect(
+      initialInventoryRectRef.current ? { ...initialInventoryRectRef.current } : null,
+    );
     setActiveTargetId('level');
     setDragStart(null);
     setDragCurrent(null);
-  }, [open, initialZones, initialConsumableZones, initialInventoryRect]);
+  }, [open]);
 
   if (!open) return null;
 

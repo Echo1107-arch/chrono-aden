@@ -5,14 +5,11 @@ import {
   ArrowUpRight,
   Camera,
   Check,
-  Clock,
   Coins,
   Crop,
-  FlaskConical,
   FolderPlus,
   History,
   Layers,
-  ListChecks,
   Minus,
   Monitor,
   Pencil,
@@ -33,19 +30,15 @@ import { CharacterEmblem } from '../components/CharacterEmblem';
 import { TrackerAddCharactersModal } from '../components/TrackerAddCharactersModal';
 import { TrackerRegionCropModal } from '../components/TrackerRegionCropModal';
 import {
-  ARCANEWORLD_CONSUMABLE_PRESETS,
   CHRONICLE_LABELS,
   COMBAT_TYPE_LABELS,
-  isArcaneWorldServer,
 } from '../constants';
 import {
   EMPTY_CHAR_RUNTIME,
   type MultiWindowTrackerApi,
 } from '../hooks/useMultiWindowTracker';
-import { createId } from '../lib/format';
 import { formatDateTimeInTz } from '../lib/schedule';
 import { autoDetectTrackerZones } from '../lib/trackerAutoDetect';
-import { recognizeItemsWithIconsFromDataUrl } from '../lib/farmOcr';
 import {
   computeDelta,
   countLowStockItems,
@@ -58,8 +51,6 @@ import {
   getCoinShortLabel,
   getEffectiveCombatType,
   getOrCreateTracker,
-  isShotLow,
-  matchInventoryItemsToConsumables,
   parseExpPercent,
   parseFlexibleNumber,
   showsSoulshots,
@@ -68,10 +59,8 @@ import {
 import type {
   Character,
   CharacterCombatType,
-  CharacterConsumableEntry,
   CharacterGroup,
   CharacterTrackerState,
-  ConsumableTrackingMode,
   NormalizedRect,
   ServerProfile,
   TimerItem,
@@ -424,7 +413,6 @@ export function TrackerView({
   allServerCharacters,
   deviceName,
   groups,
-  timers,
   selectedCharId,
   displayTimezone,
   multiTracker,
@@ -487,24 +475,6 @@ export function TrackerView({
   const [expRawDraft, setExpRawDraft] = useState('');
   const [snapshotNote, setSnapshotNote] = useState('');
 
-  const [newConsumableName, setNewConsumableName] = useState('');
-  const [newConsumableCount, setNewConsumableCount] = useState('1');
-  const [newConsumableThreshold, setNewConsumableThreshold] = useState('');
-  const [newConsumableMode, setNewConsumableMode] = useState<ConsumableTrackingMode>('auto');
-  const [newConsumableTimerId, setNewConsumableTimerId] = useState('');
-  const [newConsumablePerCycle, setNewConsumablePerCycle] = useState('1');
-  const [newConsumableTrackCooldown, setNewConsumableTrackCooldown] = useState(true);
-
-  const [editingConsumableId, setEditingConsumableId] = useState<string | null>(null);
-  const [editConsumableName, setEditConsumableName] = useState('');
-  const [editConsumableCount, setEditConsumableCount] = useState('');
-  const [editConsumableThreshold, setEditConsumableThreshold] = useState('');
-  const [editConsumableMode, setEditConsumableMode] = useState<ConsumableTrackingMode>('auto');
-  const [editConsumableTimerId, setEditConsumableTimerId] = useState('');
-  const [editConsumablePerCycle, setEditConsumablePerCycle] = useState('1');
-  const [editConsumableTrackCooldown, setEditConsumableTrackCooldown] = useState(false);
-
-  const [scanningInventory, setScanningInventory] = useState(false);
   const [autoDetecting, setAutoDetecting] = useState(false);
   const [capturingFrame, setCapturingFrame] = useState(false);
   const [cropOpen, setCropOpen] = useState(false);
@@ -530,9 +500,6 @@ export function TrackerView({
   const lastScanAtMs = selectedRuntime.lastScanAtMs;
   const lastReadFields = selectedRuntime.lastReadFields;
   const captureError = selectedRuntime.captureError;
-  const unmatchedInvItems = selectedRuntime.unmatchedInvItems;
-  const lastInventorySummary = selectedRuntime.lastInventorySummary;
-  const slotRuntimeStatus = selectedRuntime.slotRuntimeStatus;
 
   const currentIntervalSec = Math.max(
     2,
@@ -545,7 +512,6 @@ export function TrackerView({
     const t = getOrCreateTracker(selectedChar);
     setExpPctDraft(t.expPercent.toFixed(2));
     setExpRawDraft(typeof t.expRaw === 'number' ? String(t.expRaw) : '');
-    setEditingConsumableId(null);
   }, [selectedChar?.id, selectedChar?.tracker?.expPercent, selectedChar?.tracker?.expRaw]);
 
   useEffect(() => {
@@ -576,7 +542,7 @@ export function TrackerView({
       <div className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <p className="text-sm text-[#9BA6B8] max-w-2xl">
-            Отслеживайте уровень, опыт, адену, {coinLabel.toLowerCase()}, расходные предметы и заряды по персонажам, добавленным на это устройство.
+            Отслеживайте уровень, опыт, адену, {coinLabel.toLowerCase()} и заряды по персонажам, добавленным на это устройство.
           </p>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium bg-[#131820] border border-[#232C3A] rounded text-[#CBD5E1]">
@@ -733,181 +699,6 @@ export function TrackerView({
     });
   };
 
-  const addConsumable = (
-    nameInput: string,
-    countInput: number,
-    thresholdInput?: number,
-    trackCooldownInput?: boolean,
-  ) => {
-    const cleanName = nameInput.trim().slice(0, 60);
-    if (!cleanName) return;
-    const existing = tracker.consumables.find(
-      (item) => item.name.toLowerCase() === cleanName.toLowerCase(),
-    );
-    if (existing) {
-      patchTracker({
-        consumables: tracker.consumables.map((item) =>
-          item.id === existing.id
-            ? {
-                ...item,
-                count: Math.max(0, item.count + countInput),
-                ...(typeof thresholdInput === 'number' && thresholdInput > 0
-                  ? { lowThreshold: thresholdInput }
-                  : {}),
-                ...(trackCooldownInput === true ? { trackCooldown: true } : {}),
-              }
-            : item,
-        ),
-      });
-    } else {
-      const entry: CharacterConsumableEntry = {
-        id: createId('cns'),
-        name: cleanName,
-        count: Math.max(0, Math.round(countInput)),
-        ...(typeof thresholdInput === 'number' && thresholdInput > 0
-          ? { lowThreshold: Math.round(thresholdInput) }
-          : {}),
-        ...(trackCooldownInput === true ? { trackCooldown: true } : {}),
-      };
-      patchTracker({
-        consumables: [...tracker.consumables, entry],
-      });
-    }
-  };
-
-  const handleAddConsumableSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanName = newConsumableName.trim().slice(0, 60);
-    if (!cleanName) return;
-    const count = parseFlexibleNumber(newConsumableCount, false) ?? 0;
-    const threshold = newConsumableThreshold.trim()
-      ? (parseFlexibleNumber(newConsumableThreshold, false) ?? undefined)
-      : undefined;
-    const perCycle = Math.max(
-      1,
-      Math.min(9999, Number.parseInt(newConsumablePerCycle, 10) || 1),
-    );
-    const linkedTimerId = newConsumableTimerId || undefined;
-    const trackingMode = newConsumableMode !== 'auto' ? newConsumableMode : undefined;
-
-    const existing = tracker.consumables.find(
-      (item) => item.name.toLowerCase() === cleanName.toLowerCase(),
-    );
-    if (existing) {
-      patchTracker({
-        consumables: tracker.consumables.map((item) =>
-          item.id === existing.id
-            ? {
-                ...item,
-                count: Math.max(0, item.count + count),
-                ...(typeof threshold === 'number' && threshold > 0 ? { lowThreshold: threshold } : {}),
-                ...(trackingMode ? { trackingMode } : {}),
-                ...(linkedTimerId ? { linkedTimerId, consumePerCycle: perCycle } : {}),
-                ...(newConsumableTrackCooldown ? { trackCooldown: true } : {}),
-              }
-            : item,
-        ),
-      });
-    } else {
-      const entry: CharacterConsumableEntry = {
-        id: createId('cns'),
-        name: cleanName,
-        count: Math.max(0, Math.round(count)),
-        ...(typeof threshold === 'number' && threshold > 0 ? { lowThreshold: Math.round(threshold) } : {}),
-        ...(trackingMode ? { trackingMode } : {}),
-        ...(linkedTimerId ? { linkedTimerId, consumePerCycle: perCycle } : {}),
-        ...(newConsumableTrackCooldown ? { trackCooldown: true } : {}),
-      };
-      patchTracker({
-        consumables: [...tracker.consumables, entry],
-      });
-    }
-    setNewConsumableName('');
-    setNewConsumableCount('1');
-    setNewConsumableThreshold('');
-    setNewConsumableMode('auto');
-    setNewConsumableTimerId('');
-    setNewConsumablePerCycle('1');
-    setNewConsumableTrackCooldown(true);
-  };
-
-  const handleUpdateConsumableCount = (id: string, nextCount: number) => {
-    patchTracker({
-      consumables: tracker.consumables.map((item) =>
-        item.id === id ? { ...item, count: Math.max(0, Math.round(nextCount)) } : item,
-      ),
-    });
-  };
-
-  const handleStartEditConsumable = (item: CharacterConsumableEntry) => {
-    setEditingConsumableId(item.id);
-    setEditConsumableName(item.name);
-    setEditConsumableCount(String(item.count));
-    setEditConsumableThreshold(
-      typeof item.lowThreshold === 'number' && item.lowThreshold > 0
-        ? String(item.lowThreshold)
-        : '',
-    );
-    setEditConsumableMode(item.trackingMode ?? 'auto');
-    setEditConsumableTimerId(item.linkedTimerId ?? '');
-    setEditConsumablePerCycle(String(item.consumePerCycle ?? 1));
-    setEditConsumableTrackCooldown(Boolean(item.trackCooldown));
-  };
-
-  const handleSaveEditConsumable = () => {
-    if (!editingConsumableId) return;
-    const cleanName = editConsumableName.trim().slice(0, 60);
-    if (!cleanName) return;
-    const count = parseFlexibleNumber(editConsumableCount, false) ?? 0;
-    const threshold = editConsumableThreshold.trim()
-      ? (parseFlexibleNumber(editConsumableThreshold, false) ?? undefined)
-      : undefined;
-    const perCycle = Math.max(
-      1,
-      Math.min(9999, Number.parseInt(editConsumablePerCycle, 10) || 1),
-    );
-    const linkedTimerId = editConsumableTimerId || undefined;
-    const trackingMode = editConsumableMode !== 'auto' ? editConsumableMode : undefined;
-
-    patchTracker({
-      consumables: tracker.consumables.map((item) =>
-        item.id === editingConsumableId
-          ? {
-              id: item.id,
-              name: cleanName,
-              count: Math.max(0, count),
-              ...(typeof threshold === 'number' && threshold > 0
-                ? { lowThreshold: threshold }
-                : {}),
-              ...(trackingMode ? { trackingMode } : {}),
-              ...(linkedTimerId ? { linkedTimerId, consumePerCycle: perCycle } : {}),
-              ...(editConsumableTrackCooldown ? { trackCooldown: true } : {}),
-              ...(item.lastSyncedAtMs ? { lastSyncedAtMs: item.lastSyncedAtMs } : {}),
-              ...(item.lastSyncedSource ? { lastSyncedSource: item.lastSyncedSource } : {}),
-            }
-          : item,
-      ),
-    });
-    setEditingConsumableId(null);
-  };
-
-  const handleDeleteConsumable = (id: string) => {
-    const curCfg = tracker.captureConfig;
-    let nextCfg: TrackerCaptureConfig | undefined = curCfg;
-    if (curCfg?.consumableZones && id in curCfg.consumableZones) {
-      const nextCz = { ...curCfg.consumableZones };
-      delete nextCz[id];
-      nextCfg = {
-        ...curCfg,
-        consumableZones: nextCz,
-      };
-    }
-    patchTracker({
-      consumables: tracker.consumables.filter((item) => item.id !== id),
-      ...(nextCfg ? { captureConfig: nextCfg } : {}),
-    });
-  };
-
   const captureConfig: TrackerCaptureConfig = tracker.captureConfig ?? {
     intervalSec: 5,
     zones: {},
@@ -955,7 +746,7 @@ export function TrackerView({
       const detected = await autoDetectTrackerZones(frame, {
         showSoulshots: showSoul,
         showSpiritshots: showSpirit,
-        consumables: tracker.consumables,
+        consumables: [],
       });
       if (detected.foundLabels.length === 0) {
         multiTracker.setCharCaptureError(
@@ -970,7 +761,6 @@ export function TrackerView({
       };
       const nextConsumableZones: Record<string, NormalizedRect | null> = {
         ...(captureConfig.consumableZones ?? {}),
-        ...detected.consumableZones,
       };
       const selectedWin = desktopWindows.find((w) => w.id === selectedWindowId);
       const sourceName = desktopAvailable
@@ -1012,69 +802,12 @@ export function TrackerView({
     });
     setCropOpen(false);
     multiTracker.setCharCaptureError(selectedChar.id, '');
-    const totalZones =
-      Object.values(nextZones).filter(Boolean).length +
-      Object.values(nextConsumableZones).filter(Boolean).length +
-      (nextInventoryRect ? 1 : 0);
+    const totalZones = Object.values(nextZones).filter(Boolean).length;
     onNotify(
       'Зоны сохранены',
       `${selectedChar.name} · настроено зон: ${totalZones}`,
       'info',
     );
-  };
-
-  const handleScanInventoryNow = async () => {
-    if (!captureConfig.inventoryRect) {
-      multiTracker.setCharCaptureError(
-        selectedChar.id,
-        'Сначала выделите зону «Инвентарь (список)» в разметке зон.',
-      );
-      return;
-    }
-    setScanningInventory(true);
-    multiTracker.setCharCaptureError(selectedChar.id, '');
-    try {
-      const frame = await grabSelectedSnapshot();
-      if (!frame) return;
-      const scanned = await recognizeItemsWithIconsFromDataUrl(frame, captureConfig.inventoryRect);
-      const { matchedUpdates, unmatchedItems } = matchInventoryItemsToConsumables(
-        tracker.consumables,
-        scanned,
-      );
-      const nowMs = Date.now();
-      const matchedCount = Object.keys(matchedUpdates).length;
-      if (matchedCount > 0) {
-        patchTracker({
-          consumables: tracker.consumables.map((item) => {
-            const upd = matchedUpdates[item.id];
-            if (!upd) return item;
-            return {
-              ...item,
-              count: upd.count,
-              lastSyncedAtMs: nowMs,
-              lastSyncedSource: 'inventory' as const,
-            };
-          }),
-        });
-      }
-      multiTracker.setCharInventoryFeedback(
-        selectedChar.id,
-        unmatchedItems.slice(0, 12),
-        `Сверено: найдено ${scanned.length}, обновлено ${matchedCount}`,
-      );
-      onNotify(
-        'Инвентарь проверен',
-        `Найдено строк: ${scanned.length} · совпало с трекером: ${matchedCount}`,
-        'info',
-      );
-    } catch {
-      multiTracker.setCharCaptureError(
-        selectedChar.id,
-        'Не удалось распознать список предметов из зоны инвентаря.',
-      );
-    } finally {
-      setScanningInventory(false);
-    }
   };
 
   const configuredFieldList: { field: TrackerScanField; label: string }[] = [
@@ -1088,21 +821,11 @@ export function TrackerView({
   const configuredFieldCount = configuredFieldList.filter((item) =>
     Boolean(captureConfig.zones[item.field]),
   ).length;
-  const configuredConsumableCount = tracker.consumables.filter((item) =>
-    Boolean(captureConfig.consumableZones?.[item.id]),
-  ).length;
-  const hasInventoryZone = Boolean(captureConfig.inventoryRect);
-  const totalConfiguredZones =
-    configuredFieldCount + configuredConsumableCount + (hasInventoryZone ? 1 : 0);
+  const totalConfiguredZones = configuredFieldCount;
   const sourceReady = desktopAvailable ? Boolean(selectedWindowId) : browserStreamActive;
   const activeSourceLabel = desktopAvailable
     ? desktopWindows.find((w) => w.id === selectedWindowId)?.name || ''
     : browserSourceName;
-
-  const timerById = new Map(timers.map((t) => [t.id, t]));
-  const availableLinkTimers = timers.filter(
-    (t) => t.scope === 'global' || t.characterIds.includes(selectedChar.id),
-  );
 
   const soulPresent = tracker.soulshots > 0;
   const spiritPresent = tracker.spiritshots > 0;
@@ -1933,7 +1656,7 @@ export function TrackerView({
               onClick={() => void handleAutoDetectZones()}
               disabled={!sourceReady || capturingFrame || autoDetecting}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#221D12] hover:bg-[#2E2615] border border-[#6E5626] text-[#F3CA7A] rounded-md transition-colors disabled:opacity-40 whitespace-nowrap"
-              title="Автоматически найти Уровень, % опыта, Адену, Монеты, Заряды Души/Духа и известные расходники на кадре игры"
+              title="Автоматически найти Уровень, % опыта, Адену, Монеты и Заряды Души/Духа на кадре игры"
             >
               <Sparkles className={`w-3.5 h-3.5 ${autoDetecting ? 'animate-pulse' : ''}`} />
               <span>{autoDetecting ? 'Поиск зон...' : 'Автопоиск зон'}</span>
@@ -2124,38 +1847,6 @@ export function TrackerView({
                 </span>
               );
             })}
-            <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded border ${
-                configuredConsumableCount > 0
-                  ? 'bg-[#172420]/70 border-[#25453A] text-[#6EE7B7]'
-                  : 'bg-[#0C0F14] border-[#232C3A] text-[#6F7E94]'
-              }`}
-            >
-              Слоты: {configuredConsumableCount}/{tracker.consumables.length}
-            </span>
-            <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded border ${
-                hasInventoryZone
-                  ? 'bg-[#172420]/70 border-[#25453A] text-[#6EE7B7]'
-                  : 'bg-[#0C0F14] border-[#232C3A] text-[#6F7E94]'
-              }`}
-            >
-              {hasInventoryZone && <Check className="w-3 h-3 shrink-0" />}
-              <span>Инвентарь</span>
-            </span>
-            {hasInventoryZone && (
-              <label className="inline-flex items-center gap-1.5 ml-1 text-[11px] text-[#9BA6B8] cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={Boolean(captureConfig.syncInventoryOnPoll)}
-                  onChange={(e) =>
-                    updateCaptureConfig({ syncInventoryOnPoll: e.target.checked })
-                  }
-                  className="accent-[#D4A14A]"
-                />
-                <span>Сверять при опросе</span>
-              </label>
-            )}
           </div>
 
           <div className="text-[11px] font-mono tabular-nums text-[#8C98AB] shrink-0">
@@ -2376,476 +2067,6 @@ export function TrackerView({
         )}
       </div>
 
-      {/* Consumables */}
-      <section className="bg-[#131820] border border-[#232C3A] rounded-lg p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 min-w-0">
-            <FlaskConical className="w-4 h-4 text-[#34D399] shrink-0" />
-            <h3 className="text-sm font-display font-semibold text-[#F1F5F9]">
-              Расходные предметы
-            </h3>
-            <span className="text-xs font-mono tabular-nums text-[#6F7E94]">
-              ({tracker.consumables.length})
-            </span>
-            <span className="hidden md:inline-flex items-center px-2 py-0.5 text-[10px] font-medium rounded bg-[#0C0F14] border border-[#232C3A] text-[#8C98AB]">
-              Комбинированный режим: слоты · инвентарь · таймеры
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {lastInventorySummary && (
-              <span className="text-[11px] font-mono tabular-nums text-[#6EE7B7]">
-                {lastInventorySummary}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => void handleScanInventoryNow()}
-              disabled={!sourceReady || !hasInventoryZone || scanningInventory}
-              title={
-                !hasInventoryZone
-                  ? 'Выделите зону «Инвентарь (список)» в кнопке «Настроить зоны»'
-                  : 'Считать список предметов из зоны инвентаря и обновить совпадения'
-              }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#CBD5E1] hover:text-[#F1F5F9] rounded-md transition-colors disabled:opacity-40 whitespace-nowrap"
-            >
-              <ListChecks className={`w-3.5 h-3.5 text-[#34D399] ${scanningInventory ? 'animate-pulse' : ''}`} />
-              <span>{scanningInventory ? 'Сканирую...' : 'Сверить инвентарь'}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Add consumable form */}
-        <form onSubmit={handleAddConsumableSubmit} className="space-y-2">
-          <div className="grid grid-cols-1 sm:grid-cols-[1fr_100px_100px_auto] gap-2">
-            <input
-              type="text"
-              value={newConsumableName}
-              onChange={(e) => setNewConsumableName(e.target.value)}
-              placeholder="Название предмета (например: Зелье HP)"
-              maxLength={60}
-              className="px-3 py-2 text-xs bg-[#0C0F14] border border-[#283344] rounded-md text-[#F1F5F9] placeholder-[#526075] focus:outline-none focus:border-[#D4A14A]"
-            />
-            <input
-              type="text"
-              value={newConsumableCount}
-              onChange={(e) => setNewConsumableCount(e.target.value)}
-              placeholder="Кол-во"
-              className="px-3 py-2 text-xs font-mono tabular-nums bg-[#0C0F14] border border-[#283344] rounded-md text-[#F1F5F9] placeholder-[#526075] focus:outline-none focus:border-[#D4A14A]"
-            />
-            <input
-              type="text"
-              value={newConsumableThreshold}
-              onChange={(e) => setNewConsumableThreshold(e.target.value)}
-              placeholder="Порог (опц.)"
-              className="px-3 py-2 text-xs font-mono tabular-nums bg-[#0C0F14] border border-[#283344] rounded-md text-[#F1F5F9] placeholder-[#526075] focus:outline-none focus:border-[#D4A14A]"
-            />
-            <button
-              type="submit"
-              disabled={!newConsumableName.trim()}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors whitespace-nowrap disabled:opacity-40"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Добавить</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-[180px_1fr_110px] gap-2">
-            <select
-              value={newConsumableMode}
-              onChange={(e) => setNewConsumableMode(e.target.value as ConsumableTrackingMode)}
-              className="px-2.5 py-1.5 text-[11px] bg-[#0C0F14] border border-[#232C3A] rounded-md text-[#CBD5E1] focus:outline-none focus:border-[#D4A14A]"
-              aria-label="Режим отслеживания"
-            >
-              <option value="auto">Режим: Комбинированный</option>
-              <option value="slot_ocr">Только слот панели (OCR)</option>
-              <option value="inventory">Только инвентарь (OCR)</option>
-              <option value="timer">Только по таймеру</option>
-              <option value="manual">Только вручную</option>
-            </select>
-
-            <select
-              value={newConsumableTimerId}
-              onChange={(e) => setNewConsumableTimerId(e.target.value)}
-              className="px-2.5 py-1.5 text-[11px] bg-[#0C0F14] border border-[#232C3A] rounded-md text-[#CBD5E1] focus:outline-none focus:border-[#D4A14A]"
-              aria-label="Связанный таймер для автосписания"
-            >
-              <option value="">Без привязки к таймеру</option>
-              {availableLinkTimers.map((tm) => (
-                <option key={tm.id} value={tm.id}>
-                  Списывать по таймеру: {tm.title}
-                </option>
-              ))}
-            </select>
-
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11px] text-[#6F7E94] whitespace-nowrap">−шт./цикл</span>
-              <input
-                type="number"
-                min={1}
-                max={9999}
-                value={newConsumablePerCycle}
-                onChange={(e) => setNewConsumablePerCycle(e.target.value)}
-                disabled={!newConsumableTimerId}
-                className="w-full min-w-[52px] px-2 py-1.5 text-[11px] font-mono tabular-nums bg-[#0C0F14] border border-[#232C3A] rounded-md text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A] text-right disabled:opacity-40"
-              />
-            </div>
-          </div>
-
-          <label className="inline-flex items-center gap-2 text-[11px] text-[#9BA6B8] cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={newConsumableTrackCooldown}
-              onChange={(e) => setNewConsumableTrackCooldown(e.target.checked)}
-              className="accent-[#D4A14A]"
-            />
-            <span>Учитывать градиент перезарядки (не затирать кол-во при затемнении и отмечать готовность)</span>
-          </label>
-        </form>
-
-        {/* Quick presets */}
-        {isArcaneWorldServer(activeServer) && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-medium text-[#E6B862] mr-1">
-              ArcaneWorld GoD EU:
-            </span>
-            {ARCANEWORLD_CONSUMABLE_PRESETS.map((preset) => {
-              const alreadyAdded = tracker.consumables.some(
-                (item) => item.name.toLowerCase() === preset.name.toLowerCase(),
-              );
-              return (
-                <button
-                  key={preset.name}
-                  type="button"
-                  onClick={() => addConsumable(preset.name, alreadyAdded ? 0 : 1, undefined, preset.hasCooldownSweep)}
-                  title="Добавить предмет с учётом градиента перезарядки (КД) и отметки 99+"
-                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border transition-colors ${
-                    alreadyAdded
-                      ? 'bg-[#221D12]/60 border-[#5D4921] text-[#E6B862]/80 hover:border-[#D4A14A]'
-                      : 'bg-[#221D12] hover:bg-[#2E2615] border-[#5D4921] text-[#F3CA7A]'
-                  }`}
-                >
-                  {alreadyAdded ? (
-                    <Check className="w-3 h-3 shrink-0" />
-                  ) : (
-                    <Plus className="w-3 h-3 shrink-0" />
-                  )}
-                  <span>{preset.name}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Unmatched items discovered in inventory scan */}
-        {unmatchedInvItems.length > 0 && (
-          <div className="bg-[#0C0F14] border border-[#23322E] rounded-md p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium text-[#6EE7B7]">
-                Найдено в инвентаре (не в списке): {unmatchedInvItems.length}
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  multiTracker.setCharInventoryFeedback(selectedChar.id, [], lastInventorySummary)
-                }
-                className="text-[11px] text-[#7E8B9E] hover:text-[#CBD5E1]"
-              >
-                Скрыть
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {unmatchedInvItems.map((inv, idx) => (
-                <button
-                  key={`${inv.name}_${idx}`}
-                  type="button"
-                  onClick={() => {
-                    addConsumable(inv.name, inv.count);
-                    multiTracker.setCharInventoryFeedback(
-                      selectedChar.id,
-                      unmatchedInvItems.filter((_, i) => i !== idx),
-                      lastInventorySummary,
-                    );
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] bg-[#131820] hover:bg-[#1B2524] border border-[#25453A] text-[#E6E9EF] rounded transition-colors"
-                >
-                  <Plus className="w-3 h-3 text-[#34D399]" />
-                  <span className="truncate max-w-[160px]">{inv.name}</span>
-                  <span className="font-mono tabular-nums text-[#6EE7B7]">
-                    {formatCompactNumber(inv.count)}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Consumables list */}
-        {tracker.consumables.length === 0 ? (
-          <div className="border border-dashed border-[#232C3A] rounded-md py-6 text-center text-xs text-[#6F7E94]">
-            Список расходников пуст. Добавьте зелья, свитки, руду или коктейли выше.
-          </div>
-        ) : (
-          <div className="border border-[#1E2633] rounded-md overflow-hidden divide-y divide-[#1E2633]">
-            {tracker.consumables.map((item) => {
-              const isLow = isShotLow(item.count, item.lowThreshold);
-              const isEditing = editingConsumableId === item.id;
-              const hasSlotZone = Boolean(captureConfig.consumableZones?.[item.id]);
-              const linkedTimer = item.linkedTimerId ? timerById.get(item.linkedTimerId) : undefined;
-              const modeLabel =
-                item.trackingMode === 'manual'
-                  ? 'Вручную'
-                  : item.trackingMode === 'slot_ocr'
-                    ? 'Слот'
-                    : item.trackingMode === 'inventory'
-                      ? 'Инвентарь'
-                      : item.trackingMode === 'timer'
-                        ? 'Таймер'
-                        : null;
-
-              if (isEditing) {
-                return (
-                  <div key={item.id} className="p-3 bg-[#0F141B] space-y-2">
-                    <div className="grid grid-cols-1 sm:grid-cols-[1fr_100px_100px_auto] gap-2 items-center">
-                      <input
-                        type="text"
-                        value={editConsumableName}
-                        onChange={(e) => setEditConsumableName(e.target.value)}
-                        maxLength={60}
-                        className="px-2.5 py-1.5 text-xs bg-[#0C0F14] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
-                      />
-                      <input
-                        type="text"
-                        value={editConsumableCount}
-                        onChange={(e) => setEditConsumableCount(e.target.value)}
-                        placeholder="Кол-во"
-                        className="px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#0C0F14] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
-                      />
-                      <input
-                        type="text"
-                        value={editConsumableThreshold}
-                        onChange={(e) => setEditConsumableThreshold(e.target.value)}
-                        placeholder="Порог"
-                        className="px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#0C0F14] border border-[#283344] rounded text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
-                      />
-                      <div className="flex items-center gap-1.5 justify-end">
-                        <button
-                          type="button"
-                          onClick={handleSaveEditConsumable}
-                          className="px-2.5 py-1.5 text-xs font-medium bg-[#D4A14A] text-[#111317] rounded hover:bg-[#E2B361] transition-colors"
-                        >
-                          Сохранить
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingConsumableId(null)}
-                          className="px-2.5 py-1.5 text-xs bg-[#1A212C] text-[#CBD5E1] rounded hover:bg-[#232D3C] transition-colors"
-                        >
-                          Отмена
-                        </button>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-[180px_1fr_110px] gap-2">
-                      <select
-                        value={editConsumableMode}
-                        onChange={(e) =>
-                          setEditConsumableMode(e.target.value as ConsumableTrackingMode)
-                        }
-                        className="px-2.5 py-1.5 text-[11px] bg-[#0C0F14] border border-[#232C3A] rounded text-[#CBD5E1] focus:outline-none focus:border-[#D4A14A]"
-                      >
-                        <option value="auto">Режим: Комбинированный</option>
-                        <option value="slot_ocr">Только слот панели (OCR)</option>
-                        <option value="inventory">Только инвентарь (OCR)</option>
-                        <option value="timer">Только по таймеру</option>
-                        <option value="manual">Только вручную</option>
-                      </select>
-                      <select
-                        value={editConsumableTimerId}
-                        onChange={(e) => setEditConsumableTimerId(e.target.value)}
-                        className="px-2.5 py-1.5 text-[11px] bg-[#0C0F14] border border-[#232C3A] rounded text-[#CBD5E1] focus:outline-none focus:border-[#D4A14A]"
-                      >
-                        <option value="">Без привязки к таймеру</option>
-                        {availableLinkTimers.map((tm) => (
-                          <option key={tm.id} value={tm.id}>
-                            Списывать по таймеру: {tm.title}
-                          </option>
-                        ))}
-                      </select>
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[11px] text-[#6F7E94] whitespace-nowrap">−шт.</span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={9999}
-                          value={editConsumablePerCycle}
-                          onChange={(e) => setEditConsumablePerCycle(e.target.value)}
-                          disabled={!editConsumableTimerId}
-                          className="w-full min-w-[52px] px-2 py-1.5 text-[11px] font-mono tabular-nums bg-[#0C0F14] border border-[#232C3A] rounded text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A] text-right disabled:opacity-40"
-                        />
-                      </div>
-                    </div>
-                    <label className="inline-flex items-center gap-2 text-[11px] text-[#9BA6B8] cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={editConsumableTrackCooldown}
-                        onChange={(e) => setEditConsumableTrackCooldown(e.target.checked)}
-                        className="accent-[#D4A14A]"
-                      />
-                      <span>Учитывать градиент затемнения перезарядки (КД)</span>
-                    </label>
-                  </div>
-                );
-              }
-
-              const syncTip = item.lastSyncedAtMs
-                ? `Обновлено (${
-                    item.lastSyncedSource === 'slot_ocr'
-                      ? 'слот'
-                      : item.lastSyncedSource === 'inventory'
-                        ? 'инвентарь'
-                        : 'таймер'
-                  }): ${formatDateTimeInTz(item.lastSyncedAtMs, displayTimezone)}`
-                : undefined;
-
-              return (
-                <div
-                  key={item.id}
-                  className={`px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-colors ${
-                    isLow ? 'bg-[#1F1510]/60' : 'hover:bg-[#171E29]'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center gap-2 min-w-0">
-                    {isLow ? (
-                      <AlertTriangle className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />
-                    ) : (
-                      <span className="w-2 h-2 rounded-full bg-[#34D399]/70 shrink-0" />
-                    )}
-                    <span className="text-sm text-[#E6E9EF] truncate" title={syncTip}>
-                      {item.name}
-                    </span>
-                    {typeof item.lowThreshold === 'number' && item.lowThreshold > 0 && (
-                      <span className="text-[10px] font-mono tabular-nums text-[#6F7E94] shrink-0">
-                        порог: {formatCompactNumber(item.lowThreshold)}
-                      </span>
-                    )}
-                    {hasSlotZone && (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] rounded bg-[#172420]/70 border border-[#25453A] text-[#6EE7B7]">
-                        <Crop className="w-2.5 h-2.5" />
-                        Слот
-                      </span>
-                    )}
-                    {(() => {
-                      const runtime = slotRuntimeStatus[item.id];
-                      if (item.trackCooldown && hasSlotZone && runtime?.cooldownState === 'cooldown') {
-                        return (
-                          <span
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono tabular-nums rounded bg-[#1C2230] border border-[#3B4B66] text-[#93C5FD]"
-                            title="Обнаружена перезарядка — обновление количества пропущено"
-                          >
-                            <Clock className="w-2.5 h-2.5 shrink-0" />
-                            {typeof runtime.cooldownSeconds === 'number'
-                              ? `КД ${runtime.cooldownSeconds}с`
-                              : 'Перезарядка'}
-                          </span>
-                        );
-                      }
-                      if (item.trackCooldown && hasSlotZone && runtime?.cooldownState === 'ready') {
-                        return (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] rounded bg-[#172420] border border-[#25453A] text-[#34D399]">
-                            <Check className="w-2.5 h-2.5 shrink-0" />
-                            Готов
-                          </span>
-                        );
-                      }
-                      if (item.trackCooldown && !hasSlotZone) {
-                        return (
-                          <span
-                            className="px-1.5 py-0.5 text-[10px] rounded bg-[#0C0F14] border border-[#232C3A] text-[#7E8B9E]"
-                            title="При разметке слота выделяйте всю иконку, чтобы определять затемнение перезарядки"
-                          >
-                            КД
-                          </span>
-                        );
-                      }
-                      return null;
-                    })()}
-                    {slotRuntimeStatus[item.id]?.capped99Plus && (
-                      <span
-                        className="px-1.5 py-0.5 text-[10px] font-mono tabular-nums rounded bg-[#221D12] border border-[#5D4921] text-[#E6B862]"
-                        title="На панели отображается 99+ — точное количество сохранено (обновляйте через сверку инвентаря)"
-                      >
-                        99+
-                      </span>
-                    )}
-                    {linkedTimer && (
-                      <span
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] rounded bg-[#221D12] border border-[#5D4921] text-[#E6B862] max-w-[180px] truncate"
-                        title={`Автосписание −${item.consumePerCycle ?? 1} шт. при каждом цикле/перезапуске «${linkedTimer.title}»`}
-                      >
-                        <Clock className="w-2.5 h-2.5 shrink-0" />
-                        <span className="truncate">
-                          {linkedTimer.title} (−{item.consumePerCycle ?? 1})
-                        </span>
-                      </span>
-                    )}
-                    {modeLabel && !hasSlotZone && !linkedTimer && (
-                      <span className="px-1.5 py-0.5 text-[10px] rounded bg-[#0C0F14] border border-[#232C3A] text-[#8C98AB]">
-                        {modeLabel}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <span
-                      className={`text-sm font-mono font-semibold tabular-nums min-w-[64px] text-right ${
-                        isLow ? 'text-[#FB923C]' : 'text-[#F1F5F9]'
-                      }`}
-                      title={syncTip}
-                    >
-                      {formatFullNumber(item.count)}
-                    </span>
-
-                    <div className="flex items-center gap-1">
-                      {[-10, -1, 1, 10].map((step) => (
-                        <button
-                          key={step}
-                          type="button"
-                          onClick={() => handleUpdateConsumableCount(item.id, item.count + step)}
-                          className="px-1.5 py-0.5 text-[11px] font-mono tabular-nums bg-[#1A212C] hover:bg-[#232D3C] border border-[#2A3546] text-[#CBD5E1] rounded transition-colors"
-                        >
-                          {step > 0 ? `+${step}` : step}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="flex items-center gap-0.5 ml-1">
-                      <button
-                        type="button"
-                        onClick={() => handleStartEditConsumable(item)}
-                        className="p-1 text-[#8C98AB] hover:text-[#F1F5F9] hover:bg-[#232D3C] rounded transition-colors"
-                        title="Изменить"
-                        aria-label={`Изменить ${item.name}`}
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteConsumable(item.id)}
-                        className="p-1 text-[#8C98AB] hover:text-[#F87171] hover:bg-[#2A171B] rounded transition-colors"
-                        title="Удалить"
-                        aria-label={`Удалить ${item.name}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
       {/* Snapshot History */}
       <section className="bg-[#131820] border border-[#232C3A] rounded-lg p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
@@ -2985,7 +2206,7 @@ export function TrackerView({
         coinLabel={coinLabel}
         showSoulshots={showSoul}
         showSpiritshots={showSpirit}
-        consumables={tracker.consumables}
+        consumables={[]}
         initialZones={captureConfig.zones}
         initialConsumableZones={captureConfig.consumableZones ?? {}}
         initialInventoryRect={captureConfig.inventoryRect ?? null}

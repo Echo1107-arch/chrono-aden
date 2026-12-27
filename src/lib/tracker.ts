@@ -140,15 +140,6 @@ export function countLowStockItems(character: Character): number {
   ) {
     low += 1;
   }
-  for (const item of tracker.consumables) {
-    if (
-      typeof item.lowThreshold === 'number' &&
-      item.lowThreshold > 0 &&
-      item.count <= item.lowThreshold
-    ) {
-      low += 1;
-    }
-  }
   return low;
 }
 

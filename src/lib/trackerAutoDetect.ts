@@ -342,6 +342,147 @@ function findTemplateInFrame(
   return best;
 }
 
+/**
+ * Multi-peak coarse-to-fine matcher that returns up to `maxResults` spatially distinct refined matches
+ * across all candidate scales. Used when a small anchor (like the diamond sword emblem) needs
+ * secondary structural verification (e.g. confirming the two metallic shot slot frames to its right).
+ */
+function findTemplateTopPeaks(
+  frame: RawPatch,
+  refImg: HTMLImageElement,
+  def: TemplateCropDef,
+  scales: number[],
+  maxResults = 16,
+): MatchResult[] {
+  const regions: NormalizedRect[] = def.preferredRegions?.length
+    ? def.preferredRegions
+    : [{ x: 0, y: 0, w: 1, h: 1 }];
+
+  const allMatches: MatchResult[] = [];
+
+  for (const scale of scales) {
+    const tw = Math.max(8, Math.round(def.w * scale));
+    const th = Math.max(8, Math.round(def.h * scale));
+    if (tw >= frame.w || th >= frame.h) continue;
+
+    const patch = extractPatch(refImg, def.x, def.y, def.w, def.h, tw, th);
+    if (!patch) continue;
+
+    // Never subsample small masked anchors like the 23x26 diamond sword
+    const coarseStride = def.mask
+      ? tw >= 44 && th >= 44
+        ? 2
+        : 1
+      : tw >= 28 && th >= 28
+        ? 2
+        : 1;
+    const coarseTpl = compileTemplate(patch, def.mask, coarseStride);
+    const fineTpl = coarseStride === 1 ? coarseTpl : compileTemplate(patch, def.mask, 1);
+    if (!coarseTpl || !fineTpl) continue;
+
+    const minPeakDist = Math.max(8, Math.round(Math.min(tw, th) * 0.6));
+    const maxScalePeaks = 12;
+
+    for (const region of regions) {
+      const startX = Math.max(0, Math.floor(region.x * frame.w));
+      const startY = Math.max(0, Math.floor(region.y * frame.h));
+      const endX = Math.min(frame.w - tw, Math.ceil((region.x + region.w) * frame.w) - tw);
+      const endY = Math.min(frame.h - th, Math.ceil((region.y + region.h) * frame.h) - th);
+      if (endX < startX || endY < startY) continue;
+
+      const step = 2;
+      const coarseFloor = Math.max(0.28, def.minScore - 0.22);
+      const peaks: Array<{ x: number; y: number; s: number }> = [];
+
+      for (let y = startY; y <= endY; y += step) {
+        for (let x = startX; x <= endX; x += step) {
+          const s = scoreAt(frame, coarseTpl, x, y);
+          if (s < coarseFloor) continue;
+          if (peaks.length >= maxScalePeaks && s <= peaks[peaks.length - 1].s) continue;
+
+          let merged = false;
+          for (let i = 0; i < peaks.length; i += 1) {
+            if (
+              Math.abs(peaks[i].x - x) <= minPeakDist &&
+              Math.abs(peaks[i].y - y) <= minPeakDist
+            ) {
+              if (s > peaks[i].s) {
+                peaks[i] = { x, y, s };
+                peaks.sort((a, b) => b.s - a.s);
+              }
+              merged = true;
+              break;
+            }
+          }
+          if (!merged) {
+            peaks.push({ x, y, s });
+            peaks.sort((a, b) => b.s - a.s);
+            if (peaks.length > maxScalePeaks) peaks.length = maxScalePeaks;
+          }
+        }
+      }
+
+      for (const peak of peaks) {
+        const rx0 = Math.max(startX, peak.x - step);
+        const ry0 = Math.max(startY, peak.y - step);
+        const rx1 = Math.min(endX, peak.x + step);
+        const ry1 = Math.min(endY, peak.y + step);
+
+        let localBestS = -1;
+        let localBestX = peak.x;
+        let localBestY = peak.y;
+        for (let y = ry0; y <= ry1; y += 1) {
+          for (let x = rx0; x <= rx1; x += 1) {
+            const s = scoreAt(frame, fineTpl, x, y);
+            if (s > localBestS) {
+              localBestS = s;
+              localBestX = x;
+              localBestY = y;
+            }
+          }
+        }
+
+        if (localBestS < def.minScore) continue;
+
+        let mergedGlobal = false;
+        for (let i = 0; i < allMatches.length; i += 1) {
+          const cur = allMatches[i];
+          if (
+            Math.abs(cur.x - localBestX) <= minPeakDist &&
+            Math.abs(cur.y - localBestY) <= minPeakDist
+          ) {
+            if (localBestS > cur.score) {
+              allMatches[i] = {
+                x: localBestX,
+                y: localBestY,
+                w: tw,
+                h: th,
+                scale,
+                score: localBestS,
+              };
+            }
+            mergedGlobal = true;
+            break;
+          }
+        }
+        if (!mergedGlobal) {
+          allMatches.push({
+            x: localBestX,
+            y: localBestY,
+            w: tw,
+            h: th,
+            scale,
+            score: localBestS,
+          });
+        }
+      }
+    }
+  }
+
+  allMatches.sort((a, b) => b.score - a.score);
+  return allMatches.slice(0, maxResults);
+}
+
 function clampRect(x: number, y: number, w: number, h: number, fw: number, fh: number): NormalizedRect {
   const cx = Math.max(0, Math.min(fw - 4, x));
   const cy = Math.max(0, Math.min(fh - 4, y));
@@ -434,6 +575,10 @@ const COINS_ICON_TEMPLATE: TemplateCropDef = {
   minScore: 0.64,
 };
 
+/**
+ * Diamond sword emblem on the left of the L2 Soulshot/Spiritshot bar (image_ed718bad.png, 98x34).
+ * Masked strictly to the diamond outline + inner blade so 3D game scenery in the 4 corners never degrades ZNCC.
+ */
 const SHOT_SWORD_ANCHOR_TEMPLATE: TemplateCropDef = {
   id: 'shots_anchor',
   src: '/assets/aistudio/image_ed718bad.png',
@@ -441,9 +586,297 @@ const SHOT_SWORD_ANCHOR_TEMPLATE: TemplateCropDef = {
   y: 4,
   w: 23,
   h: 26,
-  preferredRegions: [{ x: 0.0, y: 0.42, w: 1.0, h: 0.56 }],
-  minScore: 0.60,
+  mask: (nx, ny) => Math.abs((nx - 0.48) / 0.49) + Math.abs((ny - 0.50) / 0.49) <= 1.06,
+  preferredRegions: [{ x: 0.0, y: 0.35, w: 0.96, h: 0.65 }],
+  minScore: 0.48,
 };
+
+/**
+ * Full structural shot-bar template (x=0..97, y=2..29, 98x28) matching ONLY invariant HUD chrome:
+ * diamond sword emblem + horizontal connectors + the 2px metallic outer borders of Slot 1 & Slot 2.
+ * Both 3D background and inner shot icons/digits are masked out so matching works whether shots are
+ * full, 99+, low, dimmed, purple, blue, orange, or completely empty.
+ */
+const SHOT_PANEL_FRAME_TEMPLATE: TemplateCropDef = {
+  id: 'shots_panel_frame',
+  src: '/assets/aistudio/image_ed718bad.png',
+  x: 0,
+  y: 2,
+  w: 98,
+  h: 28,
+  mask: (nx, ny) => {
+    const px = nx * 98;
+    const py = ny * 28;
+    // Diamond sword emblem (x=0..22, y=2..27 inside crop)
+    if (px <= 22.5) {
+      const dx = Math.abs((px - 10.8) / 11.2);
+      const dy = Math.abs((py - 14.2) / 12.2);
+      return dx + dy <= 1.06;
+    }
+    // Connector line between diamond and Slot 1 (x=22..36, y=13..17)
+    if (px > 22.5 && px < 36) {
+      return py >= 12.5 && py <= 16.8;
+    }
+    // Slot 1 outer metallic frame ONLY (x=36..64, y=0..27; inner x=39..61, y=3..24 masked out)
+    if (px >= 36 && px <= 64.5) {
+      const inInner = px >= 39 && px <= 61.5 && py >= 3.2 && py <= 24.5;
+      return !inInner;
+    }
+    // Connector line between Slot 1 and Slot 2 (x=64.5..68, y=13..17)
+    if (px > 64.5 && px < 68) {
+      return py >= 12.5 && py <= 16.8;
+    }
+    // Slot 2 outer metallic frame ONLY (x=68..96.5, y=0..27; inner x=71..93.5, y=3..24 masked out)
+    if (px >= 68 && px <= 96.8) {
+      const inInner = px >= 71 && px <= 93.5 && py >= 3.2 && py <= 24.5;
+      return !inInner;
+    }
+    return false;
+  },
+  minScore: 0.50,
+};
+
+/**
+ * Dual metallic square slot frames ONLY (x=36..96, y=2..29, 61x28) — used both to confirm
+ * diamond candidates and as a fallback if the left sword emblem is clipped or overlapped.
+ */
+const SHOT_DUAL_SLOTS_FRAME_TEMPLATE: TemplateCropDef = {
+  id: 'shots_dual_slots',
+  src: '/assets/aistudio/image_ed718bad.png',
+  x: 36,
+  y: 2,
+  w: 61,
+  h: 28,
+  mask: (nx, ny) => {
+    const px = nx * 61;
+    const py = ny * 28;
+    // Slot 1 border (0..28.5)
+    if (px <= 28.5) {
+      const inInner = px >= 3 && px <= 25.5 && py >= 3.2 && py <= 24.5;
+      return !inInner;
+    }
+    // Connector (28.5..32)
+    if (px > 28.5 && px < 32) {
+      return py >= 12.5 && py <= 16.8;
+    }
+    // Slot 2 border (32..60.8)
+    const inInner = px >= 35 && px <= 57.5 && py >= 3.2 && py <= 24.5;
+    return !inInner;
+  },
+  preferredRegions: [{ x: 0.0, y: 0.48, w: 1.0, h: 0.52 }],
+  minScore: 0.62,
+};
+
+interface ShotBarDetection {
+  panelX: number;
+  panelY: number;
+  scale: number;
+  score: number;
+}
+
+function detectShotBarSlots(
+  frame: RawPatch,
+  swordRef: HTMLImageElement,
+  baseScales: number[],
+  detectedHudScale: number | null,
+): ShotBarDetection | null {
+  // Build dense scale list prioritizing detected HUD scale (±5%) + common L2 UI scales
+  const rawScales: number[] = [];
+  if (detectedHudScale !== null) {
+    rawScales.push(
+      detectedHudScale,
+      Number((detectedHudScale * 0.96).toFixed(2)),
+      Number((detectedHudScale * 1.04).toFixed(2)),
+      Number((detectedHudScale * 0.91).toFixed(2)),
+      Number((detectedHudScale * 1.09).toFixed(2)),
+    );
+  }
+  rawScales.push(
+    ...baseScales,
+    1.0,
+    0.92,
+    1.08,
+    0.85,
+    0.78,
+    1.15,
+    1.25,
+    0.70,
+    0.64,
+    1.35,
+  );
+  const candidateScales = Array.from(
+    new Set(rawScales.map((s) => Number(s.toFixed(2)))),
+  ).filter((s) => s >= 0.50 && s <= 1.65);
+
+  const panelTplCache = new Map<number, CompiledTemplate | null>();
+  const dualTplCache = new Map<number, CompiledTemplate | null>();
+
+  const getPanelTpl = (scale: number): CompiledTemplate | null => {
+    const key = Math.round(scale * 100);
+    if (panelTplCache.has(key)) return panelTplCache.get(key) ?? null;
+    const tw = Math.max(24, Math.round(SHOT_PANEL_FRAME_TEMPLATE.w * scale));
+    const th = Math.max(10, Math.round(SHOT_PANEL_FRAME_TEMPLATE.h * scale));
+    const patch = extractPatch(
+      swordRef,
+      SHOT_PANEL_FRAME_TEMPLATE.x,
+      SHOT_PANEL_FRAME_TEMPLATE.y,
+      SHOT_PANEL_FRAME_TEMPLATE.w,
+      SHOT_PANEL_FRAME_TEMPLATE.h,
+      tw,
+      th,
+    );
+    const tpl = patch ? compileTemplate(patch, SHOT_PANEL_FRAME_TEMPLATE.mask, 1) : null;
+    panelTplCache.set(key, tpl);
+    return tpl;
+  };
+
+  const getDualTpl = (scale: number): CompiledTemplate | null => {
+    const key = Math.round(scale * 100);
+    if (dualTplCache.has(key)) return dualTplCache.get(key) ?? null;
+    const tw = Math.max(18, Math.round(SHOT_DUAL_SLOTS_FRAME_TEMPLATE.w * scale));
+    const th = Math.max(10, Math.round(SHOT_DUAL_SLOTS_FRAME_TEMPLATE.h * scale));
+    const patch = extractPatch(
+      swordRef,
+      SHOT_DUAL_SLOTS_FRAME_TEMPLATE.x,
+      SHOT_DUAL_SLOTS_FRAME_TEMPLATE.y,
+      SHOT_DUAL_SLOTS_FRAME_TEMPLATE.w,
+      SHOT_DUAL_SLOTS_FRAME_TEMPLATE.h,
+      tw,
+      th,
+    );
+    const tpl = patch ? compileTemplate(patch, SHOT_DUAL_SLOTS_FRAME_TEMPLATE.mask, 1) : null;
+    dualTplCache.set(key, tpl);
+    return tpl;
+  };
+
+  const verifyPeaks = (peaks: MatchResult[]): ShotBarDetection | null => {
+    let bestDet: ShotBarDetection | null = null;
+    let bestCombined = -1;
+
+    for (const peak of peaks) {
+      const fineScales = [
+        peak.scale,
+        Number((peak.scale * 0.96).toFixed(2)),
+        Number((peak.scale * 1.04).toFixed(2)),
+      ];
+
+      for (const s of fineScales) {
+        if (s < 0.50 || s > 1.65) continue;
+        const panelTpl = getPanelTpl(s);
+        const dualTpl = getDualTpl(s);
+        if (!panelTpl || !dualTpl) continue;
+
+        const approxPanelX = Math.round(peak.x);
+        const approxPanelY = Math.round(peak.y - 2 * s);
+        const maxPx = frame.w - panelTpl.w;
+        const maxPy = frame.h - panelTpl.h;
+        if (maxPx < 0 || maxPy < 0) continue;
+
+        const rx0 = Math.max(0, approxPanelX - 3);
+        const ry0 = Math.max(0, approxPanelY - 3);
+        const rx1 = Math.min(maxPx, approxPanelX + 3);
+        const ry1 = Math.min(maxPy, approxPanelY + 3);
+        if (rx1 < rx0 || ry1 < ry0) continue;
+
+        let localBestPanel = -1;
+        let localBestDual = -1;
+        let localBestX = approxPanelX;
+        let localBestY = approxPanelY;
+
+        for (let py = ry0; py <= ry1; py += 1) {
+          for (let px = rx0; px <= rx1; px += 1) {
+            const ps = scoreAt(frame, panelTpl, px, py);
+            if (ps > localBestPanel) {
+              localBestPanel = ps;
+              localBestX = px;
+              localBestY = py;
+            }
+          }
+        }
+
+        const dualX = Math.round(localBestX + 36 * s);
+        if (dualX >= 0 && dualX + dualTpl.w <= frame.w && localBestY + dualTpl.h <= frame.h) {
+          localBestDual = scoreAt(frame, dualTpl, dualX, localBestY);
+        }
+
+        const confirmed =
+          (peak.score >= 0.48 && (localBestPanel >= 0.49 || localBestDual >= 0.48)) ||
+          localBestPanel >= 0.64 ||
+          peak.score >= 0.80;
+
+        if (!confirmed) continue;
+
+        const combined =
+          0.40 * peak.score +
+          0.38 * Math.max(0, localBestPanel) +
+          0.22 * Math.max(0, localBestDual);
+
+        if (combined > bestCombined) {
+          bestCombined = combined;
+          bestDet = {
+            panelX: localBestX,
+            panelY: localBestY,
+            scale: s,
+            score: combined,
+          };
+        }
+      }
+    }
+
+    return bestDet;
+  };
+
+  // Stage 1 + 2: Search bottom & mid HUD first (fast, covers 95%+ of L2 HUD placements)
+  const primaryPeaks = findTemplateTopPeaks(
+    frame,
+    swordRef,
+    SHOT_SWORD_ANCHOR_TEMPLATE,
+    candidateScales,
+    18,
+  );
+  const verifiedPrimary = verifyPeaks(primaryPeaks);
+  if (verifiedPrimary && verifiedPrimary.score >= 0.56) {
+    return verifiedPrimary;
+  }
+
+  // Stage 3: Full-screen fallback in case the player dragged the shot bar to the top of the screen
+  const fullPeaks = findTemplateTopPeaks(
+    frame,
+    swordRef,
+    {
+      ...SHOT_SWORD_ANCHOR_TEMPLATE,
+      preferredRegions: [{ x: 0.0, y: 0.0, w: 0.96, h: 0.42 }],
+      minScore: 0.52,
+    },
+    candidateScales,
+    12,
+  );
+  const verifiedFull = verifyPeaks(fullPeaks);
+  if (verifiedFull && (!verifiedPrimary || verifiedFull.score > verifiedPrimary.score)) {
+    return verifiedFull;
+  }
+  if (verifiedPrimary) {
+    return verifiedPrimary;
+  }
+
+  // Stage 4: Direct dual-slot border fallback (works even if the diamond sword is clipped/covered)
+  const dualMatch = findTemplateInFrame(
+    frame,
+    swordRef,
+    SHOT_DUAL_SLOTS_FRAME_TEMPLATE,
+    candidateScales.slice(0, 8),
+  );
+  if (dualMatch) {
+    return {
+      panelX: dualMatch.x - 36 * dualMatch.scale,
+      panelY: dualMatch.y,
+      scale: dualMatch.scale,
+      score: dualMatch.score,
+    };
+  }
+
+  return null;
+}
 
 interface ConsumableIconMatcher {
   matchKey: RegExp;
@@ -791,29 +1224,25 @@ export async function autoDetectTrackerZones(
     }
   }
 
-  // 5. Soulshots (left) & Spiritshots (right) anchored to diamond sword emblem
+  // 5. Soulshots (left) & Spiritshots (right) via diamond-masked anchor + full dual-slot frame verification
   if (swordRef && (options.showSoulshots || options.showSpiritshots)) {
-    let m = findTemplateInFrame(frame, swordRef, SHOT_SWORD_ANCHOR_TEMPLATE, getScales());
-    if (!m) {
-      m = findTemplateInFrame(
-        frame,
-        swordRef,
-        { ...SHOT_SWORD_ANCHOR_TEMPLATE, preferredRegions: undefined, minScore: 0.68 },
-        getScales(),
-      );
-    }
-    if (m) {
-      const slotW = m.w * 1.42;
-      const slotH = m.h * 1.24;
-      const slotY = m.y - m.h * 0.12;
+    const shotBar = detectShotBarSlots(frame, swordRef, getScales(), detectedHudScale);
+    if (shotBar) {
+      const s = shotBar.scale;
+      // Exact slot frames in image_ed718bad.png (panel origin x=0, y=2):
+      // Slot 1 (Soulshots): x=36..64 (w=29), y=2..29 (h=28)
+      // Slot 2 (Spiritshots): x=68..96 (w=29), y=2..29 (h=28)
+      const slotW = 29 * s;
+      const slotH = 28 * s;
+      const slotY = shotBar.panelY;
       if (options.showSoulshots) {
-        zones.soulshots = clampRect(m.x + m.w * 1.56, slotY, slotW, slotH, fw, fh);
-        scores.soulshots = Number(m.score.toFixed(2));
+        zones.soulshots = clampRect(shotBar.panelX + 36 * s, slotY, slotW, slotH, fw, fh);
+        scores.soulshots = Number(shotBar.score.toFixed(2));
         foundLabels.push('Заряды Души');
       }
       if (options.showSpiritshots) {
-        zones.spiritshots = clampRect(m.x + m.w * 2.98, slotY, slotW, slotH, fw, fh);
-        scores.spiritshots = Number(m.score.toFixed(2));
+        zones.spiritshots = clampRect(shotBar.panelX + 68 * s, slotY, slotW, slotH, fw, fh);
+        scores.spiritshots = Number(shotBar.score.toFixed(2));
         foundLabels.push('Заряды Духа');
       }
     }

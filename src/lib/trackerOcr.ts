@@ -761,16 +761,16 @@ function analyzeShotSlotPresence(
   const rawW = Math.max(6, Math.min(naturalW - rawX, Math.round(rect.w * naturalW)));
   const rawH = Math.max(6, Math.min(naturalH - rawY, Math.round(rect.h * naturalH)));
 
-  // Trim outer border so metallic L2 slot frame doesn't cause false positives on empty slots
-  const insetX = rawW >= 18 ? Math.round(rawW * 0.14) : 0;
-  const insetY = rawH >= 18 ? Math.round(rawH * 0.14) : 0;
+  // Trim outer 16% border strictly so metallic L2 gold/grey slot frame never causes false positives
+  const insetX = rawW >= 16 ? Math.max(2, Math.round(rawW * 0.16)) : 0;
+  const insetY = rawH >= 16 ? Math.max(2, Math.round(rawH * 0.16)) : 0;
   const srcX = rawX + insetX;
   const srcY = rawY + insetY;
   const srcW = Math.max(4, rawW - insetX * 2);
   const srcH = Math.max(4, rawH - insetY * 2);
 
-  const sampleW = Math.max(12, Math.min(48, srcW));
-  const sampleH = Math.max(12, Math.min(48, srcH));
+  const sampleW = Math.max(14, Math.min(48, srcW));
+  const sampleH = Math.max(14, Math.min(48, srcH));
   const canvas = document.createElement('canvas');
   canvas.width = sampleW;
   canvas.height = sampleH;
@@ -783,13 +783,11 @@ function analyzeShotSlotPresence(
     const { data } = ctx.getImageData(0, 0, sampleW, sampleH);
 
     const total = sampleW * sampleH;
-    const hist = new Uint32Array(256);
-    let lumSum = 0;
-    let lumSqSum = 0;
     let chromaSum = 0;
     let colorfulCount = 0;
     let vibrantCount = 0;
     let brightCount = 0;
+    let warmGlyphCount = 0;
 
     for (let i = 0; i < data.length; i += 4) {
       const r = data[i];
@@ -801,43 +799,27 @@ function analyzeShotSlotPresence(
       const chroma = maxC - minC;
       const sat = maxC > 0 ? chroma / maxC : 0;
 
-      const bin = lum <= 0 ? 0 : lum >= 255 ? 255 : Math.round(lum);
-      hist[bin] += 1;
-      lumSum += lum;
-      lumSqSum += lum * lum;
       chromaSum += chroma;
 
-      if (lum >= 140) brightCount += 1;
-      if (chroma >= 36 && maxC >= 70 && sat >= 0.26) colorfulCount += 1;
-      if (chroma >= 62 && maxC >= 105 && sat >= 0.36) vibrantCount += 1;
+      if (lum >= 132) brightCount += 1;
+      if (chroma >= 30 && maxC >= 60 && sat >= 0.22) colorfulCount += 1;
+      if (chroma >= 52 && maxC >= 92 && sat >= 0.30) vibrantCount += 1;
+      if (isWarmShotGlyphPixel(r, g, b)) warmGlyphCount += 1;
     }
 
-    const mean = total > 0 ? lumSum / total : 0;
     const meanChroma = total > 0 ? chromaSum / total : 0;
-    const variance = total > 0 ? Math.max(0, lumSqSum / total - mean * mean) : 0;
-    const stdDev = Math.sqrt(variance);
-
-    const p95Target = Math.floor(total * 0.95);
-    let acc = 0;
-    let p95 = 0;
-    for (let v = 0; v < 256; v += 1) {
-      acc += hist[v];
-      if (acc >= p95Target) {
-        p95 = v;
-        break;
-      }
-    }
-
     const colorfulRatio = total > 0 ? colorfulCount / total : 0;
     const vibrantRatio = total > 0 ? vibrantCount / total : 0;
     const brightRatio = total > 0 ? brightCount / total : 0;
+    const warmRatio = total > 0 ? warmGlyphCount / total : 0;
 
-    // Active shot icons (even dimmed/compressed purple soulshots ~0.20 colorful / ~30 meanChroma)
-    // separate decisively from greyed-out inactive icons (~0.00 colorful / ~6 meanChroma).
+    // Active shot icons (purple/orange/gold soulshots, blue/cyan/purple/gold spiritshots — even dimmed
+    // or DWM-compressed) have real chromatic energy, whereas greyed-out inactive icons and empty slots
+    // remain near-neutral grey (meanChroma < 9, vibrantRatio ~0).
     const present =
-      (colorfulRatio >= 0.08 && meanChroma >= 14) ||
-      vibrantRatio >= 0.03 ||
-      (stdDev >= 36 && p95 >= 145 && brightRatio >= 0.06);
+      (colorfulRatio >= 0.065 && meanChroma >= 12) ||
+      vibrantRatio >= 0.025 ||
+      (colorfulRatio >= 0.04 && meanChroma >= 9.5 && brightRatio >= 0.05 && warmRatio >= 0.04);
 
     return {
       present,
@@ -873,15 +855,79 @@ function isRoughlySquareSlot(rect: NormalizedRect, naturalW: number, naturalH: n
  * cleanly rejecting purple/blue icon glow, olive background, and desaturated grey icons.
  */
 function isWarmShotGlyphPixel(r: number, g: number, b: number): boolean {
+  const maxC = r >= g ? (r >= b ? r : b) : (g >= b ? g : b);
+  const minC = r <= g ? (r <= b ? r : b) : (g <= b ? g : b);
+  const chroma = maxC - minC;
   return (
-    (r >= 106 && g >= 90 && b >= 62 && r >= b + 10 && g >= b - 4 && r - g <= 42 && b - g <= 10) ||
-    (r >= 180 && g >= 175 && b >= 170)
+    (r >= 104 &&
+      g >= 86 &&
+      b >= 56 &&
+      r >= b + 10 &&
+      g >= b - 4 &&
+      r - g <= 44 &&
+      b - g <= 8 &&
+      chroma <= 98) ||
+    (r >= 186 && g >= 178 && b >= 165 && chroma <= 42)
   );
 }
 
 /**
+ * Extracts a cleaned binary glyph mask at native pixel resolution using dark-outline validation:
+ * L2 shot digits ("99+") always carry a 1px dark shadow/outline (lum < 95 within 2px), whereas
+ * un-outlined icon sparkles and flat border highlights are rejected.
+ */
+function buildOutlineCleanedShotMask(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+): Uint8Array {
+  const lum = new Float32Array(w * h);
+  const rawWarm = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i += 1) {
+    const p = i * 4;
+    const r = data[p];
+    const g = data[p + 1];
+    const b = data[p + 2];
+    lum[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (isWarmShotGlyphPixel(r, g, b)) rawWarm[i] = 1;
+  }
+
+  const cleaned = new Uint8Array(w * h);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const idx = y * w + x;
+      if (!rawWarm[idx]) continue;
+
+      let hasDarkNearby = false;
+      const y0 = Math.max(0, y - 2);
+      const y1 = Math.min(h - 1, y + 2);
+      const x0 = Math.max(0, x - 2);
+      const x1 = Math.min(w - 1, x + 2);
+      for (let ny = y0; ny <= y1 && !hasDarkNearby; ny += 1) {
+        const row = ny * w;
+        for (let nx = x0; nx <= x1; nx += 1) {
+          if (lum[row + nx] < 96) {
+            hasDarkNearby = true;
+            break;
+          }
+        }
+      }
+      if (hasDarkNearby) {
+        cleaned[idx] = 1;
+      }
+    }
+  }
+
+  // Fallback to rawWarm if the shot icon is extremely bright with compressed outline
+  let cleanedCount = 0;
+  for (let i = 0; i < cleaned.length; i += 1) cleanedCount += cleaned[i];
+  return cleanedCount >= 10 ? cleaned : rawWarm;
+}
+
+/**
  * Isolates warm cream/beige outlined digits on shot slots ("99+" even when slightly dimmed/compressed)
- * as crisp black text on pure white background.
+ * as crisp black text on pure white background, with native-resolution outline filtering so gold borders
+ * and icon sparkles never bleed into Tesseract.
  */
 function preprocessShotStackDigits(
   source: CanvasImageSource,
@@ -894,41 +940,63 @@ function preprocessShotStackDigits(
   const srcW = Math.max(6, Math.min(naturalW - srcX, Math.round(rect.w * naturalW)));
   const srcH = Math.max(6, Math.min(naturalH - srcY, Math.round(rect.h * naturalH)));
 
-  const targetH = Math.max(56, Math.min(96, srcH * 4));
-  const scale = Math.max(2.0, Math.min(5, targetH / srcH));
-  const dstW = Math.max(28, Math.min(800, Math.round(srcW * scale)));
-  const dstH = Math.max(28, Math.min(280, Math.round(srcH * scale)));
-  const pad = 14;
+  // Step 1: Extract outline-cleaned glyph mask at crisp native/near-native grid
+  const rawCanvas = document.createElement('canvas');
+  rawCanvas.width = srcW;
+  rawCanvas.height = srcH;
+  const targetH = Math.max(58, Math.min(96, srcH * 4.5));
+  const scale = Math.max(2.2, Math.min(5.5, targetH / srcH));
+  const dstW = Math.max(32, Math.min(800, Math.round(srcW * scale)));
+  const dstH = Math.max(32, Math.min(280, Math.round(srcH * scale)));
+  const pad = 16;
 
-  const canvas = document.createElement('canvas');
-  canvas.width = dstW + pad * 2;
-  canvas.height = dstH + pad * 2;
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = dstW + pad * 2;
+  outCanvas.height = dstH + pad * 2;
   try {
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return '';
+    const rawCtx = rawCanvas.getContext('2d', { willReadFrequently: true });
+    const outCtx = outCanvas.getContext('2d', { willReadFrequently: true });
+    if (!rawCtx || !outCtx) return '';
 
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(source, srcX, srcY, srcW, srcH, pad, pad, dstW, dstH);
+    rawCtx.drawImage(source, srcX, srcY, srcW, srcH, 0, 0, srcW, srcH);
+    const rawImg = rawCtx.getImageData(0, 0, srcW, srcH);
+    const mask = buildOutlineCleanedShotMask(rawImg.data, srcW, srcH);
 
-    const imageData = ctx.getImageData(pad, pad, dstW, dstH);
-    const data = imageData.data;
-
-    for (let i = 0; i < data.length; i += 4) {
-      const val = isWarmShotGlyphPixel(data[i], data[i + 1], data[i + 2]) ? 0 : 255;
-      data[i] = val;
-      data[i + 1] = val;
-      data[i + 2] = val;
-      data[i + 3] = 255;
+    // Paint cleaned black-on-white mask into rawCanvas, then smoothly upscale into outCanvas
+    for (let i = 0; i < mask.length; i += 1) {
+      const val = mask[i] ? 0 : 255;
+      const p = i * 4;
+      rawImg.data[p] = val;
+      rawImg.data[p + 1] = val;
+      rawImg.data[p + 2] = val;
+      rawImg.data[p + 3] = 255;
     }
+    rawCtx.putImageData(rawImg, 0, 0);
 
-    ctx.putImageData(imageData, pad, pad);
-    return canvas.toDataURL('image/png');
+    outCtx.fillStyle = '#FFFFFF';
+    outCtx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+    outCtx.imageSmoothingEnabled = true;
+    outCtx.imageSmoothingQuality = 'high';
+    outCtx.drawImage(rawCanvas, 0, 0, srcW, srcH, pad, pad, dstW, dstH);
+
+    // Light crisp contrast stretch after smooth upscale (keeps strokes continuous without jaggies)
+    const upImg = outCtx.getImageData(pad, pad, dstW, dstH);
+    const up = upImg.data;
+    for (let i = 0; i < up.length; i += 4) {
+      const v = up[i];
+      const stretched = v <= 105 ? 0 : v >= 205 ? 255 : Math.round(((v - 105) / 100) * 255);
+      up[i] = stretched;
+      up[i + 1] = stretched;
+      up[i + 2] = stretched;
+      up[i + 3] = 255;
+    }
+    outCtx.putImageData(upImg, pad, pad);
+    return outCanvas.toDataURL('image/png');
   } finally {
-    canvas.width = 0;
-    canvas.height = 0;
+    rawCanvas.width = 0;
+    rawCanvas.height = 0;
+    outCanvas.width = 0;
+    outCanvas.height = 0;
   }
 }
 
@@ -1058,56 +1126,151 @@ function hasCenterCooldownDigits(
   }
 }
 
+interface Shot99GeometryResult {
+  hasWide99: boolean;
+  hasPlusCross: boolean;
+  glyphCount: number;
+}
+
 /**
- * Fallback geometric check for wide warm-beige "99+" text spanning across the inner bottom of a shot slot.
- * Calibrated on both bright and dimmed active shots (span 0.64..0.96, 46..75 px) vs inactive (span 0.04, hitR 0).
+ * Geometric verifier for L2 warm-cream outlined "99+" text inside the inner lower band of a shot slot.
+ * Checks:
+ *  1) Wide horizontal span across left, center, and right thirds using outline-validated warm pixels.
+ *  2) Explicit "+" cross-sign geometry in the right half (a center pixel with warm cardinal arms and
+ *     darker diagonal corners) — separates "99+" decisively from 2-digit low stacks like "45" or "88".
  */
-function hasWideShot99PlusGlyphs(
+function analyzeShot99PlusGeometry(
   source: CanvasImageSource,
   naturalW: number,
   naturalH: number,
   rect: NormalizedRect,
-): boolean {
-  const bottom = subRect(rect, 0.09, 0.46, 0.82, 0.44);
+): Shot99GeometryResult {
+  const bottom = subRect(rect, 0.10, 0.46, 0.80, 0.40);
   const srcX = Math.max(0, Math.round(bottom.x * naturalW));
   const srcY = Math.max(0, Math.round(bottom.y * naturalH));
   const srcW = Math.max(6, Math.min(naturalW - srcX, Math.round(bottom.w * naturalW)));
   const srcH = Math.max(6, Math.min(naturalH - srcY, Math.round(bottom.h * naturalH)));
 
-  const sw = Math.min(36, srcW);
-  const sh = Math.min(18, srcH);
+  const sw = Math.max(20, Math.min(32, srcW));
+  const sh = Math.max(10, Math.min(16, srcH));
   const canvas = document.createElement('canvas');
   canvas.width = sw;
   canvas.height = sh;
   try {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return false;
+    if (!ctx) return { hasWide99: false, hasPlusCross: false, glyphCount: 0 };
     ctx.drawImage(source, srcX, srcY, srcW, srcH, 0, 0, sw, sh);
     const { data } = ctx.getImageData(0, 0, sw, sh);
+    const mask = buildOutlineCleanedShotMask(data, sw, sh);
 
     let minX = sw;
     let maxX = -1;
     let count = 0;
-    let hitRightThird = 0;
-    let hitLeftThird = 0;
+    let hitLeft = 0;
+    let hitMid = 0;
+    let hitRight = 0;
+
     for (let y = 0; y < sh; y += 1) {
       for (let x = 0; x < sw; x += 1) {
-        const idx = (y * sw + x) * 4;
-        if (isWarmShotGlyphPixel(data[idx], data[idx + 1], data[idx + 2])) {
-          count += 1;
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (x >= sw * 0.65) hitRightThird += 1;
-          if (x <= sw * 0.35) hitLeftThird += 1;
+        if (!mask[y * sw + x]) continue;
+        count += 1;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (x <= sw * 0.36) hitLeft += 1;
+        if (x >= sw * 0.30 && x <= sw * 0.68) hitMid += 1;
+        if (x >= sw * 0.62) hitRight += 1;
+      }
+    }
+
+    // Look for an explicit "+" cross shape in the right half of the lower band
+    let hasPlusCross = false;
+    const plusStartX = Math.max(2, Math.floor(sw * 0.56));
+    for (let y = 1; y < sh - 1 && !hasPlusCross; y += 1) {
+      for (let x = plusStartX; x < sw - 1; x += 1) {
+        const c = y * sw + x;
+        if (!mask[c]) continue;
+        const left = mask[c - 1];
+        const right = mask[c + 1];
+        const up = mask[c - sw];
+        const down = mask[c + sw];
+        if (left && right && up && down) {
+          const emptyDiags =
+            (mask[c - sw - 1] ? 0 : 1) +
+            (mask[c - sw + 1] ? 0 : 1) +
+            (mask[c + sw - 1] ? 0 : 1) +
+            (mask[c + sw + 1] ? 0 : 1);
+          if (emptyDiags >= 2) {
+            hasPlusCross = true;
+            break;
+          }
         }
       }
     }
+
     const span = maxX >= minX ? (maxX - minX + 1) / sw : 0;
-    return count >= 28 && span >= 0.58 && hitRightThird >= 4 && hitLeftThird >= 6;
+    const hasWide99 =
+      count >= 20 &&
+      span >= 0.52 &&
+      hitLeft >= 5 &&
+      hitMid >= 6 &&
+      hitRight >= 4;
+
+    return { hasWide99, hasPlusCross, glyphCount: count };
   } finally {
     canvas.width = 0;
     canvas.height = 0;
   }
+}
+
+/**
+ * Dedicated parser for L2 Soulshot/Spiritshot slot OCR text ("99+" vs low stack "< 99").
+ * Handles common Tesseract bitmap-font confusions for "99+" (99+, 99t, 99*, 99f, 98+, 89+, 9g+).
+ */
+function parseOcrShotStack(
+  rawText: string,
+  hasPlusCross: boolean,
+): { is99Plus: boolean; explicitLow: boolean; count: number | null } {
+  const cleaned = rawText.trim().replace(/\s+/g, '');
+  if (!cleaned) return { is99Plus: false, explicitLow: false, count: null };
+
+  // Direct 99+ / 98+ / 89+ / 9g+ / 99t / 99* / 99† patterns
+  if (/(?:99|98|89|9[gq]|[gq]9)\s*[+t†*f]/i.test(cleaned)) {
+    return { is99Plus: true, explicitLow: false, count: 99 };
+  }
+
+  // Exact "+" present with at least one "9" (e.g. clipped "9+")
+  if (/[+t†*]/.test(cleaned) && /9/.test(cleaned)) {
+    return { is99Plus: true, explicitLow: false, count: 99 };
+  }
+
+  // Pure digit extraction
+  const digits = cleaned.replace(/[^\d]/g, '');
+  if (!digits) return { is99Plus: false, explicitLow: false, count: null };
+
+  // Common OCR misread where "+" right after "99" is read as "4", "1", or "7" (e.g. "994", "991")
+  if (/^99[147]$/.test(digits)) {
+    return { is99Plus: true, explicitLow: false, count: 99 };
+  }
+
+  const parsed = Number.parseInt(digits, 10);
+  if (!Number.isFinite(parsed)) {
+    return { is99Plus: false, explicitLow: false, count: null };
+  }
+
+  if (parsed >= 99) {
+    return { is99Plus: true, explicitLow: false, count: parsed };
+  }
+
+  // Two-digit number < 99 (e.g. 12, 45, 80) WITHOUT any "+" cross geometry -> explicit low stock
+  if (parsed >= 10 && parsed < 99) {
+    if (hasPlusCross && (parsed === 98 || parsed === 89 || parsed === 90 || parsed === 96)) {
+      return { is99Plus: true, explicitLow: false, count: 99 };
+    }
+    return { is99Plus: false, explicitLow: !hasPlusCross, count: parsed };
+  }
+
+  // Single digit (0..9): could be a clipped "9" from "99+" if cross geometry confirms "+"
+  return { is99Plus: false, explicitLow: !hasPlusCross, count: parsed };
 }
 
 function getWhitelistForField(field: TrackerScanField): string {
@@ -1149,7 +1312,15 @@ export function captureFrameDataUrlFromVideo(video: HTMLVideoElement): string | 
 
 type OcrJob =
   | { key: string; kind: 'field'; png: string; fallbackPng?: string; fallbackPsm?: string; whitelist: string }
-  | { key: string; kind: 'shot'; png: string; fallbackPng: string; wide99Fallback: boolean; whitelist: string }
+  | {
+      key: string;
+      kind: 'shot';
+      png: string;
+      fallbackPng: string;
+      wide99Fallback: boolean;
+      hasPlusCross: boolean;
+      whitelist: string;
+    }
   | { key: string; kind: 'consumable'; png: string; whitelist: string }
   | { key: string; kind: 'cooldown_sec'; png: string; whitelist: string };
 
@@ -1202,16 +1373,25 @@ export async function scanTrackerZonesFromSource(
           presenceReadCount += 1;
           continue;
         }
-        const stackRect = subRect(rect, 0.08, 0.44, 0.84, 0.48);
+        // Crop strictly inside the metallic slot border so left/bottom gold lines never leak into OCR
+        const stackRect = subRect(rect, 0.10, 0.46, 0.80, 0.40);
         const warmPng = preprocessShotStackDigits(drawSource, naturalW, naturalH, stackRect);
         const stdPng = preprocessNumericZone(drawSource, naturalW, naturalH, stackRect);
-        const wide99Fallback = hasWideShot99PlusGlyphs(drawSource, naturalW, naturalH, rect);
+        const geo = analyzeShot99PlusGeometry(drawSource, naturalW, naturalH, rect);
+        // Fast high-confidence short-circuit: active chromatic icon + wide outlined 99+ + explicit "+" cross
+        if (geo.hasWide99 && geo.hasPlusCross && presence.colorfulRatio >= 0.08) {
+          presenceFields[field] = 1;
+          presenceSamples[field] = 'geo_99+';
+          presenceReadCount += 1;
+          continue;
+        }
         jobs.push({
           key: field,
           kind: 'shot',
           png: warmPng || stdPng,
           fallbackPng: stdPng,
-          wide99Fallback,
+          wide99Fallback: geo.hasWide99,
+          hasPlusCross: geo.hasPlusCross,
           whitelist: WHITELIST_SHOT_STACK,
         });
         continue;
@@ -1348,19 +1528,27 @@ export async function scanTrackerZonesFromSource(
         }
       } else if (job.kind === 'shot') {
         const field = job.key as TrackerScanField;
-        let parsed = parseOcrConsumableStack(text);
-        if (!parsed.capped99Plus && parsed.count === null && job.fallbackPng && job.fallbackPng !== job.png) {
-          const text2 = await recognizePngWithWhitelist(job.fallbackPng, job.whitelist, epoch);
+        let parsed = parseOcrShotStack(text, job.hasPlusCross);
+        if (
+          !parsed.is99Plus &&
+          !parsed.explicitLow &&
+          job.fallbackPng &&
+          job.fallbackPng !== job.png
+        ) {
+          const text2 = await recognizePngWithWhitelist(job.fallbackPng, job.whitelist, epoch, '8');
           rawSamples[`${job.key}:fb`] = text2;
-          parsed = parseOcrConsumableStack(text2);
+          const parsed2 = parseOcrShotStack(text2, job.hasPlusCross);
+          if (parsed2.is99Plus || parsed2.count !== null) {
+            parsed = parsed2;
+          }
         }
-        // "Есть" (1) only for 99+ or numeric >= 99; "< 99" => "Нет" (0).
-        // If OCR clips "99+" to a single digit (< 10) or empty while wide "99+" geometry is present, trust geometry.
-        const isAtLeast99 = parsed.capped99Plus
+        // "Есть" (1) only for 99+ or numeric >= 99; explicit "< 99" => "Нет" (0).
+        // If OCR clips "99+" to empty or a single digit while wide "99+" geometry is present, trust geometry.
+        const isAtLeast99 = parsed.is99Plus
           ? true
-          : typeof parsed.count === 'number'
-            ? parsed.count >= 99 || (parsed.count < 10 && job.wide99Fallback)
-            : job.wide99Fallback;
+          : parsed.explicitLow
+            ? false
+            : job.wide99Fallback || (job.hasPlusCross && parsed.count !== null && parsed.count >= 9);
         fields[field] = isAtLeast99 ? 1 : 0;
         readCount += 1;
       } else if (job.kind === 'cooldown_sec') {
