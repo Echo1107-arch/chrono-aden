@@ -2,7 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopCaptureWindow } from '../desktop';
 import { recognizeItemsWithIconsFromDataUrl, terminateFarmOcrWorker } from '../lib/farmOcr';
 import { isDesktopApp } from '../lib/storage';
-import { getOrCreateTracker, matchInventoryItemsToConsumables } from '../lib/tracker';
+import {
+  getEffectiveCombatType,
+  getOrCreateTracker,
+  matchInventoryItemsToConsumables,
+  showsSoulshots,
+  showsSpiritshots,
+} from '../lib/tracker';
+import { autoDetectTrackerZones } from '../lib/trackerAutoDetect';
 import {
   captureFrameDataUrlFromVideo,
   scanTrackerZonesFromSource,
@@ -12,7 +19,9 @@ import type {
   Character,
   CharacterTrackerState,
   FarmItemEntry,
+  NormalizedRect,
   TrackerCaptureConfig,
+  TrackerCaptureZones,
 } from '../types';
 
 export interface SlotRuntimeInfo {
@@ -59,6 +68,19 @@ interface StreamEntry {
   label: string;
 }
 
+export interface AutoDetectAllProgress {
+  current: number;
+  total: number;
+  currentCharName: string;
+}
+
+export interface AutoDetectAllSummary {
+  total: number;
+  succeeded: number;
+  failed: number;
+  totalZonesFound: number;
+}
+
 export interface MultiWindowTrackerApi {
   desktopAvailable: boolean;
   desktopWindows: DesktopCaptureWindow[];
@@ -66,6 +88,7 @@ export interface MultiWindowTrackerApi {
   runtimes: Record<string, CharacterTrackerRuntime>;
   activeCharIds: Set<string>;
   activeCount: number;
+  autoDetectAllProgress: AutoDetectAllProgress | null;
   refreshDesktopWindows: () => Promise<DesktopCaptureWindow[]>;
   getCharRuntime: (charId: string) => CharacterTrackerRuntime;
   hasConfiguredZones: (character: Character) => boolean;
@@ -74,6 +97,7 @@ export interface MultiWindowTrackerApi {
   connectBrowserScreen: (charId: string) => Promise<void>;
   disconnectBrowserScreen: (charId: string) => void;
   grabSnapshotDataUrl: (charId: string) => Promise<string | null>;
+  autoDetectZonesForChars: (charIds: string[]) => Promise<AutoDetectAllSummary>;
   scanCharNow: (charId: string) => Promise<void>;
   startCharLive: (charId: string) => boolean;
   stopCharLive: (charId: string) => void;
@@ -137,6 +161,9 @@ export function useMultiWindowTracker(
   const [desktopWindows, setDesktopWindows] = useState<DesktopCaptureWindow[]>([]);
   const [loadingWindows, setLoadingWindows] = useState(false);
   const [runtimes, setRuntimes] = useState<Record<string, CharacterTrackerRuntime>>({});
+  const [autoDetectAllProgress, setAutoDetectAllProgress] =
+    useState<AutoDetectAllProgress | null>(null);
+  const autoDetectAllInFlightRef = useRef(false);
 
   const charactersRef = useRef(characters);
   charactersRef.current = characters;
@@ -1067,6 +1094,124 @@ export function useMultiWindowTracker(
     });
   }, [clearCharTimers]);
 
+  const autoDetectZonesForChars = useCallback(
+    async (charIds: string[]): Promise<AutoDetectAllSummary> => {
+      if (autoDetectAllInFlightRef.current) {
+        return { total: 0, succeeded: 0, failed: 0, totalZonesFound: 0 };
+      }
+
+      const uniqueIds = Array.from(new Set(charIds));
+      const readyIds = uniqueIds.filter((id) => {
+        const ch = charactersRef.current.find((c) => c.id === id);
+        return Boolean(ch && isCharSourceReady(id));
+      });
+
+      if (readyIds.length === 0) {
+        return { total: 0, succeeded: 0, failed: 0, totalZonesFound: 0 };
+      }
+
+      autoDetectAllInFlightRef.current = true;
+      let succeeded = 0;
+      let failed = 0;
+      let totalZonesFound = 0;
+
+      try {
+        for (let i = 0; i < readyIds.length; i += 1) {
+          const charId = readyIds[i];
+          const ch = charactersRef.current.find((c) => c.id === charId);
+          if (!ch) {
+            failed += 1;
+            continue;
+          }
+
+          setAutoDetectAllProgress({
+            current: i + 1,
+            total: readyIds.length,
+            currentCharName: ch.name,
+          });
+          patchRuntime(charId, { captureError: '' });
+
+          try {
+            const frame = await grabSnapshotDataUrl(charId);
+            if (!frame) {
+              failed += 1;
+              continue;
+            }
+
+            const freshChar = charactersRef.current.find((c) => c.id === charId) ?? ch;
+            const curTracker = getOrCreateTracker(freshChar);
+            const curCfg: TrackerCaptureConfig = curTracker.captureConfig ?? {
+              intervalSec: 5,
+              zones: {},
+              consumableZones: {},
+            };
+            const combatType = getEffectiveCombatType(freshChar);
+            const detected = await autoDetectTrackerZones(frame, {
+              showSoulshots: showsSoulshots(combatType),
+              showSpiritshots: showsSpiritshots(combatType),
+              consumables: curTracker.consumables,
+            });
+
+            if (detected.foundLabels.length === 0) {
+              patchRuntime(charId, {
+                captureError:
+                  'Автопоиск не нашёл элементы интерфейса. Убедитесь, что окно игры не свёрнуто.',
+              });
+              failed += 1;
+            } else {
+              const nextZones: TrackerCaptureZones = {
+                ...curCfg.zones,
+                ...detected.zones,
+              };
+              const nextConsumableZones: Record<string, NormalizedRect | null> = {
+                ...(curCfg.consumableZones ?? {}),
+                ...detected.consumableZones,
+              };
+              const rt = runtimesRef.current[charId] ?? EMPTY_CHAR_RUNTIME;
+              const selectedWin = desktopWindowsRef.current.find((w) => w.id === rt.windowId);
+              const sourceName = desktopAvailable
+                ? selectedWin?.name || curCfg.sourceName
+                : rt.browserSourceName || curCfg.sourceName;
+
+              onUpdateTrackerRef.current(charId, {
+                ...curTracker,
+                captureConfig: {
+                  ...curCfg,
+                  ...(sourceName ? { sourceName } : {}),
+                  zones: nextZones,
+                  consumableZones: nextConsumableZones,
+                },
+                updatedAtMs: Date.now(),
+              });
+              succeeded += 1;
+              totalZonesFound += detected.foundLabels.length;
+            }
+          } catch {
+            patchRuntime(charId, {
+              captureError: 'Ошибка автопоиска зон на кадре окна.',
+            });
+            failed += 1;
+          }
+
+          if (i < readyIds.length - 1) {
+            await new Promise((resolve) => window.setTimeout(resolve, 40));
+          }
+        }
+      } finally {
+        autoDetectAllInFlightRef.current = false;
+        setAutoDetectAllProgress(null);
+      }
+
+      return {
+        total: readyIds.length,
+        succeeded,
+        failed,
+        totalZonesFound,
+      };
+    },
+    [desktopAvailable, grabSnapshotDataUrl, isCharSourceReady, patchRuntime],
+  );
+
   const clearCharShotStreak = useCallback(
     (charId: string, kind: 'soulshots' | 'spiritshots') => {
       const streaks = shotStreakMapRef.current.get(charId);
@@ -1112,6 +1257,7 @@ export function useMultiWindowTracker(
     runtimes,
     activeCharIds,
     activeCount: activeCharIds.size,
+    autoDetectAllProgress,
     refreshDesktopWindows,
     getCharRuntime,
     hasConfiguredZones: characterHasConfiguredZones,
@@ -1120,6 +1266,7 @@ export function useMultiWindowTracker(
     connectBrowserScreen,
     disconnectBrowserScreen,
     grabSnapshotDataUrl,
+    autoDetectZonesForChars,
     scanCharNow,
     startCharLive,
     stopCharLive,

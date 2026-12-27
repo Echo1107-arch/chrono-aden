@@ -263,13 +263,6 @@ export function parseIsoDateUtcDay(isoDate: string | undefined): number | null {
   return Math.floor(ms / 86400000);
 }
 
-function getMondayUtcDayFromParts(year: number, month0: number, day: number): number {
-  const dt = new Date(Date.UTC(year, month0, day));
-  const dayNum = Math.floor(dt.getTime() / 86400000);
-  const monOffset = (dt.getUTCDay() + 6) % 7; // Mon=0 .. Sun=6
-  return dayNum - monOffset;
-}
-
 export function isWeeklyWeekActive(
   schedule: WeeklySchedule | undefined,
   year: number,
@@ -280,14 +273,8 @@ export function isWeeklyWeekActive(
   if (!schedule || interval <= 1 || !schedule.anchorDate) return true;
   const anchorDay = parseIsoDateUtcDay(schedule.anchorDate);
   if (anchorDay === null) return true;
-  const anchorDt = new Date(anchorDay * 86400000);
-  const anchorMon = getMondayUtcDayFromParts(
-    anchorDt.getUTCFullYear(),
-    anchorDt.getUTCMonth(),
-    anchorDt.getUTCDate(),
-  );
-  const curMon = getMondayUtcDayFromParts(year, month0, day);
-  const diffWeeks = Math.round((curMon - anchorMon) / 7);
+  const curDay = Math.floor(Date.UTC(year, month0, day) / 86400000);
+  const diffWeeks = Math.floor((curDay - anchorDay) / 7);
   return ((diffWeeks % interval) + interval) % interval === 0;
 }
 

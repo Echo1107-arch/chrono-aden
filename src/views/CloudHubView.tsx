@@ -9,6 +9,7 @@ import {
   Download,
   Globe,
   KeyRound,
+  Layers,
   Loader2,
   LogIn,
   LogOut,
@@ -25,11 +26,14 @@ import type { CloudTrackerSyncApi } from '../hooks/useCloudTrackerSync';
 import type { SyncedTrackerReportRecord } from '../lib/cloudSync';
 import { isDesktopApp } from '../lib/storage';
 import { formatCompactNumber, formatFullNumber } from '../lib/tracker';
+import type { Character, CharacterGroup } from '../types';
 
 interface CloudHubViewProps {
   nowMs: number;
   isOnline: boolean;
   localCharacterCount: number;
+  groups?: CharacterGroup[];
+  localCharacters?: Character[];
   cloud: CloudTrackerSyncApi;
   onImportReportToLocal: (report: SyncedTrackerReportRecord) => void;
   onNotify: (title: string, subtitle: string, kind?: 'info' | 'lead' | 'expired') => void;
@@ -93,11 +97,14 @@ export function CloudHubView({
   nowMs,
   isOnline,
   localCharacterCount,
+  groups = [],
+  localCharacters = [],
   cloud,
   onImportReportToLocal,
   onNotify,
 }: CloudHubViewProps) {
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('all');
+  const [selectedGroupId, setSelectedGroupId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyAlerts, setOnlyAlerts] = useState(false);
   const [editingName, setEditingName] = useState(false);
@@ -114,13 +121,76 @@ export function CloudHubView({
     [cloud.reports],
   );
 
+  const localCharById = useMemo(
+    () => new Map(localCharacters.map((c) => [c.id, c])),
+    [localCharacters],
+  );
+
+  const groupMatchers = useMemo(() => {
+    const map = new Map<
+      string,
+      { idSet: Set<string>; nameServerKeys: Set<string> }
+    >();
+    for (const g of groups) {
+      const idSet = new Set<string>(g.characterIds);
+      const nameServerKeys = new Set<string>();
+      for (const cid of g.characterIds) {
+        const ch = localCharById.get(cid);
+        if (ch && ch.name.trim()) {
+          nameServerKeys.add(
+            `${ch.name.trim().toLowerCase()}::${(ch.server || '').trim().toLowerCase()}`,
+          );
+        }
+      }
+      map.set(g.id, { idSet, nameServerKeys });
+    }
+    return map;
+  }, [groups, localCharById]);
+
+  const activeGroup = useMemo(
+    () => (selectedGroupId === 'all' ? null : groups.find((g) => g.id === selectedGroupId) ?? null),
+    [groups, selectedGroupId],
+  );
+
+  const groupSummaries = useMemo(() => {
+    const scopeReports =
+      selectedDeviceId === 'all'
+        ? deduplicatedAllReports
+        : cloud.reports.filter((rep) => rep.deviceId === selectedDeviceId);
+
+    return groups.map((g) => {
+      const matcher = groupMatchers.get(g.id);
+      let count = 0;
+      let adena = 0;
+      let coins = 0;
+      if (matcher) {
+        for (const rep of scopeReports) {
+          const repKey = `${rep.characterName.trim().toLowerCase()}::${rep.serverName.trim().toLowerCase()}`;
+          if (matcher.idSet.has(rep.characterId) || matcher.nameServerKeys.has(repKey)) {
+            count += 1;
+            adena += rep.adena;
+            coins += rep.coins;
+          }
+        }
+      }
+      return { group: g, count, adena, coins };
+    });
+  }, [groups, groupMatchers, selectedDeviceId, deduplicatedAllReports, cloud.reports]);
+
   const filteredReports = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const baseList =
       selectedDeviceId === 'all'
         ? deduplicatedAllReports
         : cloud.reports.filter((rep) => rep.deviceId === selectedDeviceId);
+    const activeMatcher = activeGroup ? groupMatchers.get(activeGroup.id) : undefined;
     return baseList.filter((rep) => {
+      if (activeMatcher) {
+        const repKey = `${rep.characterName.trim().toLowerCase()}::${rep.serverName.trim().toLowerCase()}`;
+        if (!activeMatcher.idSet.has(rep.characterId) && !activeMatcher.nameServerKeys.has(repKey)) {
+          return false;
+        }
+      }
       if (onlyAlerts && !reportHasAlert(rep)) return false;
       if (q) {
         const hay = `${rep.characterName} ${rep.serverName} ${rep.deviceName} ${rep.charClass}`.toLowerCase();
@@ -128,7 +198,15 @@ export function CloudHubView({
       }
       return true;
     });
-  }, [deduplicatedAllReports, cloud.reports, selectedDeviceId, onlyAlerts, searchQuery]);
+  }, [
+    deduplicatedAllReports,
+    cloud.reports,
+    selectedDeviceId,
+    activeGroup,
+    groupMatchers,
+    onlyAlerts,
+    searchQuery,
+  ]);
 
   const totals = useMemo(() => {
     let adena = 0;
@@ -706,6 +784,69 @@ export function CloudHubView({
           </div>
         )}
       </div>
+
+      {/* Character Groups Strip (local groups aggregated against cloud reports) */}
+      {groups.length > 0 && (
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#7E8B9E]">
+              <Layers className="w-3.5 h-3.5 text-[#D4A14A]" />
+              <span>Группы персонажей ({groups.length})</span>
+            </h3>
+            {activeGroup && (
+              <button
+                type="button"
+                onClick={() => setSelectedGroupId('all')}
+                className="text-xs text-[#E6B862] hover:underline"
+              >
+                Показать всех персонажей
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+            {groupSummaries.map(({ group, count, adena, coins }) => {
+              const isSelected = activeGroup?.id === group.id;
+              return (
+                <button
+                  key={group.id}
+                  type="button"
+                  onClick={() =>
+                    setSelectedGroupId((prev) => (prev === group.id ? 'all' : group.id))
+                  }
+                  className={`text-left rounded-lg border p-3 transition-colors space-y-1.5 cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#1A2230] border-[#D4A14A]'
+                      : 'bg-[#11161F] border-[#222C3C] hover:border-[#34445B]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: group.colorHex || '#D4A14A' }}
+                      />
+                      <span className="text-xs font-semibold text-[#F1F5F9] truncate">
+                        {group.name}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono tabular-nums text-[#8C98AB] shrink-0">
+                      {count} перс.
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums pt-1 border-t border-[#1D2533]">
+                    <span className="text-[#E6B862]" title={formatFullNumber(adena)}>
+                      {formatCompactNumber(adena)} ад.
+                    </span>
+                    <span className="text-[#60A5FA]" title={formatFullNumber(coins)}>
+                      {formatCompactNumber(coins)} мон.
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Filters & Unified Live Table */}
       <div className="bg-[#11161F] border border-[#222C3C] rounded-xl overflow-hidden">

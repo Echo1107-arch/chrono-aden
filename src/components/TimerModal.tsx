@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Trash2, Volume2, X } from 'lucide-react';
 import {
   BUILT_IN_SOUNDS,
@@ -101,15 +101,30 @@ export function TimerModal({
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
 
+  const charactersRef = useRef(characters);
+  charactersRef.current = characters;
+  const serversRef = useRef(servers);
+  serversRef.current = servers;
+  const activeServerRef = useRef(activeServer);
+  activeServerRef.current = activeServer;
+  const editingTimerRef = useRef(editingTimer);
+  editingTimerRef.current = editingTimer;
+  const initialDraftRef = useRef(initialDraft);
+  initialDraftRef.current = initialDraft;
+  const defaultLeadMinutesRef = useRef(settings.defaultLeadMinutes);
+  defaultLeadMinutesRef.current = settings.defaultLeadMinutes;
+  const editingTimerId = editingTimer?.id ?? null;
+
   useEffect(() => {
     if (!open) return;
     setError('');
     setCustomLeadInput('');
 
-    const source = editingTimer ?? initialDraft;
+    const currentEditingTimer = editingTimerRef.current;
+    const source = currentEditingTimer ?? initialDraftRef.current;
     const initSrv =
-      servers.find((s) => s.id === source?.serverId) ?? activeServer;
-    const initChars = characters.filter((c) => c.serverId === initSrv.id);
+      serversRef.current.find((s) => s.id === source?.serverId) ?? activeServerRef.current;
+    const initChars = charactersRef.current.filter((c) => c.serverId === initSrv.id);
     setServerId(initSrv.id);
 
     if (source) {
@@ -139,7 +154,7 @@ export function TimerModal({
         );
         setBuilderDays(Array.from(new Set(cleaned.map((s) => s.weekday))));
         setBuilderTime(cleaned[0]?.time ?? '20:00');
-      } else if (editingTimer) {
+      } else if (currentEditingTimer) {
         setTimeMode('exact');
         setWeeklySlots([]);
         setWeeklySourceTz(initSrv.defaultTimezone);
@@ -159,9 +174,9 @@ export function TimerModal({
         setBuilderTime('20:00');
       }
 
-      if (editingTimer) {
-        setExactDateTime(formatDateTimeLocal(editingTimer.targetTimeMs));
-        const remSec = Math.max(60, editingTimer.durationSec || 3600);
+      if (currentEditingTimer) {
+        setExactDateTime(formatDateTimeLocal(currentEditingTimer.targetTimeMs));
+        const remSec = Math.max(60, currentEditingTimer.durationSec || 3600);
         setDays(Math.floor(remSec / 86400));
         setHours(Math.floor((remSec % 86400) / 3600));
         setMinutes(Math.floor((remSec % 3600) / 60));
@@ -188,7 +203,7 @@ export function TimerModal({
       setLeadMinutes(
         source.leadAlertMinutes && source.leadAlertMinutes.length > 0
           ? [...source.leadAlertMinutes]
-          : [...settings.defaultLeadMinutes],
+          : [...defaultLeadMinutesRef.current],
       );
       setSoundPreset(source.soundPreset ?? 'inherit');
       setAlertEnabled(source.alertEnabled ?? true);
@@ -210,12 +225,12 @@ export function TimerModal({
       setBuilderTime('20:00');
       setRepeatMode('weekly_schedule');
       setCustomRepeatHours(4);
-      setLeadMinutes([...settings.defaultLeadMinutes]);
+      setLeadMinutes([...defaultLeadMinutesRef.current]);
       setSoundPreset('inherit');
       setAlertEnabled(true);
       setNotes('');
     }
-  }, [open, editingTimer, initialDraft, characters, servers, activeServer, settings.defaultLeadMinutes]);
+  }, [open, editingTimerId, initialDraft]);
 
   const previewOccurrences = useMemo(() => {
     if (timeMode !== 'weekly' || weeklySlots.length === 0) return [];

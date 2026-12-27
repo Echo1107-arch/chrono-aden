@@ -42,43 +42,32 @@ function normalizeCharIdentity(name: string, serverName: string): string {
 
 function selectCharactersToPublish(
   chars: Character[],
+  deviceTrackerIds: Set<string>,
   activeIds: Set<string>,
   existingReports: SyncedTrackerReportRecord[],
-  cloudChars: SyncedCharacterRecord[],
   deviceId: string,
 ): Character[] {
   const now = Date.now();
   const otherActiveCharIds = new Set<string>();
-  const otherReportedCharIds = new Set<string>();
 
   for (const rep of existingReports) {
     if (rep.deviceId === deviceId) continue;
-    otherReportedCharIds.add(rep.characterId);
     if (rep.pollingActive && now - (rep.updatedAtMs || rep.sourceUpdatedAtMs || 0) < FRESH_POLLING_MS) {
       otherActiveCharIds.add(rep.characterId);
     }
-  }
-
-  const cloudCharById = new Map<string, SyncedCharacterRecord>();
-  for (const rec of cloudChars) {
-    cloudCharById.set(rec.characterId, rec);
   }
 
   return chars.filter((ch) => {
     // 1. Always publish characters currently live-polling on THIS PC
     if (activeIds.has(ch.id)) return true;
 
-    // 2. Publish characters with local OCR zones on THIS PC, unless another PC is actively polling them right now
-    if (characterHasConfiguredZones(ch)) {
-      return !otherActiveCharIds.has(ch.id);
-    }
+    // 2. Only publish characters explicitly added to THIS device's Tracker
+    if (!deviceTrackerIds.has(ch.id)) return false;
 
-    // 3. Manual-only characters (no OCR zones on this PC): only publish if no other PC reports them
-    //    AND this PC originally created/updated them (prevents PC2 from duplicating PC1's Google roster)
-    if (otherReportedCharIds.has(ch.id)) return false;
-    const cloudRec = cloudCharById.get(ch.id);
-    if (!cloudRec) return true;
-    return !cloudRec.sourceDeviceId || cloudRec.sourceDeviceId === deviceId;
+    // 3. Avoid overriding another PC that is actively live-polling this same character right now
+    if (otherActiveCharIds.has(ch.id)) return false;
+
+    return characterHasConfiguredZones(ch) || true;
   });
 }
 
@@ -147,6 +136,7 @@ export function useCloudTrackerSync(
   servers: ServerProfile[],
   isOnline: boolean,
   activeTrackerCharIds: Set<string>,
+  deviceTrackerCharIds: Set<string>,
   onCloudCharactersSync?: (cloudChars: SyncedCharacterRecord[], deletedIds: string[]) => void,
 ): CloudTrackerSyncApi {
   const [authReady, setAuthReady] = useState(false);
@@ -179,6 +169,8 @@ export function useCloudTrackerSync(
   cloudCharactersRef.current = cloudCharacters;
   const activeTrackerCharIdsRef = useRef(activeTrackerCharIds);
   activeTrackerCharIdsRef.current = activeTrackerCharIds;
+  const deviceTrackerCharIdsRef = useRef(deviceTrackerCharIds);
+  deviceTrackerCharIdsRef.current = deviceTrackerCharIds;
   const onCloudCharactersSyncRef = useRef(onCloudCharactersSync);
   onCloudCharactersSyncRef.current = onCloudCharactersSync;
 
@@ -247,9 +239,9 @@ export function useCloudTrackerSync(
         if (cancelled) return;
         const publishCount = selectCharactersToPublish(
           charactersRef.current,
+          deviceTrackerCharIdsRef.current,
           activeTrackerCharIdsRef.current,
           reportsRef.current,
-          cloudCharactersRef.current,
           deviceConfigRef.current.deviceId,
         ).length;
         await upsertSyncedDevice(uid, deviceConfigRef.current, {
@@ -345,9 +337,9 @@ export function useCloudTrackerSync(
 
       const ownedChars = selectCharactersToPublish(
         chars,
+        deviceTrackerCharIdsRef.current,
         activeIds,
         reportsRef.current,
-        cloudCharactersRef.current,
         cfg.deviceId,
       );
 
@@ -421,6 +413,7 @@ export function useCloudTrackerSync(
     characters,
     servers,
     activeTrackerCharIds,
+    deviceTrackerCharIds,
     deviceConfig,
     user,
     isOnline,
@@ -439,9 +432,9 @@ export function useCloudTrackerSync(
     const desiredIds = new Set(
       selectCharactersToPublish(
         charactersRef.current,
+        deviceTrackerCharIdsRef.current,
         activeTrackerCharIdsRef.current,
         reports,
-        cloudCharactersRef.current,
         cfg.deviceId,
       ).map((ch) => `${cfg.deviceId}__${ch.id}`),
     );
@@ -452,7 +445,7 @@ export function useCloudTrackerSync(
       void runPublish(false);
     }, 900);
     return () => window.clearTimeout(timer);
-  }, [reports, user, isOnline, workspaceReadyUid, cloudRosterReady, runPublish]);
+  }, [reports, deviceTrackerCharIds, user, isOnline, workspaceReadyUid, cloudRosterReady, runPublish]);
 
   // Two-way roster push: upload new or edited local characters to /users/{uid}/characters
   const pushCharactersRoster = useCallback(
@@ -529,9 +522,9 @@ export function useCloudTrackerSync(
     const interval = window.setInterval(() => {
       const publishCount = selectCharactersToPublish(
         charactersRef.current,
+        deviceTrackerCharIdsRef.current,
         activeTrackerCharIdsRef.current,
         reportsRef.current,
-        cloudCharactersRef.current,
         deviceConfigRef.current.deviceId,
       ).length;
       void upsertSyncedDevice(user.uid, deviceConfigRef.current, {
@@ -623,9 +616,9 @@ export function useCloudTrackerSync(
         try {
           const publishCount = selectCharactersToPublish(
             charactersRef.current,
+            deviceTrackerCharIdsRef.current,
             activeTrackerCharIdsRef.current,
             reportsRef.current,
-            cloudCharactersRef.current,
             updated.deviceId,
           ).length;
           await upsertSyncedDevice(user.uid, updated, {
@@ -705,9 +698,9 @@ export function useCloudTrackerSync(
   ).length;
   const publishedCharacterCount = selectCharactersToPublish(
     characters,
+    deviceTrackerCharIds,
     activeTrackerCharIds,
     reports,
-    cloudCharacters,
     deviceConfig.deviceId,
   ).length;
 

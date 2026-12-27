@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -9,6 +9,7 @@ import {
   Coins,
   Crop,
   FlaskConical,
+  FolderPlus,
   History,
   Layers,
   ListChecks,
@@ -23,10 +24,13 @@ import {
   Square,
   Swords,
   Trash2,
+  UserPlus,
   Users,
   Wand2,
+  X,
 } from 'lucide-react';
 import { CharacterEmblem } from '../components/CharacterEmblem';
+import { TrackerAddCharactersModal } from '../components/TrackerAddCharactersModal';
 import { TrackerRegionCropModal } from '../components/TrackerRegionCropModal';
 import {
   ARCANEWORLD_CONSUMABLE_PRESETS,
@@ -65,6 +69,7 @@ import type {
   Character,
   CharacterCombatType,
   CharacterConsumableEntry,
+  CharacterGroup,
   CharacterTrackerState,
   ConsumableTrackingMode,
   NormalizedRect,
@@ -78,6 +83,9 @@ import type {
 interface TrackerViewProps {
   activeServer: ServerProfile;
   characters: Character[];
+  allServerCharacters: Character[];
+  deviceName: string;
+  groups: CharacterGroup[];
   timers: TimerItem[];
   selectedCharId: string | null;
   displayTimezone: string;
@@ -88,8 +96,13 @@ interface TrackerViewProps {
     tracker: CharacterTrackerState,
     level?: number,
   ) => void;
+  onSaveServerTrackerCharIds: (nextTrackedIdsForServer: string[]) => void;
+  onRemoveFromTracker: (charId: string) => void;
   onEditCharacter: (character: Character) => void;
   onAddCharacter: () => void;
+  onAddGroup: () => void;
+  onEditGroup: (group: CharacterGroup) => void;
+  onDeleteGroup: (groupId: string) => void;
   onGoToCharacters: () => void;
   onNotify: (title: string, subtitle: string, kind?: 'info' | 'lead' | 'expired') => void;
 }
@@ -408,14 +421,22 @@ function ShotPresenceCard({
 export function TrackerView({
   activeServer,
   characters,
+  allServerCharacters,
+  deviceName,
+  groups,
   timers,
   selectedCharId,
   displayTimezone,
   multiTracker,
   onSelectChar,
   onUpdateTracker,
+  onSaveServerTrackerCharIds,
+  onRemoveFromTracker,
   onEditCharacter,
   onAddCharacter,
+  onAddGroup,
+  onEditGroup,
+  onDeleteGroup,
   onGoToCharacters,
   onNotify,
 }: TrackerViewProps) {
@@ -424,8 +445,43 @@ export function TrackerView({
   const coinShortLabel = getCoinShortLabel(chronicle);
   const isEssence = chronicle === 'essence';
 
+  const [selectedGroupId, setSelectedGroupId] = useState<string>('all');
+  const [addCharsModalOpen, setAddCharsModalOpen] = useState(false);
+
+  const activeGroup = useMemo(
+    () => (selectedGroupId === 'all' ? null : groups.find((g) => g.id === selectedGroupId) ?? null),
+    [groups, selectedGroupId],
+  );
+
+  const visibleCharacters = useMemo(() => {
+    if (!activeGroup) return characters;
+    const memberSet = new Set(activeGroup.characterIds);
+    return characters.filter((c) => memberSet.has(c.id));
+  }, [activeGroup, characters]);
+
+  const groupSummaries = useMemo(() => {
+    const charById = new Map(characters.map((c) => [c.id, c]));
+    return groups.map((g) => {
+      let memberCount = 0;
+      let adena = 0;
+      let coins = 0;
+      for (const id of g.characterIds) {
+        const ch = charById.get(id);
+        if (!ch) continue;
+        memberCount += 1;
+        adena += ch.tracker?.adena ?? 0;
+        coins += ch.tracker?.coins ?? 0;
+      }
+      return { group: g, memberCount, adena, coins };
+    });
+  }, [characters, groups]);
+
   const selectedChar =
-    characters.find((c) => c.id === selectedCharId) ?? characters[0] ?? null;
+    visibleCharacters.find((c) => c.id === selectedCharId) ??
+    visibleCharacters[0] ??
+    characters.find((c) => c.id === selectedCharId) ??
+    characters[0] ??
+    null;
 
   const [expPctDraft, setExpPctDraft] = useState('');
   const [expRawDraft, setExpRawDraft] = useState('');
@@ -506,37 +562,92 @@ export function TrackerView({
     }
   };
 
-  // Server-wide KPI totals across all characters on the active server
-  const totalAdena = characters.reduce((sum, ch) => sum + (ch.tracker?.adena ?? 0), 0);
-  const totalCoins = characters.reduce((sum, ch) => sum + (ch.tracker?.coins ?? 0), 0);
-  const totalLowStock = characters.reduce((sum, ch) => sum + countLowStockItems(ch), 0);
+  // KPI totals across visible characters (all on server or active group)
+  const kpiScopeChars = activeGroup ? visibleCharacters : characters;
+  const totalAdena = kpiScopeChars.reduce((sum, ch) => sum + (ch.tracker?.adena ?? 0), 0);
+  const totalCoins = kpiScopeChars.reduce((sum, ch) => sum + (ch.tracker?.coins ?? 0), 0);
+  const totalLowStock = kpiScopeChars.reduce((sum, ch) => sum + countLowStockItems(ch), 0);
+
+  const trackedCharIds = characters.map((c) => c.id);
+  const remainingRosterCount = Math.max(0, allServerCharacters.length - characters.length);
 
   if (characters.length === 0 || !selectedChar) {
     return (
       <div className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <p className="text-sm text-[#9BA6B8] max-w-2xl">
-            Отслеживайте уровень, опыт, адену, {coinLabel.toLowerCase()}, расходные предметы и заряды по каждому персонажу.
+            Отслеживайте уровень, опыт, адену, {coinLabel.toLowerCase()}, расходные предметы и заряды по персонажам, добавленным на это устройство.
           </p>
-          <span className="inline-flex items-center self-start px-2.5 py-1 text-[11px] font-medium bg-[#131820] border border-[#232C3A] rounded text-[#CBD5E1]">
-            {CHRONICLE_LABELS[chronicle]} · {coinLabel}
-          </span>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium bg-[#131820] border border-[#232C3A] rounded text-[#CBD5E1]">
+              <Monitor className="w-3.5 h-3.5 text-[#D4A14A]" />
+              <span>{deviceName}</span>
+            </span>
+            <span className="inline-flex items-center px-2.5 py-1 text-[11px] font-medium bg-[#131820] border border-[#232C3A] rounded text-[#CBD5E1]">
+              {CHRONICLE_LABELS[chronicle]} · {coinLabel}
+            </span>
+          </div>
         </div>
 
-        <div className="border border-dashed border-[#2A3546] rounded-lg bg-[#131820]/60 p-10 text-center">
-          <p className="text-sm text-[#CBD5E1]">На этом сервере пока нет персонажей.</p>
-          <p className="text-xs text-[#8C98AB] mt-1">
-            Добавьте персонажа во вкладке «Персонажи», чтобы вести учёт опыта, валюты, расходников и зарядов.
-          </p>
-          <button
-            type="button"
-            onClick={onAddCharacter}
-            className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Добавить персонажа</span>
-          </button>
-        </div>
+        {allServerCharacters.length === 0 ? (
+          <div className="border border-dashed border-[#2A3546] rounded-lg bg-[#131820]/60 p-10 text-center">
+            <p className="text-sm text-[#CBD5E1]">На этом сервере пока нет персонажей.</p>
+            <p className="text-xs text-[#8C98AB] mt-1">
+              Создайте персонажей во вкладке «Персонажи», а затем добавьте нужные окна в трекер этого устройства.
+            </p>
+            <button
+              type="button"
+              onClick={onAddCharacter}
+              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Создать персонажа</span>
+            </button>
+          </div>
+        ) : (
+          <div className="border border-dashed border-[#2A3546] rounded-lg bg-[#131820]/60 p-10 text-center space-y-3">
+            <div className="w-11 h-11 rounded-xl bg-[#1A212C] border border-[#D4A14A]/40 flex items-center justify-center mx-auto">
+              <UserPlus className="w-5 h-5 text-[#E6B862]" />
+            </div>
+            <div className="space-y-1 max-w-lg mx-auto">
+              <p className="text-sm font-medium text-[#F1F5F9]">
+                В трекере на этом устройстве пока нет персонажей
+              </p>
+              <p className="text-xs text-[#8C98AB] leading-relaxed">
+                Устройство: <strong className="text-[#CBD5E1]">{deviceName}</strong> · На сервере «{activeServer.name}» доступно персонажей: <strong className="font-mono text-[#E6B862]">{allServerCharacters.length}</strong>. Выберите из общего списка только тех, кого вы отслеживаете на этом ПК — выбор сохранится отдельно для этого устройства.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setAddCharsModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>Добавить из списка персонажей ({allServerCharacters.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={onGoToCharacters}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#161D28] hover:bg-[#1E2736] border border-[#2A3546] text-[#CBD5E1] rounded-md transition-colors"
+              >
+                <Users className="w-3.5 h-3.5 text-[#D4A14A]" />
+                <span>К персонажам</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <TrackerAddCharactersModal
+          open={addCharsModalOpen}
+          activeServer={activeServer}
+          deviceName={deviceName}
+          allCharacters={allServerCharacters}
+          groups={groups}
+          trackedCharIds={trackedCharIds}
+          onClose={() => setAddCharsModalOpen(false)}
+          onSave={onSaveServerTrackerCharIds}
+        />
       </div>
     );
   }
@@ -1000,10 +1111,25 @@ export function TrackerView({
     <div className="space-y-6">
       {/* Header description & server chronicle summary */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <p className="text-sm text-[#9BA6B8] max-w-2xl">
-          Связано с вкладкой «Персонажи»: уровень, класс и профиль синхронизируются автоматически. В полях сумм можно вводить сокращения вроде <span className="font-mono text-[#CBD5E1]">500к</span>, <span className="font-mono text-[#CBD5E1]">25кк</span>, <span className="font-mono text-[#CBD5E1]">1.5ккк</span>.
-        </p>
+        <div className="space-y-1 max-w-2xl">
+          <p className="text-sm text-[#9BA6B8]">
+            Персонажи этого трекера сохранены за устройством <strong className="text-[#E6E9EF]">{deviceName}</strong> ({characters.length} из {allServerCharacters.length}). В полях сумм можно вводить сокращения вроде <span className="font-mono text-[#CBD5E1]">500к</span>, <span className="font-mono text-[#CBD5E1]">25кк</span>, <span className="font-mono text-[#CBD5E1]">1.5ккк</span>.
+          </p>
+        </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setAddCharsModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors whitespace-nowrap"
+            title="Добавить или убрать персонажей из общего списка для этого устройства"
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>
+              {remainingRosterCount > 0
+                ? `Добавить из списка (+${remainingRosterCount})`
+                : 'Состав трекера'}
+            </span>
+          </button>
           <span
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border ${
               isEssence
@@ -1018,6 +1144,14 @@ export function TrackerView({
           </span>
           <button
             type="button"
+            onClick={onAddGroup}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#131820] hover:bg-[#1A212C] border border-[#263141] text-[#CBD5E1] hover:text-[#F1F5F9] rounded-md transition-colors whitespace-nowrap"
+          >
+            <FolderPlus className="w-3.5 h-3.5 text-[#D4A14A]" />
+            <span>Создать группу</span>
+          </button>
+          <button
+            type="button"
             onClick={onGoToCharacters}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#131820] hover:bg-[#1A212C] border border-[#263141] text-[#CBD5E1] hover:text-[#F1F5F9] rounded-md transition-colors whitespace-nowrap"
           >
@@ -1027,10 +1161,163 @@ export function TrackerView({
         </div>
       </div>
 
-      {/* Server totals KPI bar */}
+      {/* Character Groups & Resource Totals */}
+      {groups.length > 0 && (
+        <section className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#7E8B9E]">
+              <Layers className="w-3.5 h-3.5 text-[#D4A14A]" />
+              <span>Группы ({groups.length})</span>
+            </div>
+            {activeGroup && (
+              <button
+                type="button"
+                onClick={() => setSelectedGroupId('all')}
+                className="text-xs text-[#E6B862] hover:underline"
+              >
+                Показать всех персонажей
+              </button>
+            )}
+          </div>
+          <div className="flex gap-2.5 overflow-x-auto pb-1">
+            <button
+              type="button"
+              onClick={() => setSelectedGroupId('all')}
+              className={`min-w-[180px] shrink-0 text-left rounded-lg border px-3.5 py-2.5 transition-colors space-y-1.5 ${
+                !activeGroup
+                  ? 'bg-[#19202B] border-[#D4A14A]'
+                  : 'bg-[#131820] border-[#232C3A] hover:border-[#34445B]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F1F5F9]">
+                  <span className="w-2 h-2 rounded-full bg-[#D4A14A]" />
+                  <span>Все персонажи</span>
+                </span>
+                <span className="text-[10px] font-mono tabular-nums text-[#8C98AB]">
+                  {characters.length}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                <span
+                  className="text-[#E6B862]"
+                  title={formatFullNumber(
+                    characters.reduce((s, c) => s + (c.tracker?.adena ?? 0), 0),
+                  )}
+                >
+                  {formatCompactNumber(
+                    characters.reduce((s, c) => s + (c.tracker?.adena ?? 0), 0),
+                  )}{' '}
+                  ад.
+                </span>
+                <span
+                  className={isEssence ? 'text-[#7DD3FC]' : 'text-[#F3CA7A]'}
+                  title={formatFullNumber(
+                    characters.reduce((s, c) => s + (c.tracker?.coins ?? 0), 0),
+                  )}
+                >
+                  {formatCompactNumber(
+                    characters.reduce((s, c) => s + (c.tracker?.coins ?? 0), 0),
+                  )}{' '}
+                  {coinShortLabel}
+                </span>
+              </div>
+            </button>
+
+            {groupSummaries.map(({ group, memberCount, adena, coins }) => {
+              const isSelected = activeGroup?.id === group.id;
+              return (
+                <div
+                  key={group.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    const nextId = selectedGroupId === group.id ? 'all' : group.id;
+                    setSelectedGroupId(nextId);
+                    if (nextId !== 'all') {
+                      const firstMember = characters.find((c) =>
+                        group.characterIds.includes(c.id),
+                      );
+                      if (firstMember && !group.characterIds.includes(selectedChar.id)) {
+                        onSelectChar(firstMember.id);
+                      }
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedGroupId((prev) => (prev === group.id ? 'all' : group.id));
+                    }
+                  }}
+                  className={`min-w-[205px] shrink-0 text-left rounded-lg border px-3.5 py-2.5 transition-colors space-y-1.5 cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#19202B] border-[#D4A14A]'
+                      : 'bg-[#131820] border-[#232C3A] hover:border-[#34445B]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F1F5F9] min-w-0">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: group.colorHex || '#D4A14A' }}
+                      />
+                      <span className="truncate max-w-[120px]">{group.name}</span>
+                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className="text-[10px] font-mono tabular-nums text-[#8C98AB]">
+                        {memberCount}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEditGroup(group);
+                        }}
+                        className="p-0.5 text-[#7E8B9E] hover:text-[#F1F5F9] rounded transition-colors"
+                        title="Редактировать группу"
+                        aria-label={`Редактировать группу ${group.name}`}
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (selectedGroupId === group.id) setSelectedGroupId('all');
+                          onDeleteGroup(group.id);
+                        }}
+                        className="p-0.5 text-[#7E8B9E] hover:text-[#F87171] rounded transition-colors"
+                        title="Удалить группу"
+                        aria-label={`Удалить группу ${group.name}`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                    <span className="text-[#E6B862]" title={formatFullNumber(adena)}>
+                      {formatCompactNumber(adena)} ад.
+                    </span>
+                    <span
+                      className={isEssence ? 'text-[#7DD3FC]' : 'text-[#F3CA7A]'}
+                      title={formatFullNumber(coins)}
+                    >
+                      {formatCompactNumber(coins)} {coinShortLabel}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Server or Group totals KPI bar */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-[#131820] border border-[#232C3A] rounded-lg px-4 py-3.5">
-          <p className="text-[11px] text-[#7E8B9E]">Всего адены на сервере</p>
+          <p className="text-[11px] text-[#7E8B9E] truncate">
+            {activeGroup ? `Адена · ${activeGroup.name}` : 'Всего адены на сервере'}
+          </p>
           <p
             className="mt-1 text-lg font-mono font-semibold tabular-nums text-[#E6B862] truncate"
             title={formatFullNumber(totalAdena)}
@@ -1039,7 +1326,9 @@ export function TrackerView({
           </p>
         </div>
         <div className="bg-[#131820] border border-[#232C3A] rounded-lg px-4 py-3.5">
-          <p className="text-[11px] text-[#7E8B9E] truncate">{coinLabel} (сумма)</p>
+          <p className="text-[11px] text-[#7E8B9E] truncate">
+            {activeGroup ? `${coinLabel} · ${activeGroup.name}` : `${coinLabel} (сумма)`}
+          </p>
           <p
             className={`mt-1 text-lg font-mono font-semibold tabular-nums truncate ${
               isEssence ? 'text-[#7DD3FC]' : 'text-[#F3CA7A]'
@@ -1050,9 +1339,11 @@ export function TrackerView({
           </p>
         </div>
         <div className="bg-[#131820] border border-[#232C3A] rounded-lg px-4 py-3.5">
-          <p className="text-[11px] text-[#7E8B9E]">Персонажей в трекере</p>
+          <p className="text-[11px] text-[#7E8B9E]">
+            {activeGroup ? 'Персонажей в группе' : 'Персонажей в трекере'}
+          </p>
           <p className="mt-1 text-lg font-mono font-semibold tabular-nums text-[#F1F5F9]">
-            {characters.length}
+            {kpiScopeChars.length}
           </p>
         </div>
         <div
@@ -1073,14 +1364,61 @@ export function TrackerView({
       </div>
 
       {/* Multi-Window Parallel Control & Live Monitor Bar */}
-      {(characters.length > 1 || multiTracker.activeCount > 0) && (() => {
-        const readyChars = characters.filter(
+      {(() => {
+        const monitorChars = activeGroup ? visibleCharacters : characters;
+        const sourceReadyChars = monitorChars.filter((c) =>
+          multiTracker.isCharSourceReady(c.id),
+        );
+        const readyChars = monitorChars.filter(
           (c) => multiTracker.isCharSourceReady(c.id) && multiTracker.hasConfiguredZones(c),
         );
-        const activeOnServer = characters.filter((c) => multiTracker.activeCharIds.has(c.id));
+        const activeOnServer = monitorChars.filter((c) => multiTracker.activeCharIds.has(c.id));
         const unstartedReadyCount = readyChars.filter(
           (c) => !multiTracker.activeCharIds.has(c.id),
         ).length;
+        const autoDetectAllProgress = multiTracker.autoDetectAllProgress;
+
+        if (
+          monitorChars.length <= 1 &&
+          multiTracker.activeCount === 0 &&
+          sourceReadyChars.length === 0
+        ) {
+          return null;
+        }
+
+        const handleBatchAutoDetectAll = async () => {
+          const orderedTargetIds = [
+            ...sourceReadyChars
+              .filter((c) => multiTracker.activeCharIds.has(c.id))
+              .map((c) => c.id),
+            ...sourceReadyChars
+              .filter((c) => !multiTracker.activeCharIds.has(c.id))
+              .map((c) => c.id),
+          ];
+          if (orderedTargetIds.length === 0) {
+            onNotify(
+              'Нет привязанных окон',
+              'Сначала выберите окна игры для персонажей.',
+              'info',
+            );
+            return;
+          }
+          const summary = await multiTracker.autoDetectZonesForChars(orderedTargetIds);
+          if (summary.total === 0) return;
+          if (summary.succeeded > 0) {
+            onNotify(
+              'Автопоиск зон завершён',
+              `Настроено окон: ${summary.succeeded} из ${summary.total} · найдено зон: ${summary.totalZonesFound}`,
+              'info',
+            );
+          } else {
+            onNotify(
+              'Автопоиск не нашёл зоны',
+              'Проверьте, что окна игры открыты и не свёрнуты, затем попробуйте снова.',
+              'expired',
+            );
+          }
+        };
 
         return (
           <section className="bg-[#11161F] border border-[#243044] rounded-lg p-4 space-y-3.5">
@@ -1097,11 +1435,11 @@ export function TrackerView({
                       Параллельный мониторинг окон
                     </h3>
                     <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-[#0C0F14] border border-[#263141] text-[#CBD5E1]">
-                      Активно: <strong className={activeOnServer.length > 0 ? 'text-[#34D399]' : 'text-[#9BA6B8]'}>{activeOnServer.length}</strong> / {characters.length}
+                      Активно: <strong className={activeOnServer.length > 0 ? 'text-[#34D399]' : 'text-[#9BA6B8]'}>{activeOnServer.length}</strong> / {monitorChars.length}
                     </span>
                   </div>
                   <p className="text-[11px] text-[#7E8B9E]">
-                    Привяжите к каждому персонажу своё окно игры и запустите их одновременно — опрос продолжается при переключении персонажей и вкладок.
+                    Привяжите к каждому персонажу своё окно игры, запустите массовый автопоиск зон и отслеживайте окна одновременно.
                   </p>
                 </div>
               </div>
@@ -1111,7 +1449,7 @@ export function TrackerView({
                   <button
                     type="button"
                     onClick={() => void refreshDesktopWindows()}
-                    disabled={loadingWindows}
+                    disabled={loadingWindows || Boolean(autoDetectAllProgress)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#CBD5E1] rounded-md transition-colors disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${loadingWindows ? 'animate-spin' : ''}`} />
@@ -1121,9 +1459,40 @@ export function TrackerView({
 
                 <button
                   type="button"
-                  disabled={readyChars.length === 0 || unstartedReadyCount === 0}
+                  disabled={
+                    sourceReadyChars.length === 0 ||
+                    Boolean(autoDetectAllProgress) ||
+                    autoDetecting
+                  }
+                  onClick={() => void handleBatchAutoDetectAll()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#221D12] hover:bg-[#2E2718] border border-[#6E5626] text-[#E6B862] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap"
+                  title={
+                    autoDetectAllProgress
+                      ? `Автопоиск: ${autoDetectAllProgress.currentCharName} (${autoDetectAllProgress.current}/${autoDetectAllProgress.total})`
+                      : 'Автоматически найти зоны уровня, опыта, адены, монет и зарядов сразу на всех отслеживаемых и привязанных окнах'
+                  }
+                >
+                  {autoDetectAllProgress ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Wand2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {autoDetectAllProgress
+                      ? `Автопоиск ${autoDetectAllProgress.current}/${autoDetectAllProgress.total}…`
+                      : `Автопоиск всех окон (${sourceReadyChars.length})`}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={
+                    readyChars.length === 0 ||
+                    unstartedReadyCount === 0 ||
+                    Boolean(autoDetectAllProgress)
+                  }
                   onClick={() => {
-                    const res = multiTracker.startAllReady(characters.map((c) => c.id));
+                    const res = multiTracker.startAllReady(monitorChars.map((c) => c.id));
                     if (res.started > 0) {
                       onNotify(
                         'Параллельный трекер запущен',
@@ -1293,8 +1662,31 @@ export function TrackerView({
       })()}
 
       {/* Character Selector Strip */}
+      {activeGroup && visibleCharacters.length === 0 ? (
+        <div className="border border-dashed border-[#2A3546] rounded-lg bg-[#131820]/60 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-xs text-[#CBD5E1]">
+            В группе «{activeGroup.name}» пока нет персонажей.
+          </p>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onEditGroup(activeGroup)}
+              className="px-3 py-1.5 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors"
+            >
+              Изменить состав
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedGroupId('all')}
+              className="px-3 py-1.5 text-xs font-medium text-[#CBD5E1] bg-[#161D28] hover:bg-[#1E2736] border border-[#2A3546] rounded-md transition-colors"
+            >
+              Показать всех
+            </button>
+          </div>
+        </div>
+      ) : (
       <div className="flex gap-2.5 overflow-x-auto pb-1">
-        {characters.map((ch) => {
+        {(activeGroup ? visibleCharacters : characters).map((ch) => {
           const isSelected = ch.id === selectedChar.id;
           const chTracker = ch.tracker;
           const chLow = countLowStockItems(ch);
@@ -1384,6 +1776,18 @@ export function TrackerView({
                         <Play className="w-2.5 h-2.5 fill-current" />
                       )}
                     </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveFromTracker(ch.id);
+                      }}
+                      className="p-1 rounded text-[#64748B] hover:text-[#FCA5A5] hover:bg-[#2B171A] transition-colors"
+                      title={`Убрать «${ch.name}» из трекера на этом устройстве (персонаж останется в общем списке)`}
+                      aria-label={`Убрать ${ch.name} из трекера`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
                   </div>
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#8C98AB] mt-0.5">
@@ -1411,6 +1815,7 @@ export function TrackerView({
           );
         })}
       </div>
+      )}
 
       {/* Selected Character Header & Combat Type & Snapshot Trigger */}
       <section className="bg-[#131820] border border-[#232C3A] rounded-lg p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
@@ -1429,6 +1834,15 @@ export function TrackerView({
                 aria-label="Редактировать персонажа"
               >
                 <Pencil className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onRemoveFromTracker(selectedChar.id)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-[#8C98AB] hover:text-[#FCA5A5] bg-[#0C0F14] hover:bg-[#2B171A] border border-[#232C3A] hover:border-[#5B252B] rounded transition-colors"
+                title="Убрать персонажа из трекера этого устройства (из общего списка он не удалится)"
+              >
+                <X className="w-3 h-3" />
+                <span>Убрать из трекера</span>
               </button>
             </div>
             <p className="text-xs text-[#8C98AB] truncate">
@@ -2552,6 +2966,17 @@ export function TrackerView({
           </div>
         )}
       </section>
+
+      <TrackerAddCharactersModal
+        open={addCharsModalOpen}
+        activeServer={activeServer}
+        deviceName={deviceName}
+        allCharacters={allServerCharacters}
+        groups={groups}
+        trackedCharIds={trackedCharIds}
+        onClose={() => setAddCharsModalOpen(false)}
+        onSave={onSaveServerTrackerCharIds}
+      />
 
       <TrackerRegionCropModal
         open={cropOpen}

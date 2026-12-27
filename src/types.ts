@@ -293,11 +293,22 @@ export interface FarmReportConfig {
   unlimitedDuration?: boolean;
 }
 
+export interface CharacterGroup {
+  id: string;
+  serverId: string;
+  name: string;
+  colorHex: string;
+  characterIds: string[];
+  createdAtMs: number;
+}
+
 export interface AppDataState {
   version: number;
   servers: ServerProfile[];
   activeServerId: string;
   characters: Character[];
+  characterGroups?: CharacterGroup[];
+  deviceTrackerCharIds?: Record<string, string[]>;
   timers: TimerItem[];
   templates: EventTemplate[];
   settings: AppSettings;

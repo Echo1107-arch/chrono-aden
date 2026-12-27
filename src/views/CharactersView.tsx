@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Crown,
+  FolderPlus,
   Gem,
   Grid2x2,
   KeyRound,
+  Layers,
   LayoutGrid,
   List,
   Pencil,
@@ -27,6 +29,7 @@ import {
   countLowStockItems,
   formatCompactNumber,
   formatExpPercent,
+  formatFullNumber,
   getCoinShortLabel,
   getEffectiveCombatType,
   showsSoulshots,
@@ -35,6 +38,7 @@ import {
 import type {
   Character,
   CharacterBoostStatus,
+  CharacterGroup,
   CustomAudioMeta,
   ServerBonusDefinition,
   ServerChronicle,
@@ -68,6 +72,7 @@ interface CharactersViewProps {
   displayTimezone: string;
   chronicle?: ServerChronicle;
   characters: Character[];
+  groups: CharacterGroup[];
   timers: TimerItem[];
   customSounds: CustomAudioMeta[];
   bonusDefinitions: ServerBonusDefinition[];
@@ -75,6 +80,9 @@ interface CharactersViewProps {
   onAddCharacter: () => void;
   onEditCharacter: (character: Character) => void;
   onDeleteCharacter: (charId: string) => void;
+  onAddGroup: () => void;
+  onEditGroup: (group: CharacterGroup) => void;
+  onDeleteGroup: (groupId: string) => void;
   onToggleMute: (charId: string) => void;
   onTestSound: (character: Character) => void;
   onVolumeChange: (charId: string, volume: number) => void;
@@ -209,6 +217,7 @@ export function CharactersView({
   displayTimezone,
   chronicle = 'main',
   characters,
+  groups,
   timers,
   customSounds,
   bonusDefinitions,
@@ -216,6 +225,9 @@ export function CharactersView({
   onAddCharacter,
   onEditCharacter,
   onDeleteCharacter,
+  onAddGroup,
+  onEditGroup,
+  onDeleteGroup,
   onToggleMute,
   onTestSound,
   onVolumeChange,
@@ -227,6 +239,57 @@ export function CharactersView({
 }: CharactersViewProps) {
   const coinShortLabel = getCoinShortLabel(chronicle);
   const [layoutMode, setLayoutMode] = useState<CharacterLayoutMode>(() => loadLayoutMode());
+  const [selectedGroupId, setSelectedGroupId] = useState<string>('all');
+
+  const activeGroup = useMemo(
+    () => (selectedGroupId === 'all' ? null : groups.find((g) => g.id === selectedGroupId) ?? null),
+    [groups, selectedGroupId],
+  );
+
+  const displayedCharacters = useMemo(() => {
+    if (!activeGroup) return characters;
+    const memberSet = new Set(activeGroup.characterIds);
+    return characters.filter((c) => memberSet.has(c.id));
+  }, [activeGroup, characters]);
+
+  const groupsByCharId = useMemo(() => {
+    const map = new Map<string, CharacterGroup[]>();
+    for (const g of groups) {
+      for (const charId of g.characterIds) {
+        const list = map.get(charId);
+        if (list) list.push(g);
+        else map.set(charId, [g]);
+      }
+    }
+    return map;
+  }, [groups]);
+
+  const allTotals = useMemo(() => {
+    let adena = 0;
+    let coins = 0;
+    for (const ch of characters) {
+      adena += ch.tracker?.adena ?? 0;
+      coins += ch.tracker?.coins ?? 0;
+    }
+    return { adena, coins };
+  }, [characters]);
+
+  const groupSummaries = useMemo(() => {
+    const charById = new Map(characters.map((c) => [c.id, c]));
+    return groups.map((g) => {
+      let memberCount = 0;
+      let adena = 0;
+      let coins = 0;
+      for (const id of g.characterIds) {
+        const ch = charById.get(id);
+        if (!ch) continue;
+        memberCount += 1;
+        adena += ch.tracker?.adena ?? 0;
+        coins += ch.tracker?.coins ?? 0;
+      }
+      return { group: g, memberCount, adena, coins };
+    });
+  }, [characters, groups]);
 
   const handleChangeLayout = (mode: CharacterLayoutMode) => {
     setLayoutMode(mode);
@@ -242,8 +305,8 @@ export function CharactersView({
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <p className="text-sm text-[#9BA6B8] max-w-2xl">
           {bonusDefinitions.length > 0
-            ? 'Управляйте профилями окон, отдельными звуками, а также следите за сроком действия премиум аккаунта и дополнительных бонусов сервера.'
-            : 'Управляйте профилями окон, отдельными звуками и сроком действия премиум аккаунта для каждого персонажа.'}
+            ? 'Управляйте профилями окон, группами, отдельными звуками, а также следите за сроком действия премиум аккаунта и дополнительных бонусов сервера.'
+            : 'Управляйте профилями окон, группами, отдельными звуками и сроком действия премиум аккаунта для каждого персонажа.'}
         </p>
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {characters.length > 0 && (
@@ -275,6 +338,17 @@ export function CharactersView({
             </div>
           )}
 
+          {characters.length > 0 && (
+            <button
+              type="button"
+              onClick={onAddGroup}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#E6E9EF] bg-[#161D28] hover:bg-[#1E2736] border border-[#2A3546] rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <FolderPlus className="w-4 h-4 text-[#D4A14A]" />
+              <span>Создать группу</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onAddCharacter}
@@ -285,6 +359,160 @@ export function CharactersView({
           </button>
         </div>
       </div>
+
+      {/* Character Groups & Resource Totals */}
+      {characters.length > 0 && groups.length > 0 && (
+        <section className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Layers className="w-3.5 h-3.5 text-[#D4A14A]" />
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#7E8B9E]">
+                Группы персонажей ({groups.length})
+              </h3>
+            </div>
+            {activeGroup && (
+              <button
+                type="button"
+                onClick={() => setSelectedGroupId('all')}
+                className="text-xs text-[#E6B862] hover:underline"
+              >
+                Показать всех персонажей
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+            {/* All characters card */}
+            <button
+              type="button"
+              onClick={() => setSelectedGroupId('all')}
+              className={`text-left rounded-lg border p-3.5 transition-colors space-y-2 ${
+                !activeGroup
+                  ? 'bg-[#19202B] border-[#D4A14A]'
+                  : 'bg-[#131820] border-[#232C3A] hover:border-[#34445B]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#D4A14A] shrink-0" />
+                  <span className="text-sm font-semibold text-[#F1F5F9] truncate">
+                    Все персонажи
+                  </span>
+                </div>
+                <span className="text-[11px] font-mono tabular-nums text-[#8C98AB] shrink-0">
+                  {characters.length} перс.
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-[#1E2633] text-[11px] font-mono tabular-nums">
+                <div className="min-w-0" title={formatFullNumber(allTotals.adena)}>
+                  <div className="text-[10px] font-sans text-[#6F7E94]">Адена</div>
+                  <div className="text-[#E6B862] font-semibold truncate">
+                    {formatCompactNumber(allTotals.adena)}
+                  </div>
+                </div>
+                <div className="min-w-0" title={formatFullNumber(allTotals.coins)}>
+                  <div className="text-[10px] font-sans text-[#6F7E94] truncate">{coinShortLabel}</div>
+                  <div
+                    className={`font-semibold truncate ${
+                      chronicle === 'essence' ? 'text-[#7DD3FC]' : 'text-[#F3CA7A]'
+                    }`}
+                  >
+                    {formatCompactNumber(allTotals.coins)}
+                  </div>
+                </div>
+              </div>
+            </button>
+
+            {groupSummaries.map(({ group, memberCount, adena, coins }) => {
+              const isSelected = activeGroup?.id === group.id;
+              return (
+                <div
+                  key={group.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() =>
+                    setSelectedGroupId((prev) => (prev === group.id ? 'all' : group.id))
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedGroupId((prev) => (prev === group.id ? 'all' : group.id));
+                    }
+                  }}
+                  className={`text-left rounded-lg border p-3.5 transition-colors space-y-2 cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#19202B] border-[#D4A14A]'
+                      : 'bg-[#131820] border-[#232C3A] hover:border-[#34445B]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: group.colorHex || '#D4A14A' }}
+                      />
+                      <span className="text-sm font-semibold text-[#F1F5F9] truncate">
+                        {group.name}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className="text-[11px] font-mono tabular-nums text-[#8C98AB] mr-1">
+                        {memberCount} перс.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEditGroup(group);
+                        }}
+                        className="p-1 text-[#7E8B9E] hover:text-[#F1F5F9] hover:bg-[#232D3C] rounded transition-colors"
+                        title="Редактировать группу"
+                        aria-label={`Редактировать группу ${group.name}`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (selectedGroupId === group.id) setSelectedGroupId('all');
+                          onDeleteGroup(group.id);
+                        }}
+                        className="p-1 text-[#7E8B9E] hover:text-[#F87171] hover:bg-[#2A171B] rounded transition-colors"
+                        title="Удалить группу"
+                        aria-label={`Удалить группу ${group.name}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-[#1E2633] text-[11px] font-mono tabular-nums">
+                    <div className="min-w-0" title={formatFullNumber(adena)}>
+                      <div className="text-[10px] font-sans text-[#6F7E94]">Адена</div>
+                      <div className="text-[#E6B862] font-semibold truncate">
+                        {formatCompactNumber(adena)}
+                      </div>
+                    </div>
+                    <div className="min-w-0" title={formatFullNumber(coins)}>
+                      <div className="text-[10px] font-sans text-[#6F7E94] truncate">
+                        {coinShortLabel}
+                      </div>
+                      <div
+                        className={`font-semibold truncate ${
+                          chronicle === 'essence' ? 'text-[#7DD3FC]' : 'text-[#F3CA7A]'
+                        }`}
+                      >
+                        {formatCompactNumber(coins)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {characters.length === 0 ? (
         <div className="border border-dashed border-[#2A3546] rounded-lg bg-[#131820]/60 p-10 text-center">
@@ -303,14 +531,38 @@ export function CharactersView({
             <span>Добавить первого персонажа</span>
           </button>
         </div>
+      ) : displayedCharacters.length === 0 && activeGroup ? (
+        <div className="border border-dashed border-[#2A3546] rounded-lg bg-[#131820]/60 p-8 text-center space-y-3">
+          <p className="text-sm text-[#CBD5E1]">
+            В группе «{activeGroup.name}» пока нет персонажей.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => onEditGroup(activeGroup)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              <span>Изменить состав группы</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedGroupId('all')}
+              className="px-3.5 py-2 text-xs font-medium text-[#CBD5E1] bg-[#161D28] hover:bg-[#1E2736] border border-[#2A3546] rounded-md transition-colors"
+            >
+              Показать всех
+            </button>
+          </div>
+        </div>
       ) : layoutMode === 'full' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {characters.map((ch) => {
+          {displayedCharacters.map((ch) => {
             const assignedTimers = timers.filter(
               (t) => t.scope === 'global' || t.characterIds.includes(ch.id),
             );
             const activeCount = assignedTimers.filter((t) => t.status === 'active').length;
             const soundLabel = resolveSoundLabel(ch.soundPreset, customSounds);
+            const charGroups = groupsByCharId.get(ch.id) ?? [];
 
             return (
               <article
@@ -330,6 +582,22 @@ export function CharactersView({
                       <p className="text-xs text-[#6F7E94] mt-0.5 truncate">
                         {ch.server || 'Сервер'} · Ур. {ch.level}
                       </p>
+                      {charGroups.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                          {charGroups.map((g) => (
+                            <span
+                              key={g.id}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium rounded bg-[#0C0F14] border border-[#243044] text-[#CBD5E1]"
+                            >
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ backgroundColor: g.colorHex || '#D4A14A' }}
+                              />
+                              <span className="truncate max-w-[110px]">{g.name}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -589,7 +857,7 @@ export function CharactersView({
         </div>
       ) : layoutMode === 'compact' ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-          {characters.map((ch) => {
+          {displayedCharacters.map((ch) => {
             const activeCount = timers.filter(
               (t) =>
                 t.status === 'active' &&
@@ -597,6 +865,7 @@ export function CharactersView({
             ).length;
             const paUrg = getBoostUrgency(ch.premiumAccount, nowMs, boostThresholds);
             const paActive = Boolean(ch.premiumAccount?.active);
+            const charGroups = groupsByCharId.get(ch.id) ?? [];
 
             return (
               <article
@@ -613,6 +882,22 @@ export function CharactersView({
                       <p className="text-[11px] text-[#7E8B9E] truncate">
                         {ch.charClass || 'Класс'} · {ch.level}
                       </p>
+                      {charGroups.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1 mt-1">
+                          {charGroups.map((g) => (
+                            <span
+                              key={g.id}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[9px] font-medium rounded bg-[#0C0F14] border border-[#243044] text-[#CBD5E1]"
+                            >
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ backgroundColor: g.colorHex || '#D4A14A' }}
+                              />
+                              <span className="truncate max-w-[85px]">{g.name}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                   <button
@@ -855,13 +1140,14 @@ export function CharactersView({
             <span className="text-right">Тайм.</span>
             <span className="text-right w-[166px]">Действия</span>
           </div>
-          {characters.map((ch) => {
+          {displayedCharacters.map((ch) => {
             const activeCount = timers.filter(
               (t) =>
                 t.status === 'active' &&
                 (t.scope === 'global' || t.characterIds.includes(ch.id)),
             ).length;
             const paUrg = getBoostUrgency(ch.premiumAccount, nowMs, boostThresholds);
+            const charGroups = groupsByCharId.get(ch.id) ?? [];
             const gridColsClass =
               bonusDefinitions.length === 0
                 ? 'md:grid-cols-[minmax(200px,1.5fr)_minmax(180px,1.2fr)_70px_auto]'
@@ -877,7 +1163,21 @@ export function CharactersView({
                 <div className="flex items-center gap-2.5 min-w-0">
                   <CharacterEmblem character={ch} size="sm" />
                   <div className="min-w-0">
-                    <h3 className="text-sm font-medium text-[#F1F5F9] truncate">{ch.name}</h3>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h3 className="text-sm font-medium text-[#F1F5F9] truncate">{ch.name}</h3>
+                      {charGroups.map((g) => (
+                        <span
+                          key={g.id}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[9px] font-medium rounded bg-[#0C0F14] border border-[#243044] text-[#CBD5E1]"
+                        >
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: g.colorHex || '#D4A14A' }}
+                          />
+                          <span className="truncate max-w-[90px]">{g.name}</span>
+                        </span>
+                      ))}
+                    </div>
                     <p className="text-[11px] text-[#7E8B9E] truncate">
                       {ch.charClass || 'Класс'} · {ch.server || 'Сервер'} · Ур. {ch.level}
                     </p>

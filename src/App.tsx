@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   CalendarClock,
@@ -18,6 +18,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { CharacterGroupModal } from './components/CharacterGroupModal';
 import { CharacterModal } from './components/CharacterModal';
 import { CloudErrorBoundary } from './components/CloudErrorBoundary';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -71,14 +72,17 @@ import {
   createStarterData,
   isDesktopApp,
   loadDesktopDataIfAvailable,
+  loadDeviceTrackerCharIds,
   loadLocalData,
   mergeBackupData,
   mergeCharactersFromBackup,
+  saveDeviceTrackerCharIds,
   saveLocalData,
   stripEventGroupLabel,
 } from './lib/storage';
 import {
   isUntouchedStarterCharacters,
+  loadLocalDeviceConfig,
   type SyncedCharacterRecord,
   type SyncedTrackerReportRecord,
 } from './lib/cloudSync';
@@ -94,6 +98,7 @@ import type {
   AppDataState,
   AppSettings,
   Character,
+  CharacterGroup,
   CharacterTrackerState,
   CustomAudioMeta,
   EventTemplate,
@@ -230,6 +235,7 @@ export default function App() {
         const merged = [...baseChars];
         const matchedLocalIndices = new Set<number>();
 
+        const remappedIds = new Map<string, string>();
         for (const rec of uniqueCloudChars) {
           const srv = resolveServerForCloud(rec);
           let idx = merged.findIndex((c) => c.id === rec.characterId);
@@ -259,6 +265,9 @@ export default function App() {
           if (idx >= 0) {
             matchedLocalIndices.add(idx);
             const existing = merged[idx];
+            if (existing.id !== rec.characterId) {
+              remappedIds.set(existing.id, rec.characterId);
+            }
             const prevTracker = getOrCreateTracker(existing);
             const cloudIsNewer = rec.trackerUpdatedAtMs >= (prevTracker.updatedAtMs || 0);
 
@@ -372,23 +381,81 @@ export default function App() {
               }))
             : prev.timers;
 
+        const nextGroups =
+          (deletedSet.size > 0 || remappedIds.size > 0) && prev.characterGroups
+            ? prev.characterGroups.map((g) => ({
+                ...g,
+                characterIds: Array.from(
+                  new Set(
+                    g.characterIds
+                      .filter((id) => !deletedSet.has(id))
+                      .map((id) => remappedIds.get(id) ?? id),
+                  ),
+                ),
+              }))
+            : prev.characterGroups;
+
+        let nextDeviceTrackers = prev.deviceTrackerCharIds;
+        if ((deletedSet.size > 0 || remappedIds.size > 0) && prev.deviceTrackerCharIds) {
+          const updatedMap: Record<string, string[]> = {};
+          for (const [devId, ids] of Object.entries(prev.deviceTrackerCharIds)) {
+            updatedMap[devId] = Array.from(
+              new Set(
+                ids
+                  .filter((id) => !deletedSet.has(id))
+                  .map((id) => remappedIds.get(id) ?? id),
+              ),
+            );
+          }
+          nextDeviceTrackers = updatedMap;
+        }
+
         return {
           ...prev,
           servers: nextServers,
           characters: merged,
           timers: nextTimers,
+          ...(nextGroups ? { characterGroups: nextGroups } : {}),
+          ...(nextDeviceTrackers ? { deviceTrackerCharIds: nextDeviceTrackers } : {}),
         };
       });
     },
     [],
   );
 
-  const multiTracker = useMultiWindowTracker(data.characters, handleUpdateCharacterTracker);
+  const [localDeviceId] = useState<string>(() => loadLocalDeviceConfig().deviceId);
+
+  const hasStateDeviceTracker = Boolean(
+    data.deviceTrackerCharIds && localDeviceId in data.deviceTrackerCharIds,
+  );
+  const rawDeviceTrackerIds = data.deviceTrackerCharIds?.[localDeviceId];
+  const currentDeviceTrackerIds = useMemo(
+    () =>
+      hasStateDeviceTracker
+        ? rawDeviceTrackerIds ?? []
+        : loadDeviceTrackerCharIds(localDeviceId),
+    [hasStateDeviceTracker, rawDeviceTrackerIds, localDeviceId],
+  );
+  const deviceTrackerKey = currentDeviceTrackerIds.join(',');
+  const currentDeviceTrackerIdSet = useMemo(
+    () => new Set(deviceTrackerKey ? deviceTrackerKey.split(',') : []),
+    [deviceTrackerKey],
+  );
+  const deviceTrackerCharacters = useMemo(
+    () => data.characters.filter((c) => currentDeviceTrackerIdSet.has(c.id)),
+    [data.characters, currentDeviceTrackerIdSet],
+  );
+
+  const multiTracker = useMultiWindowTracker(
+    deviceTrackerCharacters,
+    handleUpdateCharacterTracker,
+  );
   const cloudSync = useCloudTrackerSync(
     data.characters,
     data.servers,
     isOnline,
     multiTracker.activeCharIds,
+    currentDeviceTrackerIdSet,
     handleSyncCloudCharacters,
   );
 
@@ -398,6 +465,8 @@ export default function App() {
 
   const [charModalOpen, setCharModalOpen] = useState(false);
   const [editingCharacter, setEditingCharacter] = useState<Character | null>(null);
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [editingGroup, setEditingGroup] = useState<CharacterGroup | null>(null);
   const [selectedTrackerCharId, setSelectedTrackerCharId] = useState<string | null>(null);
   const [credentialCharIds, setCredentialCharIds] = useState<Set<string>>(() => new Set());
   const [hasDesktopUpdate, setHasDesktopUpdate] = useState(false);
@@ -429,7 +498,19 @@ export default function App() {
       if (!active) return;
       desktopHydratedRef.current = true;
       if (diskState) {
-        setData(diskState);
+        const localSavedIds = loadDeviceTrackerCharIds(localDeviceId);
+        const hydratedState =
+          localSavedIds.length > 0 &&
+          !(diskState.deviceTrackerCharIds && localDeviceId in diskState.deviceTrackerCharIds)
+            ? {
+                ...diskState,
+                deviceTrackerCharIds: {
+                  ...(diskState.deviceTrackerCharIds ?? {}),
+                  [localDeviceId]: localSavedIds,
+                },
+              }
+            : diskState;
+        setData(hydratedState);
         if (latestCloudCharsRef.current.length > 0) {
           handleSyncCloudCharacters(latestCloudCharsRef.current, []);
         }
@@ -440,12 +521,15 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [handleSyncCloudCharacters]);
+  }, [handleSyncCloudCharacters, localDeviceId]);
 
   // Persist to localStorage (and aden-data.json in Electron) on every state update
   useEffect(() => {
     saveLocalData(data, desktopHydratedRef.current);
-  }, [data]);
+    if (data.deviceTrackerCharIds && localDeviceId in data.deviceTrackerCharIds) {
+      saveDeviceTrackerCharIds(localDeviceId, data.deviceTrackerCharIds[localDeviceId]);
+    }
+  }, [data, localDeviceId]);
 
   // Load locally saved custom audio metadata (IndexedDB or Electron disk folder)
   useEffect(() => {
@@ -935,6 +1019,10 @@ export default function App() {
   const activeBonusDefs = activeServer.bonusDefinitions ?? [];
   const boostThresholds = extractBoostThresholds(data.settings);
   const activeCharacters = data.characters.filter((c) => c.serverId === activeServer.id);
+  const activeTrackerCharacters = activeCharacters.filter((c) =>
+    currentDeviceTrackerIdSet.has(c.id),
+  );
+  const activeGroups = (data.characterGroups ?? []).filter((g) => g.serverId === activeServer.id);
   const activeTimers = data.timers.filter((t) => t.serverId === activeServer.id);
   const activeAlertLogs = data.alertLogs.filter((l) => l.serverId === activeServer.id);
   const activeHiddenSet = new Set(activeServer.hiddenTemplateIds ?? []);
@@ -1185,6 +1273,15 @@ export default function App() {
         activeServerId:
           prev.activeServerId === serverId ? remainingServers[0].id : prev.activeServerId,
         characters: prev.characters.filter((c) => c.serverId !== serverId),
+        characterGroups: (prev.characterGroups ?? []).filter((g) => g.serverId !== serverId),
+        deviceTrackerCharIds: prev.deviceTrackerCharIds
+          ? Object.fromEntries(
+              Object.entries(prev.deviceTrackerCharIds).map(([devId, ids]) => [
+                devId,
+                ids.filter((id) => !removedCharIds.has(id)),
+              ]),
+            )
+          : prev.deviceTrackerCharIds,
         timers: prev.timers.filter((t) => t.serverId !== serverId),
         templates: prev.templates.filter((tpl) => tpl.serverId !== serverId),
         alertLogs: prev.alertLogs.filter((l) => l.serverId !== serverId),
@@ -1401,7 +1498,7 @@ export default function App() {
     }));
   };
 
-  const handleSaveCharacter = (character: Character) => {
+  const handleSaveCharacter = (character: Character, selectedGroupIds?: string[]) => {
     setData((prev) => {
       const targetSrvId = character.serverId ?? prev.activeServerId;
       const targetSrv = prev.servers.find((s) => s.id === targetSrvId);
@@ -1411,19 +1508,93 @@ export default function App() {
         server: targetSrv?.name ?? character.server,
       };
       const exists = prev.characters.some((c) => c.id === normalized.id);
+      const nextCharacters = exists
+        ? prev.characters.map((c) => (c.id === normalized.id ? normalized : c))
+        : [...prev.characters, normalized];
+
+      let nextGroups = prev.characterGroups ?? [];
+      if (selectedGroupIds !== undefined) {
+        const chosenSet = new Set(selectedGroupIds);
+        nextGroups = nextGroups.map((g) => {
+          if (g.serverId !== targetSrvId) {
+            // If the character changed servers, remove them from other servers' groups
+            return g.characterIds.includes(normalized.id)
+              ? { ...g, characterIds: g.characterIds.filter((id) => id !== normalized.id) }
+              : g;
+          }
+          const hasChar = g.characterIds.includes(normalized.id);
+          const shouldHave = chosenSet.has(g.id);
+          if (shouldHave && !hasChar) {
+            return { ...g, characterIds: [...g.characterIds, normalized.id] };
+          }
+          if (!shouldHave && hasChar) {
+            return { ...g, characterIds: g.characterIds.filter((id) => id !== normalized.id) };
+          }
+          return g;
+        });
+      }
+
       return {
         ...prev,
-        characters: exists
-          ? prev.characters.map((c) => (c.id === normalized.id ? normalized : c))
-          : [...prev.characters, normalized],
+        characters: nextCharacters,
+        characterGroups: nextGroups,
       };
     });
   };
 
+  const handleSaveGroup = (group: CharacterGroup) => {
+    const isNew = !(dataRef.current.characterGroups ?? []).some((g) => g.id === group.id);
+    setData((prev) => {
+      const existing = prev.characterGroups ?? [];
+      const exists = existing.some((g) => g.id === group.id);
+      return {
+        ...prev,
+        characterGroups: exists
+          ? existing.map((g) => (g.id === group.id ? group : g))
+          : [...existing, group],
+      };
+    });
+    pushToast({
+      timerId: '',
+      title: isNew ? 'Группа создана' : 'Группа обновлена',
+      subtitle: `${group.name} · персонажей: ${group.characterIds.length}`,
+      kind: 'info',
+    });
+  };
+
+  const handleDeleteGroup = (groupId: string) => {
+    const target = (dataRef.current.characterGroups ?? []).find((g) => g.id === groupId);
+    setData((prev) => ({
+      ...prev,
+      characterGroups: (prev.characterGroups ?? []).filter((g) => g.id !== groupId),
+    }));
+    if (target) {
+      pushToast({
+        timerId: '',
+        title: 'Группа удалена',
+        subtitle: target.name,
+        kind: 'info',
+      });
+    }
+  };
+
   const handleDeleteCharacter = (charId: string) => {
+    multiTracker.stopCharLive(charId);
     setData((prev) => ({
       ...prev,
       characters: prev.characters.filter((c) => c.id !== charId),
+      characterGroups: (prev.characterGroups ?? []).map((g) => ({
+        ...g,
+        characterIds: g.characterIds.filter((id) => id !== charId),
+      })),
+      deviceTrackerCharIds: prev.deviceTrackerCharIds
+        ? Object.fromEntries(
+            Object.entries(prev.deviceTrackerCharIds).map(([devId, ids]) => [
+              devId,
+              ids.filter((id) => id !== charId),
+            ]),
+          )
+        : prev.deviceTrackerCharIds,
       timers: prev.timers.map((t) => ({
         ...t,
         characterIds: t.characterIds.filter((id) => id !== charId),
@@ -1547,7 +1718,90 @@ export default function App() {
     }));
   };
 
+  const handleSaveServerTrackerCharIds = (nextTrackedIdsForServer: string[]) => {
+    const serverCharIds = new Set(activeCharacters.map((c) => c.id));
+    const nextServerSet = new Set(
+      nextTrackedIdsForServer.filter((id) => serverCharIds.has(id)),
+    );
+    // Stop live polling on any character removed from this device's tracker
+    for (const prevId of currentDeviceTrackerIds) {
+      if (serverCharIds.has(prevId) && !nextServerSet.has(prevId)) {
+        multiTracker.stopCharLive(prevId);
+      }
+    }
+    setData((prev) => {
+      const existing =
+        prev.deviceTrackerCharIds && localDeviceId in prev.deviceTrackerCharIds
+          ? prev.deviceTrackerCharIds[localDeviceId]
+          : loadDeviceTrackerCharIds(localDeviceId);
+      const otherServerIds = existing.filter((id) => !serverCharIds.has(id));
+      const mergedIds = Array.from(new Set([...otherServerIds, ...nextServerSet]));
+      saveDeviceTrackerCharIds(localDeviceId, mergedIds);
+      return {
+        ...prev,
+        deviceTrackerCharIds: {
+          ...(prev.deviceTrackerCharIds ?? {}),
+          [localDeviceId]: mergedIds,
+        },
+      };
+    });
+    if (nextServerSet.size > 0 && (!selectedTrackerCharId || !nextServerSet.has(selectedTrackerCharId))) {
+      setSelectedTrackerCharId(Array.from(nextServerSet)[0]);
+    }
+    pushToast({
+      timerId: '',
+      title: 'Список трекера обновлён',
+      subtitle: `${cloudSync.deviceConfig.deviceName} · персонажей в трекере: ${nextServerSet.size}`,
+      kind: 'info',
+    });
+  };
+
+  const handleRemoveFromTracker = (charId: string) => {
+    const chName = dataRef.current.characters.find((c) => c.id === charId)?.name ?? '';
+    multiTracker.stopCharLive(charId);
+    setData((prev) => {
+      const existing =
+        prev.deviceTrackerCharIds && localDeviceId in prev.deviceTrackerCharIds
+          ? prev.deviceTrackerCharIds[localDeviceId]
+          : loadDeviceTrackerCharIds(localDeviceId);
+      const nextIds = existing.filter((id) => id !== charId);
+      saveDeviceTrackerCharIds(localDeviceId, nextIds);
+      return {
+        ...prev,
+        deviceTrackerCharIds: {
+          ...(prev.deviceTrackerCharIds ?? {}),
+          [localDeviceId]: nextIds,
+        },
+      };
+    });
+    if (chName) {
+      pushToast({
+        timerId: '',
+        title: `Убран из трекера: ${chName}`,
+        subtitle: `Сохранено для устройства «${cloudSync.deviceConfig.deviceName}»`,
+        kind: 'info',
+      });
+    }
+  };
+
   const handleOpenCharacterTracker = (ch: Character) => {
+    if (!currentDeviceTrackerIdSet.has(ch.id)) {
+      setData((prev) => {
+        const existing =
+          prev.deviceTrackerCharIds && localDeviceId in prev.deviceTrackerCharIds
+            ? prev.deviceTrackerCharIds[localDeviceId]
+            : loadDeviceTrackerCharIds(localDeviceId);
+        const nextIds = Array.from(new Set([...existing, ch.id]));
+        saveDeviceTrackerCharIds(localDeviceId, nextIds);
+        return {
+          ...prev,
+          deviceTrackerCharIds: {
+            ...(prev.deviceTrackerCharIds ?? {}),
+            [localDeviceId]: nextIds,
+          },
+        };
+      });
+    }
     setSelectedTrackerCharId(ch.id);
     setActiveView('tracker');
     setMobileMenuOpen(false);
@@ -1887,7 +2141,7 @@ export default function App() {
   const activeExpiredCount = activeTimers.filter(
     (t) => t.status === 'active' && t.targetTimeMs <= nowMs,
   ).length;
-  const activeLowStockCount = activeCharacters.reduce(
+  const activeLowStockCount = activeTrackerCharacters.reduce(
     (sum, ch) => sum + countLowStockItems(ch),
     0,
   );
@@ -2308,13 +2562,18 @@ export default function App() {
           {activeView === 'tracker' && (
             <TrackerView
               activeServer={activeServer}
-              characters={activeCharacters}
+              characters={activeTrackerCharacters}
+              allServerCharacters={activeCharacters}
+              deviceName={cloudSync.deviceConfig.deviceName}
+              groups={activeGroups}
               timers={activeTimers}
               selectedCharId={selectedTrackerCharId}
               displayTimezone={data.settings.displayTimezone}
               multiTracker={multiTracker}
               onSelectChar={(charId) => setSelectedTrackerCharId(charId)}
               onUpdateTracker={handleUpdateCharacterTracker}
+              onSaveServerTrackerCharIds={handleSaveServerTrackerCharIds}
+              onRemoveFromTracker={handleRemoveFromTracker}
               onEditCharacter={(ch) => {
                 setEditingCharacter(ch);
                 setCharModalOpen(true);
@@ -2323,6 +2582,15 @@ export default function App() {
                 setEditingCharacter(null);
                 setCharModalOpen(true);
               }}
+              onAddGroup={() => {
+                setEditingGroup(null);
+                setGroupModalOpen(true);
+              }}
+              onEditGroup={(grp) => {
+                setEditingGroup(grp);
+                setGroupModalOpen(true);
+              }}
+              onDeleteGroup={handleDeleteGroup}
               onGoToCharacters={() => navigate('characters')}
               onNotify={(title, subtitle, kind = 'info') =>
                 pushToast({ timerId: '', title, subtitle, kind })
@@ -2336,6 +2604,8 @@ export default function App() {
                 nowMs={nowMs}
                 isOnline={isOnline}
                 localCharacterCount={data.characters.length}
+                groups={data.characterGroups ?? []}
+                localCharacters={data.characters}
                 cloud={cloudSync}
                 onImportReportToLocal={handleImportCloudReport}
                 onNotify={(title, subtitle, kind = 'info') =>
@@ -2351,6 +2621,7 @@ export default function App() {
               displayTimezone={data.settings.displayTimezone}
               chronicle={activeServer.chronicle}
               characters={activeCharacters}
+              groups={activeGroups}
               timers={activeTimers}
               customSounds={customSounds}
               bonusDefinitions={activeBonusDefs}
@@ -2364,6 +2635,15 @@ export default function App() {
                 setCharModalOpen(true);
               }}
               onDeleteCharacter={handleDeleteCharacter}
+              onAddGroup={() => {
+                setEditingGroup(null);
+                setGroupModalOpen(true);
+              }}
+              onEditGroup={(grp) => {
+                setEditingGroup(grp);
+                setGroupModalOpen(true);
+              }}
+              onDeleteGroup={handleDeleteGroup}
               onToggleMute={handleToggleCharacterMute}
               onTestSound={(ch) =>
                 void playSound(ch.soundPreset, ch.volume, data.settings.defaultSound)
@@ -2536,11 +2816,21 @@ export default function App() {
         editingCharacter={editingCharacter}
         servers={data.servers}
         activeServer={activeServer}
+        groups={data.characterGroups ?? []}
         customSounds={customSounds}
         displayTimezone={data.settings.displayTimezone}
         onClose={() => setCharModalOpen(false)}
         onSave={handleSaveCharacter}
         onCredentialsChanged={() => void refreshCredentialIds()}
+      />
+
+      <CharacterGroupModal
+        open={groupModalOpen}
+        editingGroup={editingGroup}
+        activeServer={activeServer}
+        characters={activeCharacters}
+        onClose={() => setGroupModalOpen(false)}
+        onSave={handleSaveGroup}
       />
 
       <TemplateModal

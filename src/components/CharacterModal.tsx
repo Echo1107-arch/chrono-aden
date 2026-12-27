@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Crown, Eye, EyeOff, Gem, KeyRound, Volume2, X } from 'lucide-react';
 import {
   BUILT_IN_SOUNDS,
@@ -15,6 +15,7 @@ import type {
   Character,
   CharacterBoostStatus,
   CharacterCombatType,
+  CharacterGroup,
   CharacterSoundSetting,
   CrestKey,
   CustomAudioMeta,
@@ -27,10 +28,11 @@ interface CharacterModalProps {
   editingCharacter: Character | null;
   servers: ServerProfile[];
   activeServer: ServerProfile;
+  groups?: CharacterGroup[];
   customSounds: CustomAudioMeta[];
   displayTimezone?: string;
   onClose: () => void;
-  onSave: (character: Character) => void;
+  onSave: (character: Character, selectedGroupIds?: string[]) => void;
   onCredentialsChanged?: () => void;
 }
 
@@ -47,6 +49,7 @@ export function CharacterModal({
   editingCharacter,
   servers,
   activeServer,
+  groups = [],
   customSounds,
   displayTimezone = 'local',
   onClose,
@@ -78,12 +81,24 @@ export function CharacterModal({
   const [cabEncryptionOk, setCabEncryptionOk] = useState(true);
   const [cabSaving, setCabSaving] = useState(false);
   const [notes, setNotes] = useState('');
+  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
   const [error, setError] = useState('');
 
   const selectedServer = servers.find((s) => s.id === serverId) ?? activeServer;
+  const serverGroups = groups.filter((g) => g.serverId === selectedServer.id);
   const defaultLoginForServer = selectedServer.defaultLoginUrl;
   const bonusDefinitions = selectedServer.bonusDefinitions ?? [];
   const chronicleClasses = getClassesForChronicle(selectedServer.chronicle);
+
+  const serversRef = useRef(servers);
+  serversRef.current = servers;
+  const activeServerRef = useRef(activeServer);
+  activeServerRef.current = activeServer;
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
+  const editingCharacterRef = useRef(editingCharacter);
+  editingCharacterRef.current = editingCharacter;
+  const editingCharacterId = editingCharacter?.id ?? null;
 
   useEffect(() => {
     if (!open) return;
@@ -92,24 +107,29 @@ export function CharacterModal({
     setCabShowPassword(false);
     setCabSaving(false);
 
-    if (editingCharacter) {
+    const currentChar = editingCharacterRef.current;
+    const currentServers = serversRef.current;
+    const currentActiveServer = activeServerRef.current;
+    const currentGroups = groupsRef.current;
+
+    if (currentChar) {
       const targetSrv =
-        servers.find((s) => s.id === editingCharacter.serverId) ?? activeServer;
+        currentServers.find((s) => s.id === currentChar.serverId) ?? currentActiveServer;
       const targetDefs = targetSrv.bonusDefinitions ?? [];
-      setName(editingCharacter.name);
+      setName(currentChar.name);
       setServerId(targetSrv.id);
-      setCharClass(editingCharacter.charClass);
-      setLevel(editingCharacter.level);
-      setCombatType(editingCharacter.tracker?.combatType ?? 'auto');
-      setColorHex(editingCharacter.colorHex);
-      setCrest(editingCharacter.crest);
-      setSoundPreset(editingCharacter.soundPreset);
-      setVolume(editingCharacter.volume);
-      setMuted(editingCharacter.muted);
-      setPaActive(Boolean(editingCharacter.premiumAccount?.active));
+      setCharClass(currentChar.charClass);
+      setLevel(currentChar.level);
+      setCombatType(currentChar.tracker?.combatType ?? 'auto');
+      setColorHex(currentChar.colorHex);
+      setCrest(currentChar.crest);
+      setSoundPreset(currentChar.soundPreset);
+      setVolume(currentChar.volume);
+      setMuted(currentChar.muted);
+      setPaActive(Boolean(currentChar.premiumAccount?.active));
       setPaExpiry(
-        editingCharacter.premiumAccount?.expiresAtMs
-          ? formatDateTimeLocal(editingCharacter.premiumAccount.expiresAtMs)
+        currentChar.premiumAccount?.expiresAtMs
+          ? formatDateTimeLocal(currentChar.premiumAccount.expiresAtMs)
           : '',
       );
       const nextDrafts: Record<
@@ -118,7 +138,7 @@ export function CharacterModal({
       > = {};
       const now = Date.now();
       for (const def of targetDefs) {
-        const b = getCharacterBoost(editingCharacter, def.id);
+        const b = getCharacterBoost(currentChar, def.id);
         const isAct = Boolean(b?.active);
         const exp = b?.expiresAtMs ?? null;
         const parts = isAct && exp ? msToDurationParts(exp - now) : { days: 0, hours: 0, minutes: 0 };
@@ -131,11 +151,18 @@ export function CharacterModal({
         };
       }
       setBonusDrafts(nextDrafts);
-      setNotes(editingCharacter.notes);
+      setNotes(currentChar.notes);
+      setSelectedGroupIds(
+        currentGroups
+          .filter(
+            (g) => g.serverId === targetSrv.id && g.characterIds.includes(currentChar.id),
+          )
+          .map((g) => g.id),
+      );
 
       if (desktopAvailable && window.adenDesktop) {
         let active = true;
-        void window.adenDesktop.getCredentialsMeta(editingCharacter.id).then((meta) => {
+        void window.adenDesktop.getCredentialsMeta(currentChar.id).then((meta) => {
           if (!active) return;
           setCabHasSaved(meta.hasCredentials);
           setCabUrl(meta.url || targetSrv.defaultLoginUrl);
@@ -149,7 +176,7 @@ export function CharacterModal({
       }
       setCabUrl(targetSrv.defaultLoginUrl);
     } else {
-      const targetDefs = activeServer.bonusDefinitions ?? [];
+      const targetDefs = currentActiveServer.bonusDefinitions ?? [];
       const initDrafts: Record<
         string,
         { active: boolean; dateValue: string; days: number; hours: number; minutes: number }
@@ -158,8 +185,8 @@ export function CharacterModal({
         initDrafts[def.id] = { active: false, dateValue: '', days: 0, hours: 0, minutes: 0 };
       }
       setName('');
-      setServerId(activeServer.id);
-      setCharClass(getClassesForChronicle(activeServer.chronicle)[0] ?? '');
+      setServerId(currentActiveServer.id);
+      setCharClass(getClassesForChronicle(currentActiveServer.chronicle)[0] ?? '');
       setLevel(85);
       setCombatType('auto');
       setColorHex(CHARACTER_COLORS[Math.floor(Math.random() * CHARACTER_COLORS.length)]);
@@ -171,13 +198,14 @@ export function CharacterModal({
       setPaExpiry('');
       setBonusDrafts(initDrafts);
       setCabHasSaved(false);
-      setCabUrl(activeServer.defaultLoginUrl);
+      setCabUrl(currentActiveServer.defaultLoginUrl);
       setCabEmail('');
       setCabAutoSubmit(false);
       setCabEncryptionOk(true);
       setNotes('');
+      setSelectedGroupIds([]);
     }
-  }, [open, editingCharacter, desktopAvailable, activeServer, servers]);
+  }, [open, editingCharacterId, desktopAvailable]);
 
   if (!open) return null;
 
@@ -340,7 +368,10 @@ export function CharacterModal({
       notes: notes.trim().slice(0, 300),
       createdAtMs: editingCharacter ? editingCharacter.createdAtMs : Date.now(),
     };
-    onSave(result);
+    const validGroupIds = selectedGroupIds.filter((gid) =>
+      serverGroups.some((g) => g.id === gid),
+    );
+    onSave(result, validGroupIds);
     onClose();
   };
 
@@ -459,6 +490,43 @@ export function CharacterModal({
               <option value="hybrid">Гибрид — заряды души и духа</option>
             </select>
           </div>
+
+          {serverGroups.length > 0 && (
+            <div>
+              <label className="block text-xs font-medium text-[#9BA6B8] mb-2">
+                Группы персонажа
+              </label>
+              <div className="flex flex-wrap gap-2">
+                {serverGroups.map((grp) => {
+                  const active = selectedGroupIds.includes(grp.id);
+                  return (
+                    <button
+                      key={grp.id}
+                      type="button"
+                      onClick={() =>
+                        setSelectedGroupIds((prev) =>
+                          prev.includes(grp.id)
+                            ? prev.filter((id) => id !== grp.id)
+                            : [...prev, grp.id],
+                        )
+                      }
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-md border transition-colors ${
+                        active
+                          ? 'bg-[#1D2532] border-[#D4A14A] text-[#F1F5F9]'
+                          : 'bg-[#0C0F14] border-[#232C3A] text-[#94A3B8] hover:border-[#37455B]'
+                      }`}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: grp.colorHex || '#D4A14A' }}
+                      />
+                      <span>{grp.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="space-y-3 pt-2 border-t border-[#202936]">
             <div>

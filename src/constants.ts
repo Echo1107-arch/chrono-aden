@@ -554,16 +554,19 @@ export const ARCANEWORLD_EVENT_TEMPLATES: EventTemplate[] = [
     repeatMode: 'weekly_schedule',
     repeatIntervalSec: 0,
     weeklySchedule: {
-      slots: [{ weekday: 1, time: '02:00' }],
+      slots: [
+        { weekday: 0, time: '21:00' },
+        { weekday: 1, time: '02:00' },
+      ],
       timezoneMode: 'server',
       sourceTimezone: 'utc+3',
       intervalWeeks: 2,
-      anchorDate: '2026-12-28',
+      anchorDate: '2026-12-27',
       skipRanges: [{ ...AW_HOLIDAY_SKIP_END }],
     },
     leadAlertMinutes: [60, 15, 5],
     recommendedSound: 'horn',
-    description: 'Раз в 2 недели, Пн в 02:00 (МСК / UTC+03:00). Отмена 03.01–04.01.',
+    description: 'Раз в 2 недели: Вс в 21:00 и Пн в 02:00 (МСК / UTC+03:00). Отмена 03.01–04.01.',
   },
   {
     id: 'aw-fafurion',

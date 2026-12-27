@@ -11,6 +11,7 @@ import type {
   CharacterBoostStatus,
   CharacterCombatType,
   CharacterConsumableEntry,
+  CharacterGroup,
   CharacterTrackerSnapshot,
   CharacterTrackerState,
   ConsumableTrackingMode,
@@ -38,8 +39,45 @@ import {
 } from './schedule';
 
 const STORAGE_KEY = 'aden_chronometer_v1';
-export const CURRENT_DATA_VERSION = 4;
+const DEVICE_TRACKER_STORAGE_KEY = 'aden_device_tracker_chars_v1';
+export const CURRENT_DATA_VERSION = 5;
 export const DEFAULT_LOGIN_URL = 'https://arcaneworld.net/login';
+
+export function loadDeviceTrackerCharIds(deviceId: string): string[] {
+  if (typeof window === 'undefined' || !deviceId) return [];
+  try {
+    const raw = window.localStorage.getItem(DEVICE_TRACKER_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const list = parsed?.[deviceId];
+    if (!Array.isArray(list)) return [];
+    return Array.from(
+      new Set(list.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveDeviceTrackerCharIds(deviceId: string, charIds: string[]): void {
+  if (typeof window === 'undefined' || !deviceId) return;
+  try {
+    const raw = window.localStorage.getItem(DEVICE_TRACKER_STORAGE_KEY);
+    const prev =
+      raw && typeof JSON.parse(raw) === 'object' && JSON.parse(raw) !== null
+        ? (JSON.parse(raw) as Record<string, string[]>)
+        : {};
+    const next = {
+      ...prev,
+      [deviceId]: Array.from(
+        new Set(charIds.filter((id) => typeof id === 'string' && id.trim().length > 0)),
+      ),
+    };
+    window.localStorage.setItem(DEVICE_TRACKER_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export const DEFAULT_SETTINGS: AppSettings = {
   globalVolume: 75,
@@ -254,6 +292,7 @@ export function createStarterData(): AppDataState {
     servers: [srvMain],
     activeServerId: srvMain.id,
     characters: [valkyrie, lumen],
+    characterGroups: [],
     timers,
     templates: cloneDefaultTemplates(),
     settings: { ...DEFAULT_SETTINGS },
@@ -289,6 +328,7 @@ export function createEmptyData(): AppDataState {
     servers: [defaultServer],
     activeServerId: defaultServer.id,
     characters: [],
+    characterGroups: [],
     timers: [],
     templates: cloneDefaultTemplates(),
     settings: { ...DEFAULT_SETTINGS },
@@ -429,6 +469,7 @@ function sanitizeScheduleExtras(rawSchedule: WeeklySchedule | undefined): Pick<
 function sanitizeState(raw: Partial<AppDataState>): AppDataState {
   const shouldMigrateLeadAlertsV3 = typeof raw.version !== 'number' || raw.version < 3;
   const shouldMigrateScheduleV4 = typeof raw.version !== 'number' || raw.version < 4;
+  const shouldMigrateSiegeV5 = typeof raw.version !== 'number' || raw.version < 5;
   const settings: AppSettings = {
     globalVolume:
       typeof raw.settings?.globalVolume === 'number'
@@ -850,6 +891,43 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
     : [];
 
   const validCharIds = new Set(characters.map((c) => c.id));
+  const charServerById = new Map(characters.map((c) => [c.id, c.serverId]));
+
+  const characterGroups: CharacterGroup[] = Array.isArray(raw.characterGroups)
+    ? raw.characterGroups
+        .filter((g): g is CharacterGroup =>
+          Boolean(g && typeof g === 'object' && typeof g.name === 'string' && g.name.trim()),
+        )
+        .slice(0, 60)
+        .map((g) => {
+          const resolvedSrvId =
+            typeof g.serverId === 'string' && serverMap.has(g.serverId)
+              ? g.serverId
+              : fallbackServerId;
+          const seenMemberIds = new Set<string>();
+          const memberIds = Array.isArray(g.characterIds)
+            ? g.characterIds.filter((id): id is string => {
+                if (typeof id !== 'string' || !validCharIds.has(id) || seenMemberIds.has(id)) {
+                  return false;
+                }
+                if (charServerById.get(id) !== resolvedSrvId) return false;
+                seenMemberIds.add(id);
+                return true;
+              })
+            : [];
+          return {
+            id: typeof g.id === 'string' && g.id.trim() ? g.id.trim().slice(0, 60) : createId('grp'),
+            serverId: resolvedSrvId,
+            name: g.name.trim().slice(0, 40),
+            colorHex:
+              typeof g.colorHex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(g.colorHex)
+                ? g.colorHex
+                : '#D4A14A',
+            characterIds: memberIds,
+            createdAtMs: typeof g.createdAtMs === 'number' ? g.createdAtMs : Date.now(),
+          };
+        })
+    : [];
 
   const awById = new Map(ARCANEWORLD_EVENT_TEMPLATES.map((t) => [t.id, t]));
   const awByCleanTitle = new Map(
@@ -895,11 +973,11 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
             awByCleanTitle.get(cleanTimerTitle.toLowerCase());
 
           let timerNotes = typeof t.notes === 'string' ? stripEventGroupLabel(t.notes).slice(0, 300) : '';
-          if (shouldMigrateScheduleV4 && matchedAwTpl?.weeklySchedule) {
+          if ((shouldMigrateScheduleV4 || shouldMigrateSiegeV5) && matchedAwTpl?.weeklySchedule) {
             if (matchedAwTpl.id === 'aw-siege') {
               weeklySchedule = cloneWeeklySchedule(matchedAwTpl.weeklySchedule, 'utc+3');
               timerNotes = matchedAwTpl.description;
-            } else if (weeklySchedule && matchedAwTpl.weeklySchedule.skipRanges?.length) {
+            } else if (shouldMigrateScheduleV4 && weeklySchedule && matchedAwTpl.weeklySchedule.skipRanges?.length) {
               const existingKeys = new Set(
                 (weeklySchedule.skipRanges ?? []).map((r) => `${r.startDate}_${r.endDate}`),
               );
@@ -917,7 +995,8 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
           }
 
           const weeklyRepeat =
-            (t.repeatMode === 'weekly_schedule' || (shouldMigrateScheduleV4 && matchedAwTpl?.id === 'aw-siege')) &&
+            (t.repeatMode === 'weekly_schedule' ||
+              ((shouldMigrateScheduleV4 || shouldMigrateSiegeV5) && matchedAwTpl?.id === 'aw-siege')) &&
             weeklySchedule;
           const isAlpacaTimer =
             (typeof t.id === 'string' && t.id.includes('aw-snowball-alpaca')) ||
@@ -1022,6 +1101,49 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
     }
   }
 
+  // Auto-add Осады timer once during v5 migration if missing on existing ArcaneWorld servers
+  if (shouldMigrateSiegeV5) {
+    const siegeTpl = awById.get('aw-siege');
+    if (siegeTpl?.weeklySchedule) {
+      const now = Date.now();
+      for (const srv of servers) {
+        const srvTimers = timers.filter((tm) => tm.serverId === srv.id);
+        const hasAwEvents = srvTimers.some(
+          (tm) =>
+            tm.id.startsWith('tmr_aw-') ||
+            /^(?:валакас|захват\s+флага|катакомбы|фафурион|олимпиада)$/i.test(tm.title),
+        );
+        const hasSiege = srvTimers.some(
+          (tm) => tm.id.includes('aw-siege') || /^осад/i.test(tm.title),
+        );
+        if (hasAwEvents && !hasSiege) {
+          const cloned = cloneWeeklySchedule(siegeTpl.weeklySchedule, 'utc+3');
+          const nextMs = getNextWeeklyOccurrenceMs(cloned, now, 'utc+3') ?? now + 86400 * 1000;
+          timers.push({
+            id: `tmr_aw-siege_${srv.id}`,
+            serverId: srv.id,
+            title: siegeTpl.title,
+            category: siegeTpl.category,
+            scope: 'global',
+            characterIds: [],
+            targetTimeMs: nextMs,
+            durationSec: Math.max(60, Math.round((nextMs - now) / 1000)),
+            repeatMode: 'weekly_schedule',
+            repeatIntervalSec: 0,
+            weeklySchedule: cloned,
+            leadAlertMinutes: [...siegeTpl.leadAlertMinutes],
+            soundPreset: siegeTpl.recommendedSound,
+            alertEnabled: true,
+            status: 'active',
+            pausedRemainingSec: 0,
+            notes: siegeTpl.description,
+            createdAtMs: now,
+          });
+        }
+      }
+    }
+  }
+
   const templates: EventTemplate[] = Array.isArray(raw.templates)
     ? raw.templates
         .filter((tpl): tpl is EventTemplate =>
@@ -1064,11 +1186,11 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
               ? stripEventGroupLabel(tpl.description).slice(0, 300)
               : '';
 
-          if (shouldMigrateScheduleV4 && matchedAwTpl?.weeklySchedule) {
+          if ((shouldMigrateScheduleV4 || shouldMigrateSiegeV5) && matchedAwTpl?.weeklySchedule) {
             if (matchedAwTpl.id === 'aw-siege') {
               weeklySchedule = cloneWeeklySchedule(matchedAwTpl.weeklySchedule, 'utc+3');
               tplDesc = matchedAwTpl.description;
-            } else if (weeklySchedule && matchedAwTpl.weeklySchedule.skipRanges?.length) {
+            } else if (shouldMigrateScheduleV4 && weeklySchedule && matchedAwTpl.weeklySchedule.skipRanges?.length) {
               const existingKeys = new Set(
                 (weeklySchedule.skipRanges ?? []).map((r) => `${r.startDate}_${r.endDate}`),
               );
@@ -1223,11 +1345,27 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
         }))
     : undefined;
 
+  const deviceTrackerCharIds: Record<string, string[]> = {};
+  if (raw.deviceTrackerCharIds && typeof raw.deviceTrackerCharIds === 'object') {
+    for (const [devId, ids] of Object.entries(raw.deviceTrackerCharIds)) {
+      if (typeof devId !== 'string' || !devId.trim() || !Array.isArray(ids)) continue;
+      deviceTrackerCharIds[devId] = Array.from(
+        new Set(
+          ids.filter(
+            (id): id is string => typeof id === 'string' && validCharIds.has(id),
+          ),
+        ),
+      );
+    }
+  }
+
   return {
     version: CURRENT_DATA_VERSION,
     servers,
     activeServerId,
     characters,
+    characterGroups,
+    deviceTrackerCharIds,
     timers,
     templates,
     settings,
@@ -1360,6 +1498,10 @@ export function mergeBackupData(current: AppDataState, incoming: AppDataState): 
   for (const ch of incoming.characters) {
     charById.set(ch.id, ch);
   }
+  const groupById = new Map((current.characterGroups ?? []).map((g) => [g.id, g]));
+  for (const g of incoming.characterGroups ?? []) {
+    groupById.set(g.id, g);
+  }
   const timerById = new Map(current.timers.map((t) => [t.id, t]));
   for (const t of incoming.timers) {
     timerById.set(t.id, t);
@@ -1372,6 +1514,7 @@ export function mergeBackupData(current: AppDataState, incoming: AppDataState): 
     ...current,
     servers: Array.from(srvById.values()),
     characters: Array.from(charById.values()),
+    characterGroups: Array.from(groupById.values()),
     timers: Array.from(timerById.values()),
     templates: Array.from(tplById.values()),
     alertLogs: [...current.alertLogs, ...incoming.alertLogs]
