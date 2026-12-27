@@ -2,21 +2,28 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   APP_CLOUD_VERSION,
+  buildSyncedCharacterPayload,
   buildTrackerReportPayload,
   createDesktopPairingCode,
+  deleteCloudCharacter,
   deleteSyncedDevice,
   deleteTrackerReport,
   ensureUserWorkspace,
+  hashSyncedCharacterRecord,
+  isUntouchedStarterCharacters,
   loadLocalDeviceConfig,
   type LocalDeviceConfig,
   saveLocalDeviceConfig,
   signInWithDesktopPairingCode,
   signInWithGoogleSmart,
   signOutCloud,
+  subscribeUserCharacters,
   subscribeUserDevices,
   subscribeUserTrackerReports,
+  type SyncedCharacterRecord,
   type SyncedDeviceRecord,
   type SyncedTrackerReportRecord,
+  upsertCloudCharacter,
   upsertSyncedDevice,
   upsertTrackerReport,
 } from '../lib/cloudSync';
@@ -35,6 +42,8 @@ export interface CloudTrackerSyncApi {
   appVersion: string;
   devices: SyncedDeviceRecord[];
   reports: SyncedTrackerReportRecord[];
+  cloudCharacters: SyncedCharacterRecord[];
+  cloudRosterReady: boolean;
   syncing: boolean;
   lastSyncAtMs: number | null;
   error: string | null;
@@ -46,6 +55,7 @@ export interface CloudTrackerSyncApi {
   renameDevice: (nextName: string) => Promise<void>;
   toggleAutoPublish: (enabled: boolean) => Promise<void>;
   pushNow: () => Promise<number>;
+  deleteCharacterFromCloud: (charId: string) => Promise<void>;
   removeDevice: (deviceId: string) => Promise<void>;
   removeReport: (reportId: string) => Promise<void>;
   clearError: () => void;
@@ -88,6 +98,7 @@ export function useCloudTrackerSync(
   servers: ServerProfile[],
   isOnline: boolean,
   activeTrackerCharIds: Set<string>,
+  onCloudCharactersSync?: (cloudChars: SyncedCharacterRecord[], deletedIds: string[]) => void,
 ): CloudTrackerSyncApi {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -98,6 +109,8 @@ export function useCloudTrackerSync(
   const [appVersion, setAppVersion] = useState<string>(APP_CLOUD_VERSION);
   const [devices, setDevices] = useState<SyncedDeviceRecord[]>([]);
   const [reports, setReports] = useState<SyncedTrackerReportRecord[]>([]);
+  const [cloudCharacters, setCloudCharacters] = useState<SyncedCharacterRecord[]>([]);
+  const [cloudRosterReady, setCloudRosterReady] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [lastSyncAtMs, setLastSyncAtMs] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -113,12 +126,20 @@ export function useCloudTrackerSync(
   appVersionRef.current = appVersion;
   const reportsRef = useRef(reports);
   reportsRef.current = reports;
+  const cloudCharactersRef = useRef(cloudCharacters);
+  cloudCharactersRef.current = cloudCharacters;
   const activeTrackerCharIdsRef = useRef(activeTrackerCharIds);
   activeTrackerCharIdsRef.current = activeTrackerCharIds;
+  const onCloudCharactersSyncRef = useRef(onCloudCharactersSync);
+  onCloudCharactersSyncRef.current = onCloudCharactersSync;
 
   const lastPushedHashesRef = useRef<Map<string, string>>(new Map());
+  const lastSyncedCharHashesRef = useRef<Map<string, string>>(new Map());
+  const knownCloudCharIdsRef = useRef<Set<string>>(new Set());
+  const hasReceivedInitialRosterRef = useRef<boolean>(false);
   const lastPushAtMsRef = useRef<number>(0);
   const pushInFlightRef = useRef<boolean>(false);
+  const rosterPushInFlightRef = useRef<boolean>(false);
 
   // Hydrate desktop hostname & version once on Electron launch
   useEffect(() => {
@@ -153,8 +174,13 @@ export function useCloudTrackerSync(
         setWorkspaceReadyUid(null);
         setDevices([]);
         setReports([]);
+        setCloudCharacters([]);
+        setCloudRosterReady(false);
         setLastSyncAtMs(null);
         lastPushedHashesRef.current.clear();
+        lastSyncedCharHashesRef.current.clear();
+        knownCloudCharIdsRef.current.clear();
+        hasReceivedInitialRosterRef.current = false;
       }
     });
     return () => unsub();
@@ -216,9 +242,37 @@ export function useCloudTrackerSync(
       },
     );
 
+    const unsubCharacters = subscribeUserCharacters(
+      uid,
+      (nextChars) => {
+        const nextIds = new Set(nextChars.map((c) => c.characterId));
+        const deletedIds: string[] = [];
+        if (hasReceivedInitialRosterRef.current) {
+          for (const prevId of knownCloudCharIdsRef.current) {
+            if (!nextIds.has(prevId)) {
+              deletedIds.push(prevId);
+              lastSyncedCharHashesRef.current.delete(prevId);
+            }
+          }
+        }
+        knownCloudCharIdsRef.current = nextIds;
+        for (const rec of nextChars) {
+          lastSyncedCharHashesRef.current.set(rec.characterId, hashSyncedCharacterRecord(rec));
+        }
+        hasReceivedInitialRosterRef.current = true;
+        setCloudCharacters(nextChars);
+        setCloudRosterReady(true);
+        onCloudCharactersSyncRef.current?.(nextChars, deletedIds);
+      },
+      (err) => {
+        setError(formatReadableError(err));
+      },
+    );
+
     return () => {
       unsubDevices();
       unsubReports();
+      unsubCharacters();
     };
   }, [authReady, user]);
 
@@ -308,6 +362,56 @@ export function useCloudTrackerSync(
     workspaceReadyUid,
     runPublish,
   ]);
+
+  // Two-way roster push: upload new or edited local characters to /users/{uid}/characters
+  const pushCharactersRoster = useCallback(
+    async (force: boolean): Promise<number> => {
+      if (!user || !isOnline || workspaceReadyUid !== user.uid || !cloudRosterReady) return 0;
+      if (rosterPushInFlightRef.current) return 0;
+
+      const chars = charactersRef.current;
+      const srvs = serversRef.current;
+      const cfg = deviceConfigRef.current;
+
+      // Never overwrite a populated cloud roster with untouched demo starter characters from a fresh PC
+      if (cloudCharactersRef.current.length > 0 && isUntouchedStarterCharacters(chars)) {
+        return 0;
+      }
+
+      const builtList = chars.map((ch) => buildSyncedCharacterPayload(cfg.deviceId, ch, srvs));
+      const toUpload = force
+        ? builtList
+        : builtList.filter((b) => lastSyncedCharHashesRef.current.get(b.characterId) !== b.hash);
+
+      if (toUpload.length === 0) return 0;
+
+      rosterPushInFlightRef.current = true;
+      try {
+        for (const item of toUpload) {
+          await upsertCloudCharacter(user.uid, item);
+          lastSyncedCharHashesRef.current.set(item.characterId, item.hash);
+          knownCloudCharIdsRef.current.add(item.characterId);
+        }
+        setLastSyncAtMs(Date.now());
+        return toUpload.length;
+      } catch (err) {
+        setError(formatReadableError(err));
+        return 0;
+      } finally {
+        rosterPushInFlightRef.current = false;
+      }
+    },
+    [user, isOnline, workspaceReadyUid, cloudRosterReady],
+  );
+
+  // Automatic debounced character roster sync whenever characters/servers change
+  useEffect(() => {
+    if (!user || !isOnline || workspaceReadyUid !== user.uid || !cloudRosterReady) return;
+    const timer = window.setTimeout(() => {
+      void pushCharactersRoster(false);
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [characters, servers, user, isOnline, workspaceReadyUid, cloudRosterReady, pushCharactersRoster]);
 
   // Periodic lightweight device heartbeat (every 90s)
   useEffect(() => {
@@ -417,8 +521,26 @@ export function useCloudTrackerSync(
   );
 
   const pushNow = useCallback(async () => {
-    return await runPublish(true);
-  }, [runPublish]);
+    const [rosterCount, reportCount] = await Promise.all([
+      pushCharactersRoster(true),
+      runPublish(true),
+    ]);
+    return Math.max(rosterCount, reportCount);
+  }, [pushCharactersRoster, runPublish]);
+
+  const deleteCharacterFromCloudAction = useCallback(
+    async (charId: string) => {
+      if (!user || !isOnline) return;
+      try {
+        knownCloudCharIdsRef.current.delete(charId);
+        lastSyncedCharHashesRef.current.delete(charId);
+        await deleteCloudCharacter(user.uid, charId);
+      } catch (err) {
+        setError(formatReadableError(err));
+      }
+    },
+    [user, isOnline],
+  );
 
   const removeDevice = useCallback(
     async (deviceId: string) => {
@@ -466,6 +588,8 @@ export function useCloudTrackerSync(
     appVersion,
     devices,
     reports,
+    cloudCharacters,
+    cloudRosterReady,
     syncing,
     lastSyncAtMs,
     error,
@@ -477,6 +601,7 @@ export function useCloudTrackerSync(
     renameDevice,
     toggleAutoPublish,
     pushNow,
+    deleteCharacterFromCloud: deleteCharacterFromCloudAction,
     removeDevice,
     removeReport,
     clearError,

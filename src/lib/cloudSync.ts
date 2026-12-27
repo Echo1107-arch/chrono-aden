@@ -29,13 +29,15 @@ import {
   isShotLow,
 } from './tracker';
 import type {
+  BuiltInSoundId,
   Character,
   CharacterCombatType,
+  CrestKey,
   ServerChronicle,
   ServerProfile,
 } from '../types';
 
-export const APP_CLOUD_VERSION = '1.4.0-beta.5';
+export const APP_CLOUD_VERSION = '1.4.0-beta.6';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId || '';
 const LOCAL_DEVICE_CONFIG_KEY = 'aden_cloud_device_v1';
 const PAIRING_CODE_PREFIX = 'ADEN-AUTH-1.';
@@ -636,3 +638,339 @@ export function subscribeUserTrackerReports(
     },
   );
 }
+
+// === Google Account Character Roster Sync (/users/{uid}/characters/{characterId}) ===
+
+const BUILT_IN_SOUND_SET = new Set<string>([
+  'bell',
+  'horn',
+  'crystal',
+  'chime',
+  'pulse',
+  'alarm',
+  'harp',
+  'gong',
+]);
+
+const VALID_CREST_SET = new Set<string>(['warrior', 'mage', 'archer', 'monogram']);
+
+function sanitizeSoundPreset(raw: unknown): BuiltInSoundId {
+  if (typeof raw === 'string' && BUILT_IN_SOUND_SET.has(raw)) {
+    return raw as BuiltInSoundId;
+  }
+  return 'chime';
+}
+
+function sanitizeCrest(raw: unknown): CrestKey {
+  if (typeof raw === 'string' && VALID_CREST_SET.has(raw)) {
+    return raw as CrestKey;
+  }
+  return 'monogram';
+}
+
+export interface SyncedCharacterRecord {
+  characterId: string;
+  ownerId: string;
+  serverId: string;
+  serverName: string;
+  chronicle: ServerChronicle;
+  name: string;
+  charClass: string;
+  level: number;
+  colorHex: string;
+  crest: CrestKey;
+  combatType: CharacterCombatType;
+  soundPreset: BuiltInSoundId;
+  volume: number;
+  muted: boolean;
+  premiumActive: boolean;
+  premiumExpiresAtMs: number;
+  kingRuneActive: boolean;
+  kingRuneExpiresAtMs: number;
+  notes: string;
+  expPercent: number;
+  adena: number;
+  coins: number;
+  soulshots: number;
+  spiritshots: number;
+  consumables: CloudConsumableItem[];
+  trackerUpdatedAtMs: number;
+  charCreatedAtMs: number;
+  sourceDeviceId: string;
+  updatedAtMs: number;
+}
+
+export interface BuiltCharacterSyncPayload {
+  characterId: string;
+  hash: string;
+  mutableFields: {
+    serverId: string;
+    serverName: string;
+    chronicle: ServerChronicle;
+    name: string;
+    charClass: string;
+    level: number;
+    colorHex: string;
+    crest: CrestKey;
+    combatType: CharacterCombatType;
+    soundPreset: BuiltInSoundId;
+    volume: number;
+    muted: boolean;
+    premiumActive: boolean;
+    premiumExpiresAtMs: number;
+    kingRuneActive: boolean;
+    kingRuneExpiresAtMs: number;
+    notes: string;
+    expPercent: number;
+    adena: number;
+    coins: number;
+    soulshots: number;
+    spiritshots: number;
+    consumables: CloudConsumableItem[];
+    trackerUpdatedAtMs: number;
+    charCreatedAtMs: number;
+    sourceDeviceId: string;
+  };
+}
+
+export function isUntouchedStarterCharacters(characters: Character[]): boolean {
+  if (characters.length === 0) return true;
+  const starterIds = new Set(['char_valkyrie', 'char_lumen']);
+  return characters.every((c) => {
+    if (!starterIds.has(c.id)) return false;
+    const zones = c.tracker?.captureConfig?.zones;
+    const hasZones = Boolean(zones && Object.values(zones).some((z) => Boolean(z)));
+    return !hasZones;
+  });
+}
+
+export function buildSyncedCharacterPayload(
+  deviceId: string,
+  character: Character,
+  servers: ServerProfile[],
+): BuiltCharacterSyncPayload {
+  const safeDeviceId = sanitizeIdSegment(deviceId, 'dev_local', 48);
+  const characterId = sanitizeIdSegment(character.id, 'chr_1', 64);
+  const server =
+    servers.find((s) => s.id === character.serverId) ??
+    servers.find((s) => s.name.trim().toLowerCase() === character.server.trim().toLowerCase());
+  const serverId = sanitizeIdSegment(server?.id || character.serverId || 'srv_default', 'srv_default', 64);
+  const serverName = clampString(server?.name || character.server || 'Сервер', 'Сервер', 60);
+  const chronicle: ServerChronicle = server?.chronicle === 'essence' ? 'essence' : 'main';
+  const tracker = getOrCreateTracker(character);
+  const combatType: CharacterCombatType = getEffectiveCombatType(character);
+
+  const kingBoost = character.customBoosts?.king_rune ?? character.kingRune;
+  const premiumBoost = character.premiumAccount;
+
+  const consumables: CloudConsumableItem[] = (tracker.consumables ?? [])
+    .slice(0, 24)
+    .map((entry, idx) => {
+      const item: CloudConsumableItem = {
+        name: clampString(entry.name, `Предмет #${idx + 1}`, 80),
+        count: clampNumber(entry.count, 0, 999999999, true),
+        isLow: isShotLow(entry.count, entry.lowThreshold),
+      };
+      if (typeof entry.lowThreshold === 'number' && Number.isFinite(entry.lowThreshold)) {
+        item.lowThreshold = clampNumber(entry.lowThreshold, 0, 999999999, true);
+      }
+      return item;
+    });
+
+  const mutableFields = {
+    serverId,
+    serverName,
+    chronicle,
+    name: clampString(character.name, 'Персонаж', 60),
+    charClass: String(character.charClass || '').trim().slice(0, 60),
+    level: clampNumber(character.level, 1, 140, true),
+    colorHex: sanitizeHexColor(character.colorHex),
+    crest: sanitizeCrest(character.crest),
+    combatType,
+    soundPreset: sanitizeSoundPreset(character.soundPreset),
+    volume: clampNumber(character.volume, 0, 100, true),
+    muted: Boolean(character.muted),
+    premiumActive: Boolean(premiumBoost?.active),
+    premiumExpiresAtMs: clampNumber(premiumBoost?.expiresAtMs ?? 0, 0, 9999999999999, true),
+    kingRuneActive: Boolean(kingBoost?.active),
+    kingRuneExpiresAtMs: clampNumber(kingBoost?.expiresAtMs ?? 0, 0, 9999999999999, true),
+    notes: String(character.notes || '').slice(0, 500),
+    expPercent: clampNumber(tracker.expPercent, 0, 100, false),
+    adena: clampNumber(tracker.adena, 0, 999999999999999, true),
+    coins: clampNumber(tracker.coins, 0, 999999999999999, true),
+    soulshots: clampNumber(tracker.soulshots, 0, 999999999, true),
+    spiritshots: clampNumber(tracker.spiritshots, 0, 999999999, true),
+    consumables,
+    trackerUpdatedAtMs: clampNumber(tracker.updatedAtMs || 0, 0, 9999999999999, true),
+    charCreatedAtMs: clampNumber(character.createdAtMs || Date.now(), 0, 9999999999999, true),
+    sourceDeviceId: safeDeviceId,
+  };
+
+  // Hash ignores volatile timestamps & sourceDeviceId to prevent echo write loops across PCs
+  const hash = JSON.stringify({
+    ...mutableFields,
+    trackerUpdatedAtMs: 0,
+    charCreatedAtMs: 0,
+    sourceDeviceId: '',
+  });
+
+  return { characterId, hash, mutableFields };
+}
+
+export function hashSyncedCharacterRecord(rec: SyncedCharacterRecord): string {
+  return JSON.stringify({
+    serverId: rec.serverId,
+    serverName: rec.serverName,
+    chronicle: rec.chronicle,
+    name: rec.name,
+    charClass: rec.charClass,
+    level: rec.level,
+    colorHex: rec.colorHex,
+    crest: rec.crest,
+    combatType: rec.combatType,
+    soundPreset: rec.soundPreset,
+    volume: rec.volume,
+    muted: rec.muted,
+    premiumActive: rec.premiumActive,
+    premiumExpiresAtMs: rec.premiumExpiresAtMs,
+    kingRuneActive: rec.kingRuneActive,
+    kingRuneExpiresAtMs: rec.kingRuneExpiresAtMs,
+    notes: rec.notes,
+    expPercent: rec.expPercent,
+    adena: rec.adena,
+    coins: rec.coins,
+    soulshots: rec.soulshots,
+    spiritshots: rec.spiritshots,
+    consumables: rec.consumables,
+    trackerUpdatedAtMs: 0,
+    charCreatedAtMs: 0,
+    sourceDeviceId: '',
+  });
+}
+
+export async function upsertCloudCharacter(
+  uid: string,
+  built: BuiltCharacterSyncPayload,
+): Promise<void> {
+  const path = `users/${uid}/characters/${built.characterId}`;
+  const ref = doc(db, 'users', uid, 'characters', built.characterId);
+
+  let exists = false;
+  try {
+    const snap = await getDoc(ref);
+    exists = snap.exists();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+
+  if (!exists) {
+    try {
+      await setDoc(ref, {
+        ownerId: uid,
+        characterId: built.characterId,
+        ...built.mutableFields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (createErr) {
+      handleFirestoreError(createErr, OperationType.CREATE, path);
+    }
+    return;
+  }
+
+  try {
+    await updateDoc(ref, {
+      ...built.mutableFields,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudCharacter(uid: string, characterId: string): Promise<void> {
+  const safeId = sanitizeIdSegment(characterId, 'chr_1', 64);
+  const path = `users/${uid}/characters/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'characters', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeUserCharacters(
+  uid: string,
+  onData: (characters: SyncedCharacterRecord[]) => void,
+  onError: (err: unknown) => void,
+): () => void {
+  const path = `users/${uid}/characters`;
+  const q = query(
+    collection(db, 'users', uid, 'characters'),
+    where('ownerId', '==', uid),
+    limit(100),
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: SyncedCharacterRecord[] = snapshot.docs
+        .map((d) => {
+          const data = d.data();
+          const rawConsumables = Array.isArray(data.consumables) ? data.consumables : [];
+          const consumables: CloudConsumableItem[] = rawConsumables.map((item) => ({
+            name: String(item?.name || 'Расходник'),
+            count: Number(item?.count || 0),
+            lowThreshold:
+              typeof item?.lowThreshold === 'number' ? item.lowThreshold : undefined,
+            isLow: Boolean(item?.isLow),
+          }));
+
+          return {
+            characterId: String(data.characterId || d.id),
+            ownerId: String(data.ownerId || uid),
+            serverId: String(data.serverId || 'srv_arcaneworld_eu'),
+            serverName: String(data.serverName || 'Сервер'),
+            chronicle: (data.chronicle === 'essence' ? 'essence' : 'main') as ServerChronicle,
+            name: String(data.name || 'Персонаж'),
+            charClass: String(data.charClass || ''),
+            level: Number(data.level || 1),
+            colorHex: sanitizeHexColor(data.colorHex),
+            crest: sanitizeCrest(data.crest),
+            combatType: (
+              data.combatType === 'magic' || data.combatType === 'hybrid'
+                ? data.combatType
+                : 'physical'
+            ) as CharacterCombatType,
+            soundPreset: sanitizeSoundPreset(data.soundPreset),
+            volume: Number(data.volume ?? 80),
+            muted: Boolean(data.muted),
+            premiumActive: Boolean(data.premiumActive),
+            premiumExpiresAtMs: Number(data.premiumExpiresAtMs || 0),
+            kingRuneActive: Boolean(data.kingRuneActive),
+            kingRuneExpiresAtMs: Number(data.kingRuneExpiresAtMs || 0),
+            notes: String(data.notes || ''),
+            expPercent: Number(data.expPercent || 0),
+            adena: Number(data.adena || 0),
+            coins: Number(data.coins || 0),
+            soulshots: Number(data.soulshots || 0),
+            spiritshots: Number(data.spiritshots || 0),
+            consumables,
+            trackerUpdatedAtMs: Number(data.trackerUpdatedAtMs || 0),
+            charCreatedAtMs: Number(data.charCreatedAtMs || 0),
+            sourceDeviceId: String(data.sourceDeviceId || ''),
+            updatedAtMs: timestampToMs(data.updatedAt),
+          };
+        })
+        .sort((a, b) => (a.charCreatedAtMs || 0) - (b.charCreatedAtMs || 0));
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    },
+  );
+}
+

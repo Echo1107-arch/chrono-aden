@@ -409,6 +409,12 @@ export function CloudHubView({
               />
               <span>Автоотправка трекера с этого ПК ({localCharacterCount} перс.)</span>
             </label>
+            <span className="inline-flex items-center gap-1.5 text-[#4ADE80]">
+              <Users className="w-3.5 h-3.5" />
+              <span>
+                Список персонажей в Google: {cloud.cloudCharacters.length} (автосинхронизация)
+              </span>
+            </span>
             {cloud.lastSyncAtMs && (
               <span>
                 Последняя отправка: {formatRelativeRu(cloud.lastSyncAtMs, nowMs)}

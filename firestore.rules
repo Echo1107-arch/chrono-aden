@@ -133,6 +133,61 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSyncedCharacter(data, userId, characterId) {
+      return data.keys().hasAll([
+          'ownerId', 'characterId', 'serverId', 'serverName', 'chronicle',
+          'name', 'charClass', 'level', 'colorHex', 'crest', 'combatType',
+          'soundPreset', 'volume', 'muted',
+          'premiumActive', 'premiumExpiresAtMs', 'kingRuneActive', 'kingRuneExpiresAtMs',
+          'notes', 'expPercent', 'adena', 'coins', 'soulshots', 'spiritshots',
+          'consumables', 'trackerUpdatedAtMs', 'charCreatedAtMs', 'sourceDeviceId',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'characterId', 'serverId', 'serverName', 'chronicle',
+          'name', 'charClass', 'level', 'colorHex', 'crest', 'combatType',
+          'soundPreset', 'volume', 'muted',
+          'premiumActive', 'premiumExpiresAtMs', 'kingRuneActive', 'kingRuneExpiresAtMs',
+          'notes', 'expPercent', 'adena', 'coins', 'soulshots', 'spiritshots',
+          'consumables', 'trackerUpdatedAtMs', 'charCreatedAtMs', 'sourceDeviceId',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidShortId(data.characterId, 1, 64)
+        && data.characterId == characterId
+        && isValidShortId(data.serverId, 1, 64)
+        && data.serverName is string && data.serverName.size() >= 1 && data.serverName.size() <= 60
+        && data.chronicle is string && data.chronicle.size() <= 16 && (data.chronicle == 'main' || data.chronicle == 'essence')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.charClass is string && data.charClass.size() <= 60
+        && data.level is number && data.level >= 1 && data.level <= 140
+        && isValidHexColor(data.colorHex)
+        && data.crest is string && data.crest.size() <= 16 && (data.crest == 'warrior' || data.crest == 'mage' || data.crest == 'archer' || data.crest == 'monogram')
+        && data.combatType is string && data.combatType.size() <= 16 && (data.combatType == 'physical' || data.combatType == 'magic' || data.combatType == 'hybrid')
+        && data.soundPreset is string && data.soundPreset.size() >= 1 && data.soundPreset.size() <= 32
+        && data.volume is number && data.volume >= 0 && data.volume <= 100
+        && data.muted is bool
+        && data.premiumActive is bool
+        && data.premiumExpiresAtMs is number && data.premiumExpiresAtMs >= 0 && data.premiumExpiresAtMs <= 9999999999999
+        && data.kingRuneActive is bool
+        && data.kingRuneExpiresAtMs is number && data.kingRuneExpiresAtMs >= 0 && data.kingRuneExpiresAtMs <= 9999999999999
+        && data.notes is string && data.notes.size() <= 500
+        && data.expPercent is number && data.expPercent >= 0 && data.expPercent <= 100
+        && data.adena is number && data.adena >= 0 && data.adena <= 999999999999999
+        && data.coins is number && data.coins >= 0 && data.coins <= 999999999999999
+        && data.soulshots is number && data.soulshots >= 0 && data.soulshots <= 999999999
+        && data.spiritshots is number && data.spiritshots >= 0 && data.spiritshots <= 999999999
+        && data.consumables is list && data.consumables.size() <= 24
+        && (data.consumables.size() == 0 || isValidConsumableEntry(data.consumables[0]))
+        && data.trackerUpdatedAtMs is number && data.trackerUpdatedAtMs >= 0 && data.trackerUpdatedAtMs <= 9999999999999
+        && data.charCreatedAtMs is number && data.charCreatedAtMs >= 0 && data.charCreatedAtMs <= 9999999999999
+        && isValidShortId(data.sourceDeviceId, 3, 48)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- /users/{userId} ---
     match /users/{userId} {
       allow get: if isVerifiedOwner(userId) && isValidId(userId);
@@ -224,6 +279,42 @@ service cloud.firestore {
           );
 
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(reportId);
+      }
+
+      // --- /users/{userId}/characters/{characterId} ---
+      match /characters/{characterId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidShortId(characterId, 1, 64);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidShortId(characterId, 1, 64)
+          && isValidSyncedCharacter(incoming(), userId, characterId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidShortId(characterId, 1, 64)
+          && isValidSyncedCharacter(incoming(), userId, characterId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().characterId == existing().characterId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (
+            // Action: Character profile & tracker sync
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'serverId', 'serverName', 'chronicle', 'name', 'charClass', 'level',
+              'colorHex', 'crest', 'combatType', 'soundPreset', 'volume', 'muted',
+              'premiumActive', 'premiumExpiresAtMs', 'kingRuneActive', 'kingRuneExpiresAtMs',
+              'notes', 'expPercent', 'adena', 'coins', 'soulshots', 'spiritshots',
+              'consumables', 'trackerUpdatedAtMs', 'charCreatedAtMs', 'sourceDeviceId', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidShortId(characterId, 1, 64);
       }
     }
   }

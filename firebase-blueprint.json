@@ -255,12 +255,202 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SyncedCharacter": {
+      "title": "SyncedCharacter",
+      "description": "Canonical Lineage 2 character profile synced across all devices signed into the same Google account.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the character owner."
+        },
+        "characterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Stable character identifier shared across devices."
+        },
+        "serverId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Server profile identifier."
+        },
+        "serverName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Game server name."
+        },
+        "chronicle": {
+          "type": "string",
+          "enum": ["main", "essence"],
+          "maxLength": 16,
+          "description": "Server chronicle type."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Character nickname."
+        },
+        "charClass": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Character class label."
+        },
+        "level": {
+          "type": "integer",
+          "description": "Character level (1..140)."
+        },
+        "colorHex": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Accent hex color for the character card."
+        },
+        "crest": {
+          "type": "string",
+          "enum": ["warrior", "mage", "archer", "monogram"],
+          "maxLength": 16,
+          "description": "Character crest icon key."
+        },
+        "combatType": {
+          "type": "string",
+          "enum": ["physical", "magic", "hybrid"],
+          "maxLength": 16,
+          "description": "Combat archetype for shot tracking."
+        },
+        "soundPreset": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Built-in sound preset identifier."
+        },
+        "volume": {
+          "type": "integer",
+          "description": "Character alert volume (0..100)."
+        },
+        "muted": {
+          "type": "boolean",
+          "description": "Whether character alerts are muted."
+        },
+        "premiumActive": {
+          "type": "boolean",
+          "description": "Whether Premium Account is active."
+        },
+        "premiumExpiresAtMs": {
+          "type": "integer",
+          "description": "Epoch ms when Premium Account expires (0 if unset)."
+        },
+        "kingRuneActive": {
+          "type": "boolean",
+          "description": "Whether King Rune boost is active."
+        },
+        "kingRuneExpiresAtMs": {
+          "type": "integer",
+          "description": "Epoch ms when King Rune expires (0 if unset)."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Character notes."
+        },
+        "expPercent": {
+          "type": "number",
+          "description": "Latest experience percentage (0..100)."
+        },
+        "adena": {
+          "type": "integer",
+          "description": "Latest Adena balance."
+        },
+        "coins": {
+          "type": "integer",
+          "description": "Latest Einhasad or L-Coin balance."
+        },
+        "soulshots": {
+          "type": "integer",
+          "description": "Latest soulshots indicator/count."
+        },
+        "spiritshots": {
+          "type": "integer",
+          "description": "Latest spiritshots indicator/count."
+        },
+        "consumables": {
+          "type": "array",
+          "description": "Bounded list (max 24) of tracked consumables."
+        },
+        "trackerUpdatedAtMs": {
+          "type": "integer",
+          "description": "Client epoch ms of latest tracker update."
+        },
+        "charCreatedAtMs": {
+          "type": "integer",
+          "description": "Original creation epoch ms of the character."
+        },
+        "sourceDeviceId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Device ID that wrote the most recent update."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the synced character document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the synced character document was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "characterId",
+        "serverId",
+        "serverName",
+        "chronicle",
+        "name",
+        "charClass",
+        "level",
+        "colorHex",
+        "crest",
+        "combatType",
+        "soundPreset",
+        "volume",
+        "muted",
+        "premiumActive",
+        "premiumExpiresAtMs",
+        "kingRuneActive",
+        "kingRuneExpiresAtMs",
+        "notes",
+        "expPercent",
+        "adena",
+        "coins",
+        "soulshots",
+        "spiritshots",
+        "consumables",
+        "trackerUpdatedAtMs",
+        "charCreatedAtMs",
+        "sourceDeviceId",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserWorkspace" },
-      "description": "Owner-only workspace root document gating access to devices and tracker reports."
+      "description": "Owner-only workspace root document gating access to devices, characters, and tracker reports."
     },
     "/users/{userId}/devices/{deviceId}": {
       "schema": { "$ref": "#/entities/SyncedDevice" },
@@ -269,6 +459,10 @@
     "/users/{userId}/trackerReports/{reportId}": {
       "schema": { "$ref": "#/entities/SyncedTrackerReport" },
       "description": "Live per-device, per-character tracker metrics aggregated into one view in real time."
+    },
+    "/users/{userId}/characters/{characterId}": {
+      "schema": { "$ref": "#/entities/SyncedCharacter" },
+      "description": "Canonical character roster synced across all devices signed into the same Google account."
     }
   }
 }

@@ -77,7 +77,12 @@ import {
   saveLocalData,
   stripEventGroupLabel,
 } from './lib/storage';
-import { type SyncedTrackerReportRecord } from './lib/cloudSync';
+import {
+  isUntouchedStarterCharacters,
+  type SyncedCharacterRecord,
+  type SyncedTrackerReportRecord,
+} from './lib/cloudSync';
+import { DEFAULT_KING_RUNE_BONUS } from './constants';
 import {
   applyTimerDeductionsToCharacters,
   countLowStockItems,
@@ -168,12 +173,208 @@ export default function App() {
     [],
   );
 
+  const latestCloudCharsRef = useRef<SyncedCharacterRecord[]>([]);
+
+  const handleSyncCloudCharacters = useCallback(
+    (cloudChars: SyncedCharacterRecord[], deletedIds: string[]) => {
+      latestCloudCharsRef.current = cloudChars;
+      if (cloudChars.length === 0 && deletedIds.length === 0) return;
+
+      setData((prev) => {
+        const deletedSet = new Set(deletedIds);
+        const nextServers = [...prev.servers];
+
+        const resolveServerForCloud = (rec: SyncedCharacterRecord): ServerProfile => {
+          const byId = nextServers.find((s) => s.id === rec.serverId);
+          if (byId) return byId;
+          const byName = nextServers.find(
+            (s) => s.name.trim().toLowerCase() === rec.serverName.trim().toLowerCase(),
+          );
+          if (byName) return byName;
+
+          const created: ServerProfile = {
+            id: rec.serverId || createId('srv'),
+            name: rec.serverName || 'Сервер',
+            chronicle: rec.chronicle,
+            bonusDefinitions: [{ ...DEFAULT_KING_RUNE_BONUS }],
+            colorHex: rec.colorHex || '#D4A14A',
+            defaultLoginUrl: 'https://arcaneworld.net/login',
+            defaultTimezone: prev.settings.serverTimezone || 'utc+3',
+            createdAtMs: Date.now(),
+          };
+          nextServers.push(created);
+          return created;
+        };
+
+        const replaceStarters =
+          cloudChars.length > 0 && isUntouchedStarterCharacters(prev.characters);
+        const baseChars = replaceStarters
+          ? []
+          : prev.characters.filter((c) => !deletedSet.has(c.id));
+
+        const merged = [...baseChars];
+        const matchedLocalIndices = new Set<number>();
+
+        for (const rec of cloudChars) {
+          const srv = resolveServerForCloud(rec);
+          let idx = merged.findIndex((c) => c.id === rec.characterId);
+          if (idx < 0) {
+            idx = merged.findIndex(
+              (c, i) =>
+                !matchedLocalIndices.has(i) &&
+                c.name.trim().toLowerCase() === rec.name.trim().toLowerCase() &&
+                (c.serverId === srv.id ||
+                  c.server.trim().toLowerCase() === srv.name.trim().toLowerCase()),
+            );
+          }
+
+          const premiumAccount = rec.premiumActive
+            ? {
+                active: true,
+                expiresAtMs: rec.premiumExpiresAtMs > 0 ? rec.premiumExpiresAtMs : null,
+              }
+            : { active: false, expiresAtMs: null };
+          const kingRune = rec.kingRuneActive
+            ? {
+                active: true,
+                expiresAtMs: rec.kingRuneExpiresAtMs > 0 ? rec.kingRuneExpiresAtMs : null,
+              }
+            : { active: false, expiresAtMs: null };
+
+          if (idx >= 0) {
+            matchedLocalIndices.add(idx);
+            const existing = merged[idx];
+            const prevTracker = getOrCreateTracker(existing);
+            const cloudIsNewer = rec.trackerUpdatedAtMs >= (prevTracker.updatedAtMs || 0);
+
+            const mergedConsumables = cloudIsNewer
+              ? rec.consumables.map((item) => {
+                  const prevItem = prevTracker.consumables.find(
+                    (pc) => pc.name.trim().toLowerCase() === item.name.trim().toLowerCase(),
+                  );
+                  return {
+                    id: prevItem?.id ?? createId('cns'),
+                    name: item.name,
+                    count: item.count,
+                    lowThreshold: item.lowThreshold ?? prevItem?.lowThreshold,
+                    trackingMode: prevItem?.trackingMode ?? ('manual' as const),
+                    linkedTimerId: prevItem?.linkedTimerId,
+                    consumePerCycle: prevItem?.consumePerCycle,
+                    trackCooldown: prevItem?.trackCooldown,
+                    lastSyncedAtMs: rec.trackerUpdatedAtMs || Date.now(),
+                  };
+                })
+              : prevTracker.consumables;
+
+            const nextTracker: CharacterTrackerState = cloudIsNewer
+              ? {
+                  ...prevTracker,
+                  combatType: rec.combatType,
+                  expPercent: rec.expPercent,
+                  adena: rec.adena,
+                  coins: rec.coins,
+                  soulshots: rec.soulshots,
+                  spiritshots: rec.spiritshots,
+                  consumables: mergedConsumables,
+                  updatedAtMs: rec.trackerUpdatedAtMs || prevTracker.updatedAtMs,
+                }
+              : {
+                  ...prevTracker,
+                  combatType: rec.combatType,
+                };
+
+            merged[idx] = {
+              ...existing,
+              id: rec.characterId,
+              serverId: srv.id,
+              server: srv.name,
+              name: rec.name,
+              charClass: rec.charClass,
+              level: cloudIsNewer ? rec.level : existing.level,
+              colorHex: rec.colorHex,
+              crest: rec.crest,
+              soundPreset: existing.soundPreset.startsWith('custom:')
+                ? existing.soundPreset
+                : rec.soundPreset,
+              volume: rec.volume,
+              muted: rec.muted,
+              premiumAccount,
+              kingRune,
+              customBoosts: {
+                ...(existing.customBoosts ?? {}),
+                king_rune: kingRune,
+              },
+              notes: rec.notes,
+              tracker: nextTracker,
+            };
+          } else {
+            const newChar: Character = {
+              id: rec.characterId,
+              serverId: srv.id,
+              name: rec.name,
+              server: srv.name,
+              charClass: rec.charClass,
+              level: rec.level,
+              colorHex: rec.colorHex,
+              crest: rec.crest,
+              soundPreset: rec.soundPreset,
+              volume: rec.volume,
+              muted: rec.muted,
+              premiumAccount,
+              kingRune,
+              customBoosts: { king_rune: kingRune },
+              notes: rec.notes,
+              createdAtMs: rec.charCreatedAtMs || Date.now(),
+              tracker: {
+                combatType: rec.combatType,
+                expPercent: rec.expPercent,
+                expRaw: null,
+                adena: rec.adena,
+                coins: rec.coins,
+                soulshots: rec.soulshots,
+                spiritshots: rec.spiritshots,
+                consumables: rec.consumables.map((item) => ({
+                  id: createId('cns'),
+                  name: item.name,
+                  count: item.count,
+                  lowThreshold: item.lowThreshold,
+                  trackingMode: 'manual' as const,
+                  lastSyncedAtMs: rec.trackerUpdatedAtMs || Date.now(),
+                })),
+                history: [],
+                updatedAtMs: rec.trackerUpdatedAtMs || Date.now(),
+              },
+            };
+            merged.push(newChar);
+          }
+        }
+
+        const nextTimers =
+          deletedSet.size > 0
+            ? prev.timers.map((t) => ({
+                ...t,
+                characterIds: t.characterIds.filter((id) => !deletedSet.has(id)),
+              }))
+            : prev.timers;
+
+        return {
+          ...prev,
+          servers: nextServers,
+          characters: merged,
+          timers: nextTimers,
+        };
+      });
+    },
+    [],
+  );
+
   const multiTracker = useMultiWindowTracker(data.characters, handleUpdateCharacterTracker);
   const cloudSync = useCloudTrackerSync(
     data.characters,
     data.servers,
     isOnline,
     multiTracker.activeCharIds,
+    handleSyncCloudCharacters,
   );
 
   const [timerModalOpen, setTimerModalOpen] = useState(false);
@@ -214,6 +415,9 @@ export default function App() {
       desktopHydratedRef.current = true;
       if (diskState) {
         setData(diskState);
+        if (latestCloudCharsRef.current.length > 0) {
+          handleSyncCloudCharacters(latestCloudCharsRef.current, []);
+        }
       } else {
         saveLocalData(dataRef.current, true);
       }
@@ -221,7 +425,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [handleSyncCloudCharacters]);
 
   // Persist to localStorage (and aden-data.json in Electron) on every state update
   useEffect(() => {
@@ -1210,6 +1414,7 @@ export default function App() {
         characterIds: t.characterIds.filter((id) => id !== charId),
       })),
     }));
+    void cloudSync.deleteCharacterFromCloud(charId);
     if (isDesktopApp() && window.adenDesktop?.deleteCredentials) {
       void window.adenDesktop.deleteCredentials(charId);
       setCredentialCharIds((prev) => {
