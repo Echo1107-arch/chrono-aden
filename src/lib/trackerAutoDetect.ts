@@ -613,40 +613,73 @@ function refineHudBarCellRect(
 
   const innerH = Math.max(1, innerBottomY - innerTopY + 1);
 
-  // 3. Detect crisp 1px vertical grey cell divider to the right of the numeric area
+  // 3. Detect crisp 1px (or scaled 2px) vertical cell divider to the right of the numeric area
+  // Uses a local vertical ridge + uniformity check so it works on both sharp 1080p HUDs and
+  // scaled / semi-transparent HUD bars over warm or colorful 3D terrain.
   const searchRightMin = Math.min(
-    fw - 2,
+    fw - 3,
     Math.round(cellLeftX + Math.max(24, anchor.w * opts.minWidthMult)),
   );
   const searchRightMax = Math.min(
-    fw - 2,
-    opts.hardMaxRightX !== undefined ? Math.max(searchRightMin, Math.round(opts.hardMaxRightX)) : fw - 2,
-    Math.round(cellLeftX + Math.max(70, anchor.w * opts.maxWidthMult)),
+    fw - 3,
+    opts.hardMaxRightX !== undefined ? Math.max(searchRightMin, Math.round(opts.hardMaxRightX)) : fw - 3,
+    Math.round(cellLeftX + Math.max(64, anchor.w * opts.maxWidthMult)),
   );
+
+  const ridgeY0 = innerH >= 8 ? innerTopY + 1 : innerTopY;
+  const ridgeY1 = innerH >= 8 ? innerBottomY - 1 : innerBottomY;
+  const ridgeRows = Math.max(1, ridgeY1 - ridgeY0 + 1);
 
   let dividerX: number | null = null;
   for (let x = searchRightMin; x <= searchRightMax; x += 1) {
-    let divHits = 0;
-    let prevDarkHits = 0;
-    let lumSum = 0;
-    for (let y = innerTopY; y <= innerBottomY; y += 1) {
-      const l = pxLum(x, y);
-      lumSum += l;
-      if (l >= bgLum + 10 && l <= bgLum + 130 && pxChroma(x, y) <= 26) {
-        divHits += 1;
+    let matchedRidge = false;
+    for (const nbrOff of [2, 3]) {
+      if (x - nbrOff < 0 || x + nbrOff >= fw) continue;
+      let ridgeHits = 0;
+      let minL = 255;
+      let maxL = 0;
+      let sumL = 0;
+      let sumLeftL = 0;
+      let sumRightL = 0;
+      let sumChroma = 0;
+      let sumNbrChroma = 0;
+
+      for (let y = ridgeY0; y <= ridgeY1; y += 1) {
+        const l = pxLum(x, y);
+        const ll = pxLum(x - nbrOff, y);
+        const lr = pxLum(x + nbrOff, y);
+        const d = l - 0.5 * (ll + lr);
+        if (d >= 4.5) ridgeHits += 1;
+        if (l < minL) minL = l;
+        if (l > maxL) maxL = l;
+        sumL += l;
+        sumLeftL += ll;
+        sumRightL += lr;
+        sumChroma += pxChroma(x, y);
+        sumNbrChroma += 0.5 * (pxChroma(x - nbrOff, y) + pxChroma(x + nbrOff, y));
       }
-      if (x >= 2 && pxLum(x - 2, y) <= bgLum + 26) {
-        prevDarkHits += 1;
+
+      const meanL = sumL / ridgeRows;
+      const meanLeftL = sumLeftL / ridgeRows;
+      const meanRightL = sumRightL / ridgeRows;
+      const meanChroma = sumChroma / ridgeRows;
+      const meanNbrChroma = sumNbrChroma / ridgeRows;
+      const verticalSpan = maxL - minL;
+
+      if (
+        ridgeHits / ridgeRows >= 0.72 &&
+        verticalSpan <= 32 &&
+        meanL - meanLeftL >= 5.5 &&
+        meanL - meanRightL >= 5.5 &&
+        meanL <= 165 &&
+        Math.abs(meanChroma - meanNbrChroma) <= 22
+      ) {
+        matchedRidge = true;
+        break;
       }
     }
-    const meanL = lumSum / innerH;
-    // Vertical cell separator: tall neutral grey line preceded by dark interior space
-    if (
-      divHits / innerH >= 0.65 &&
-      meanL >= bgLum + 12 &&
-      meanL <= bgLum + 95 &&
-      prevDarkHits / innerH >= 0.55
-    ) {
+
+    if (matchedRidge) {
       dividerX = x;
       break;
     }
@@ -656,13 +689,18 @@ function refineHudBarCellRect(
   if (dividerX !== null) {
     cellRightX = Math.max(cellLeftX + 16, dividerX - 3);
   } else {
-    // Fallback when HUD theme has no visible divider: extend past default width + any visible right-aligned digits
+    // Fallback when HUD theme has no visible divider: stay within default width and stop before any next-cell icon/gap
     const defaultRight = Math.min(
       searchRightMax,
       Math.round(cellLeftX + anchor.w * opts.defaultWidthMult),
     );
     let rightmostDigitX = -1;
-    const digitScanEnd = Math.min(searchRightMax, Math.round(cellLeftX + anchor.w * (opts.defaultWidthMult + 1.4)));
+    let emptyColsAfterDigits = 0;
+    const maxGapCols = Math.max(9, Math.round(anchor.w * 0.58));
+    const digitScanEnd = Math.min(
+      searchRightMax,
+      Math.round(cellLeftX + anchor.w * (opts.defaultWidthMult + 1.0)),
+    );
     for (let x = cellLeftX; x <= digitScanEnd; x += 1) {
       let brightNeutral = 0;
       let colorful = 0;
@@ -670,18 +708,29 @@ function refineHudBarCellRect(
         const l = pxLum(x, y);
         const c = pxChroma(x, y);
         if (l >= bgLum + 48 && c <= 38) brightNeutral += 1;
-        else if (c >= 48 && l >= bgLum + 25) colorful += 1;
+        else if (c >= 42 && l >= bgLum + 25) colorful += 1;
       }
       // Stop if we hit a colorful icon of the next HUD cell
       if (x > searchRightMin && colorful >= Math.max(4, Math.floor(innerH * 0.3))) {
         if (rightmostDigitX >= 0) break;
       }
       if (brightNeutral >= 2) {
+        if (rightmostDigitX >= 0 && emptyColsAfterDigits >= maxGapCols && x > searchRightMin) {
+          // Wide empty gap after digits -> this is the next HUD cell (e.g. bag icon / 88/254), stop!
+          break;
+        }
         rightmostDigitX = x;
+        emptyColsAfterDigits = 0;
+      } else if (rightmostDigitX >= 0) {
+        emptyColsAfterDigits += 1;
       }
     }
-    const digitBound = rightmostDigitX >= 0 ? Math.min(searchRightMax, rightmostDigitX + 6) : defaultRight;
-    cellRightX = Math.max(cellLeftX + 16, Math.max(defaultRight, digitBound));
+    const digitBound =
+      rightmostDigitX >= 0 ? Math.min(searchRightMax, rightmostDigitX + 6) : defaultRight;
+    cellRightX =
+      rightmostDigitX >= 0 && emptyColsAfterDigits >= maxGapCols
+        ? Math.max(cellLeftX + 16, Math.min(defaultRight, digitBound))
+        : Math.max(cellLeftX + 16, Math.max(defaultRight, digitBound));
   }
 
   if (opts.hardMaxRightX !== undefined) {
@@ -778,6 +827,21 @@ const COINS_ICON_TEMPLATE: TemplateCropDef = {
   h: 17,
   preferredRegions: [{ x: 0.42, y: 0.88, w: 0.58, h: 0.12 }],
   minScore: 0.64,
+};
+
+/**
+ * Inventory Bag icon sitting immediately to the right of Adena on the L2 bottom status bar
+ * (used as a hard right boundary cap so Adena never leaks into inventory slots like "88/254").
+ */
+const INVENTORY_BAG_ICON_TEMPLATE: TemplateCropDef = {
+  id: 'inventory_bag',
+  src: '/assets/aistudio/hud_inventory_bag.png',
+  x: 0,
+  y: 0,
+  w: 20,
+  h: 18,
+  preferredRegions: [{ x: 0.60, y: 0.88, w: 0.40, h: 0.12 }],
+  minScore: 0.56,
 };
 
 /**
@@ -1246,11 +1310,12 @@ export async function autoDetectTrackerZones(
     })
     .filter((entry): entry is { item: CharacterConsumableEntry; matcher: ConsumableIconMatcher } => Boolean(entry));
 
-  const [levelRef, expRef, adenaRef, coinsRef, swordRef, ...cnsRefs] = await Promise.all([
+  const [levelRef, expRef, adenaRef, coinsRef, bagRef, swordRef, ...cnsRefs] = await Promise.all([
     loadRefImage(LEVEL_TEMPLATE.src),
     loadRefImage(EXP_LABEL_TEMPLATE.src),
     loadRefImage(ADENA_ICON_TEMPLATE.src),
     loadRefImage(COINS_ICON_TEMPLATE.src),
+    loadRefImage(INVENTORY_BAG_ICON_TEMPLATE.src),
     options.showSoulshots || options.showSpiritshots
       ? loadRefImage(SHOT_SWORD_ANCHOR_TEMPLATE.src)
       : Promise.resolve(null),
@@ -1363,12 +1428,49 @@ export async function autoDetectTrackerZones(
     if (m) {
       adenaMatch = m;
       if (m.score >= 0.74) detectedHudScale = m.scale;
-      // Detect exact vertical cell divider after Adena (before Inventory Bag) so even 12-digit Adena never clips
+
+      // Detect Inventory Bag icon right of Adena on the same bar to hard-cap Adena before "88/254"
+      let bagRightCap: number | undefined;
+      if (bagRef) {
+        const bagSearchX0 = Math.min(fw - 16, m.x + Math.round(m.w * 2.6));
+        const bagSearchX1 = Math.min(fw, m.x + Math.round(m.w * 8.2));
+        const bagSearchY0 = Math.max(0, m.y - Math.max(12, Math.round(m.h * 0.9)));
+        const bagSearchY1 = Math.min(fh, m.y + Math.max(24, Math.round(m.h * 1.9)));
+        if (bagSearchX1 - bagSearchX0 >= 16 && bagSearchY1 - bagSearchY0 >= 12) {
+          const bagRegion: NormalizedRect = {
+            x: bagSearchX0 / fw,
+            y: bagSearchY0 / fh,
+            w: (bagSearchX1 - bagSearchX0) / fw,
+            h: (bagSearchY1 - bagSearchY0) / fh,
+          };
+          const bagScales = Array.from(
+            new Set([
+              Number(m.scale.toFixed(2)),
+              Number((m.scale * 0.94).toFixed(2)),
+              Number((m.scale * 1.06).toFixed(2)),
+              ...getScales(),
+            ]),
+          ).filter((s) => s >= 0.45 && s <= 2.0);
+          const bagMatch = findTemplateInFrame(
+            frame,
+            bagRef,
+            { ...INVENTORY_BAG_ICON_TEMPLATE, preferredRegions: [bagRegion] },
+            bagScales,
+            true,
+          );
+          if (bagMatch && bagMatch.x > m.x + m.w * 2.4) {
+            bagRightCap = bagMatch.x - 2;
+          }
+        }
+      }
+
+      // Detect exact vertical cell divider after Adena (capped strictly before Inventory Bag)
       zones.adena = refineHudBarCellRect(frame, m, greenBarY, {
         iconGapRatio: 0.20,
-        minWidthMult: 3.2,
-        defaultWidthMult: 5.8,
-        maxWidthMult: 8.6,
+        minWidthMult: 2.8,
+        defaultWidthMult: 4.4,
+        maxWidthMult: 6.2,
+        hardMaxRightX: bagRightCap,
       });
       scores.adena = Number(m.score.toFixed(2));
       foundLabels.push('Адена');
