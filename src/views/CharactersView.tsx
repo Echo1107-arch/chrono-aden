@@ -20,8 +20,10 @@ import {
 } from 'lucide-react';
 import { CharacterEmblem } from '../components/CharacterEmblem';
 import {
+  type Adena24hStats,
   type AdenaFarmRateStats,
   type AdenaRateSample,
+  computeAdena24hStatsForCharacters,
   computeAdenaFarmRateForCharacters,
 } from '../lib/adenaFarmRate';
 import {
@@ -86,6 +88,8 @@ interface CharactersViewProps {
   boostThresholds: BoostThresholds;
   adenaRateSamples?: AdenaRateSample[];
   onResetAdenaRate?: () => void;
+  adena24hSamples?: AdenaRateSample[];
+  onResetAdena24h?: () => void;
   liveTrackedByCharId?: Map<string, string>;
   onAddCharacter: () => void;
   onEditCharacter: (character: Character) => void;
@@ -234,6 +238,8 @@ export function CharactersView({
   boostThresholds,
   adenaRateSamples = [],
   onResetAdenaRate,
+  adena24hSamples = [],
+  onResetAdena24h,
   liveTrackedByCharId,
   onAddCharacter,
   onEditCharacter,
@@ -297,6 +303,10 @@ export function CharactersView({
   // Anchor rate computation strictly to the latest 15s sample timestamp so numbers refresh once per 15s
   const sampleAnchorMs =
     adenaRateSamples.length > 0 ? adenaRateSamples[adenaRateSamples.length - 1].tsMs : 0;
+  const ledger24hAnchorMs =
+    adena24hSamples.length > 0
+      ? Math.max(sampleAnchorMs, adena24hSamples[adena24hSamples.length - 1].tsMs)
+      : sampleAnchorMs;
 
   const allTotals = useMemo(() => {
     let adena = 0;
@@ -307,13 +317,19 @@ export function CharactersView({
       coins += ch.tracker?.coins ?? 0;
       if (liveTrackedByCharId?.has(ch.id)) trackedCount += 1;
     }
+    const allIds = characters.map((c) => c.id);
     const rateStats = computeAdenaFarmRateForCharacters(
       adenaRateSamples,
-      characters.map((c) => c.id),
+      allIds,
       sampleAnchorMs || Date.now(),
     );
-    return { adena, coins, trackedCount, rateStats };
-  }, [characters, adenaRateSamples, sampleAnchorMs, liveTrackedByCharId]);
+    const stats24h = computeAdena24hStatsForCharacters(
+      adena24hSamples,
+      allIds,
+      ledger24hAnchorMs || Date.now(),
+    );
+    return { adena, coins, trackedCount, rateStats, stats24h };
+  }, [characters, adenaRateSamples, adena24hSamples, sampleAnchorMs, ledger24hAnchorMs, liveTrackedByCharId]);
 
   const selectedFarmStats: AdenaFarmRateStats = useMemo(() => {
     return computeAdenaFarmRateForCharacters(
@@ -322,6 +338,14 @@ export function CharactersView({
       sampleAnchorMs || Date.now(),
     );
   }, [adenaRateSamples, displayedCharacters, sampleAnchorMs]);
+
+  const selected24hStats: Adena24hStats = useMemo(() => {
+    return computeAdena24hStatsForCharacters(
+      adena24hSamples,
+      displayedCharacters.map((c) => c.id),
+      ledger24hAnchorMs || Date.now(),
+    );
+  }, [adena24hSamples, displayedCharacters, ledger24hAnchorMs]);
 
   const selectedTotals = useMemo(() => {
     let adena = 0;
@@ -357,9 +381,14 @@ export function CharactersView({
         memberIds,
         sampleAnchorMs || Date.now(),
       );
-      return { group: g, memberCount, trackedCount, adena, coins, rateStats };
+      const stats24h = computeAdena24hStatsForCharacters(
+        adena24hSamples,
+        memberIds,
+        ledger24hAnchorMs || Date.now(),
+      );
+      return { group: g, memberCount, trackedCount, adena, coins, rateStats, stats24h };
     });
-  }, [characters, groups, adenaRateSamples, sampleAnchorMs, liveTrackedByCharId]);
+  }, [characters, groups, adenaRateSamples, adena24hSamples, sampleAnchorMs, ledger24hAnchorMs, liveTrackedByCharId]);
 
   const renderTrackingDot = (charId: string) => {
     const sourcePc = liveTrackedByCharId?.get(charId);
@@ -409,6 +438,44 @@ export function CharactersView({
     }
     if (stats.filteredSpikesCount > 0) {
       parts.push(`исключено резких приходов: ${stats.filteredSpikesCount}`);
+    }
+    return parts.join(' · ');
+  };
+
+  const formatSignedCompact = (value: number): string => {
+    if (value === 0) return '0';
+    return value > 0
+      ? `+${formatCompactNumber(value)}`
+      : `−${formatCompactNumber(Math.abs(value))}`;
+  };
+
+  const format24hDuration = (minutes: number): string => {
+    if (minutes <= 0) return 'только начат';
+    if (minutes < 60) return `${minutes} мин`;
+    const h = Math.floor(minutes / 60);
+    const m = minutes % 60;
+    return m > 0 ? `${h}ч ${m}м` : `${h}ч`;
+  };
+
+  const format24hCompact = (stats: Adena24hStats): string => {
+    if (stats.netDelta === null) return '—';
+    return formatSignedCompact(stats.netDelta);
+  };
+
+  const format24hTooltip = (stats: Adena24hStats): string => {
+    if (stats.netDelta === null) {
+      return 'Нет данных об адене для расчёта статистики за 24 часа.';
+    }
+    const sign = stats.netDelta > 0 ? '+' : stats.netDelta < 0 ? '−' : '';
+    const parts: string[] = [
+      `Итог за 24ч (${format24hDuration(stats.windowMinutes)}): ${sign}${formatFullNumber(Math.abs(stats.netDelta))} адены`,
+    ];
+    if (stats.grossIncome > 0 || stats.grossExpenses > 0) {
+      parts.push(`доход +${formatFullNumber(stats.grossIncome)}`);
+      parts.push(`траты −${formatFullNumber(stats.grossExpenses)}`);
+    }
+    if (stats.filteredTransfersCount > 0) {
+      parts.push(`пересылок исключено: ${stats.filteredTransfersCount}`);
     }
     return parts.join(' · ');
   };
@@ -545,6 +612,45 @@ export function CharactersView({
               </div>
             </div>
 
+            <div
+              className="flex flex-col pl-4 border-l border-[#232C3A] min-w-0"
+              title={format24hTooltip(selected24hStats)}
+            >
+              <div className="text-[11px] text-[#8C98AB] flex items-center gap-1.5 flex-wrap">
+                <span>Адена за 24ч</span>
+                {selected24hStats.windowMinutes > 0 && (
+                  <span className="text-[10px] font-mono text-[#6F7E94]">
+                    ({format24hDuration(selected24hStats.windowMinutes)})
+                  </span>
+                )}
+              </div>
+              <div className="flex items-baseline gap-2 flex-wrap">
+                <span
+                  className={`text-lg font-mono font-semibold tabular-nums ${
+                    selected24hStats.netDelta === null || selected24hStats.netDelta === 0
+                      ? 'text-[#CBD5E1]'
+                      : selected24hStats.netDelta > 0
+                        ? 'text-[#E6B862]'
+                        : 'text-[#F87171]'
+                  }`}
+                >
+                  {format24hCompact(selected24hStats)}
+                </span>
+                {selected24hStats.grossExpenses > 0 && (
+                  <span className="text-[11px] font-mono tabular-nums text-[#8C98AB]">
+                    <span className="text-[#34D399]">+{formatCompactNumber(selected24hStats.grossIncome)}</span>
+                    {' / '}
+                    <span className="text-[#F87171]">−{formatCompactNumber(selected24hStats.grossExpenses)}</span>
+                  </span>
+                )}
+                {selected24hStats.filteredTransfersCount > 0 && (
+                  <span className="text-[10px] text-[#7E8B9E]">
+                    пересылок: {selected24hStats.filteredTransfersCount}
+                  </span>
+                )}
+              </div>
+            </div>
+
             {selectedGroups.length > 1 && (
               <div className="flex items-center gap-3 text-xs font-mono tabular-nums pl-3 border-l border-[#232C3A]">
                 <div title={formatFullNumber(selectedTotals.adena)}>
@@ -605,10 +711,21 @@ export function CharactersView({
                 type="button"
                 onClick={onResetAdenaRate}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#CBD5E1] hover:text-[#F1F5F9] rounded transition-colors"
-                title="Начать новый замер фарма адены в час с текущего момента"
+                title="Начать новый замер фарма адены в час с текущего момента (статистика за 24ч не сбрасывается)"
               >
                 <RotateCcw className="w-3 h-3" />
                 <span>Сбросить замер</span>
+              </button>
+            )}
+            {onResetAdena24h && (
+              <button
+                type="button"
+                onClick={onResetAdena24h}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-[#1A212C] hover:bg-[#2A2018] border border-[#3A2E20] text-[#E6B862] hover:text-[#F3CA7A] rounded transition-colors"
+                title="Сбросить накопленную статистику по адене за 24ч (замер фарма в час не затрагивается)"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Сбросить 24ч</span>
               </button>
             )}
           </div>
@@ -672,7 +789,7 @@ export function CharactersView({
                   <span>/{characters.length} перс.</span>
                 </span>
               </div>
-              <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-[#1E2633] text-[11px] font-mono tabular-nums">
+              <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-1.5 border-t border-[#1E2633] text-[11px] font-mono tabular-nums">
                 <div className="min-w-0" title={formatFullNumber(allTotals.adena)}>
                   <div className="text-[10px] font-sans text-[#6F7E94]">Адена</div>
                   <div className="text-[#E6B862] font-semibold truncate">
@@ -701,10 +818,24 @@ export function CharactersView({
                     {formatRateCompact(allTotals.rateStats)}
                   </div>
                 </div>
+                <div className="min-w-0" title={format24hTooltip(allTotals.stats24h)}>
+                  <div className="text-[10px] font-sans text-[#6F7E94] truncate">За 24ч</div>
+                  <div
+                    className={`font-semibold truncate ${
+                      allTotals.stats24h.netDelta === null || allTotals.stats24h.netDelta === 0
+                        ? 'text-[#8C98AB]'
+                        : allTotals.stats24h.netDelta > 0
+                          ? 'text-[#E6B862]'
+                          : 'text-[#F87171]'
+                    }`}
+                  >
+                    {format24hCompact(allTotals.stats24h)}
+                  </div>
+                </div>
               </div>
             </button>
 
-            {groupSummaries.map(({ group, memberCount, trackedCount, adena, coins, rateStats }) => {
+            {groupSummaries.map(({ group, memberCount, trackedCount, adena, coins, rateStats, stats24h }) => {
               const isSelected = selectedGroupIdSet.has(group.id);
               return (
                 <div
@@ -789,7 +920,7 @@ export function CharactersView({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-[#1E2633] text-[11px] font-mono tabular-nums">
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-1.5 border-t border-[#1E2633] text-[11px] font-mono tabular-nums">
                     <div className="min-w-0" title={formatFullNumber(adena)}>
                       <div className="text-[10px] font-sans text-[#6F7E94]">Адена</div>
                       <div className="text-[#E6B862] font-semibold truncate">
@@ -818,6 +949,20 @@ export function CharactersView({
                         }`}
                       >
                         {formatRateCompact(rateStats)}
+                      </div>
+                    </div>
+                    <div className="min-w-0" title={format24hTooltip(stats24h)}>
+                      <div className="text-[10px] font-sans text-[#6F7E94] truncate">За 24ч</div>
+                      <div
+                        className={`font-semibold truncate ${
+                          stats24h.netDelta === null || stats24h.netDelta === 0
+                            ? 'text-[#8C98AB]'
+                            : stats24h.netDelta > 0
+                              ? 'text-[#E6B862]'
+                              : 'text-[#F87171]'
+                        }`}
+                      >
+                        {format24hCompact(stats24h)}
                       </div>
                     </div>
                   </div>

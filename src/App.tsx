@@ -104,8 +104,11 @@ import { DEFAULT_KING_RUNE_BONUS } from './constants';
 import {
   ADENA_RATE_SAMPLE_INTERVAL_MS,
   type AdenaRateSample,
+  loadAdena24hSamples,
   loadAdenaRateSamples,
+  recordAdena24hSample,
   recordAdenaRateSample,
+  resetAdena24hSamples,
   resetAdenaRateSamples,
 } from './lib/adenaFarmRate';
 import {
@@ -1116,23 +1119,33 @@ export default function App() {
   const activeTimers = data.timers.filter((t) => t.serverId === activeServer.id);
   const activeAlertLogs = data.alertLogs.filter((l) => l.serverId === activeServer.id);
 
-  // Rolling 15-second Adena/hour sampler across all characters on the active server
+  // Rolling 15-second Adena/hour sampler + independent 24-hour Adena ledger across all characters on the active server
   const [adenaRateSamples, setAdenaRateSamples] = useState<AdenaRateSample[]>(() =>
     loadAdenaRateSamples(activeServer.id),
+  );
+  const [adena24hSamples, setAdena24hSamples] = useState<AdenaRateSample[]>(() =>
+    loadAdena24hSamples(activeServer.id),
   );
 
   useEffect(() => {
     const serverId = activeServer.id;
-    const captureNow = (prev?: AdenaRateSample[]) => {
+    const captureRateNow = (prev?: AdenaRateSample[]) => {
       const serverChars = dataRef.current.characters.filter((c) => c.serverId === serverId);
       return recordAdenaRateSample(serverId, serverChars, Date.now(), prev);
     };
+    const capture24hNow = (prev?: AdenaRateSample[]) => {
+      const serverChars = dataRef.current.characters.filter((c) => c.serverId === serverId);
+      return recordAdena24hSample(serverId, serverChars, Date.now(), prev);
+    };
 
-    const initial = loadAdenaRateSamples(serverId);
-    setAdenaRateSamples(captureNow(initial));
+    const initialRate = loadAdenaRateSamples(serverId);
+    setAdenaRateSamples(captureRateNow(initialRate));
+    const initial24h = loadAdena24hSamples(serverId);
+    setAdena24hSamples(capture24hNow(initial24h));
 
     const timer = window.setInterval(() => {
-      setAdenaRateSamples((prev) => captureNow(prev));
+      setAdenaRateSamples((prev) => captureRateNow(prev));
+      setAdena24hSamples((prev) => capture24hNow(prev));
     }, ADENA_RATE_SAMPLE_INTERVAL_MS);
 
     return () => window.clearInterval(timer);
@@ -1159,6 +1172,12 @@ export default function App() {
     const serverId = dataRef.current.activeServerId;
     const serverChars = dataRef.current.characters.filter((c) => c.serverId === serverId);
     setAdenaRateSamples(resetAdenaRateSamples(serverId, serverChars, Date.now()));
+  }, []);
+
+  const handleResetAdena24h = useCallback(() => {
+    const serverId = dataRef.current.activeServerId;
+    const serverChars = dataRef.current.characters.filter((c) => c.serverId === serverId);
+    setAdena24hSamples(resetAdena24hSamples(serverId, serverChars, Date.now()));
   }, []);
   const activeHiddenSet = new Set(activeServer.hiddenTemplateIds ?? []);
   const activeTemplates = data.templates
@@ -2910,6 +2929,8 @@ export default function App() {
               boostThresholds={boostThresholds}
               adenaRateSamples={adenaRateSamples}
               onResetAdenaRate={handleResetAdenaRate}
+              adena24hSamples={adena24hSamples}
+              onResetAdena24h={handleResetAdena24h}
               liveTrackedByCharId={liveTrackedByCharId}
               onAddCharacter={() => {
                 setEditingCharacter(null);

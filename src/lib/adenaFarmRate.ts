@@ -26,11 +26,35 @@ export interface AdenaFarmRateStats {
   lastSampleAtMs: number | null;
 }
 
+export interface Adena24hStats {
+  /** Net Adena balance delta over the 24h window (income - expenses, excluding paired server transfers), or null if untracked */
+  netDelta: number | null;
+  /** Gross positive Adena gained (excluding paired server transfers) */
+  grossIncome: number;
+  /** Gross Adena spent (excluding paired server transfers) */
+  grossExpenses: number;
+  /** Number of paired inter-character transfers on the server neutralized */
+  filteredTransfersCount: number;
+  /** Observed window duration in minutes */
+  windowMinutes: number;
+  /** Earliest baseline timestamp in the 24h window */
+  startedAtMs: number | null;
+  /** Latest recorded 24h sample timestamp */
+  lastSampleAtMs: number | null;
+}
+
 const STORAGE_KEY_PREFIX = 'aden_adena_rate_samples_v1:';
+const STORAGE_KEY_24H_PREFIX = 'aden_adena_24h_samples_v1:';
 export const ADENA_RATE_SAMPLE_INTERVAL_MS = 15_000;
 const MAX_WINDOW_MS = 60 * 60 * 1000; // 60-minute rolling window
 const MAX_SAMPLES = 260;
 const MIN_ELAPSED_MS = 14_000;
+
+const MAX_24H_WINDOW_MS = 24 * 60 * 60 * 1000; // 24-hour rolling ledger
+const MAX_24H_SAMPLES = 1500;
+const ADENA_24H_BUCKET_MS = 60_000;
+const ADENA_24H_HEARTBEAT_MS = 15 * 60 * 1000;
+const TRANSFER_24H_TIME_WINDOW_MS = 5 * 60 * 1000; // ±5 min for mail/trade pickup across windows
 
 // Thresholds for transfer, expense, and windfall filtering
 const TRANSFER_MIN_AMOUNT = 50_000;
@@ -361,6 +385,301 @@ export function computeAdenaFarmRateForCharacters(
     filteredTransfersCount,
     filteredExpensesCount,
     filteredSpikesCount,
+    lastSampleAtMs,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Independent 24-hour Adena Ledger (includes real expenses, neutralizes
+// inter-character transfers across the server, has its own reset lifecycle)
+// ---------------------------------------------------------------------------
+
+function get24hStorageKey(serverId: string): string {
+  return `${STORAGE_KEY_24H_PREFIX}${serverId}`;
+}
+
+function prune24hSamples(samples: AdenaRateSample[], nowMs: number): AdenaRateSample[] {
+  const cutoff = nowMs - (MAX_24H_WINDOW_MS + 60_000);
+  const valid = samples
+    .filter(
+      (s) =>
+        s &&
+        typeof s.tsMs === 'number' &&
+        Number.isFinite(s.tsMs) &&
+        s.tsMs >= cutoff &&
+        s.tsMs <= nowMs + 60_000 &&
+        s.byCharId &&
+        typeof s.byCharId === 'object',
+    )
+    .sort((a, b) => a.tsMs - b.tsMs);
+  return valid.length > MAX_24H_SAMPLES ? valid.slice(valid.length - MAX_24H_SAMPLES) : valid;
+}
+
+export function loadAdena24hSamples(serverId: string, nowMs = Date.now()): AdenaRateSample[] {
+  if (typeof window === 'undefined' || !serverId) return [];
+  try {
+    const raw = window.localStorage.getItem(get24hStorageKey(serverId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return prune24hSamples(parsed as AdenaRateSample[], nowMs);
+  } catch {
+    return [];
+  }
+}
+
+function saveAdena24hSamples(serverId: string, samples: AdenaRateSample[]): void {
+  if (typeof window === 'undefined' || !serverId) return;
+  try {
+    window.localStorage.setItem(get24hStorageKey(serverId), JSON.stringify(samples));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function hasBalanceChange(
+  prev: Record<string, number>,
+  next: Record<string, number>,
+): boolean {
+  const nextKeys = Object.keys(next);
+  if (nextKeys.length !== Object.keys(prev).length) return true;
+  for (const key of nextKeys) {
+    if (prev[key] !== next[key]) return true;
+  }
+  return false;
+}
+
+/**
+ * Records a point into the independent 24-hour Adena ledger.
+ * Coalesces rapid changes within the same 60-second bucket (after the initial baseline) and
+ * skips idle ticks so localStorage stays compact while preserving full ±5 min transfer resolution.
+ */
+export function recordAdena24hSample(
+  serverId: string,
+  characters: Character[],
+  nowMs = Date.now(),
+  existing?: AdenaRateSample[],
+): AdenaRateSample[] {
+  if (!serverId) return [];
+  const base = prune24hSamples(existing ?? loadAdena24hSamples(serverId, nowMs), nowMs);
+  const byCharId = buildSnapshotMap(characters);
+  if (Object.keys(byCharId).length === 0) return base;
+
+  if (base.length === 0) {
+    const next = [{ tsMs: nowMs, byCharId }];
+    saveAdena24hSamples(serverId, next);
+    return next;
+  }
+
+  const last = base[base.length - 1];
+  const changed = hasBalanceChange(last.byCharId, byCharId);
+  const elapsed = nowMs - last.tsMs;
+
+  if (!changed && elapsed < ADENA_24H_HEARTBEAT_MS) {
+    return base;
+  }
+
+  let next: AdenaRateSample[];
+  if (changed && base.length >= 2 && elapsed < ADENA_24H_BUCKET_MS) {
+    // Coalesce changes within the same 60s bucket without overwriting the initial baseline
+    next = [...base.slice(0, base.length - 1), { tsMs: nowMs, byCharId }];
+  } else {
+    next = prune24hSamples([...base, { tsMs: nowMs, byCharId }], nowMs);
+  }
+
+  saveAdena24hSamples(serverId, next);
+  return next;
+}
+
+/** Resets ONLY the 24-hour Adena ledger baseline to current character balances right now. */
+export function resetAdena24hSamples(
+  serverId: string,
+  characters: Character[],
+  nowMs = Date.now(),
+): AdenaRateSample[] {
+  if (!serverId) return [];
+  const byCharId = buildSnapshotMap(characters);
+  const next: AdenaRateSample[] = Object.keys(byCharId).length > 0 ? [{ tsMs: nowMs, byCharId }] : [];
+  saveAdena24hSamples(serverId, next);
+  return next;
+}
+
+/**
+ * Computes 24-hour Adena statistics for a set of characters (group, multi-group, or all):
+ * - INCLUDES real expenses (spends) and real income (farm/drops/sales),
+ * - NEUTRALIZES paired inter-character transfers across ALL characters on the server (±5 min)
+ *   so transfers within a group or between characters on the server are never double-counted or counted as expenses.
+ */
+export function computeAdena24hStatsForCharacters(
+  allServer24hSamples: AdenaRateSample[],
+  targetCharIds: Iterable<string>,
+  nowMs = Date.now(),
+): Adena24hStats {
+  const targetSet = new Set(targetCharIds);
+  const samples = prune24hSamples(allServer24hSamples, nowMs).filter(
+    (s) => nowMs - s.tsMs <= MAX_24H_WINDOW_MS + 60_000,
+  );
+  const startedAtMs = samples.length > 0 ? samples[0].tsMs : null;
+  const lastSampleAtMs = samples.length > 0 ? samples[samples.length - 1].tsMs : null;
+
+  if (samples.length === 0 || targetSet.size === 0) {
+    return {
+      netDelta: null,
+      grossIncome: 0,
+      grossExpenses: 0,
+      filteredTransfersCount: 0,
+      windowMinutes: 0,
+      startedAtMs,
+      lastSampleAtMs,
+    };
+  }
+
+  let hasTargetBaseline = false;
+  for (const s of samples) {
+    for (const id of targetSet) {
+      if (typeof s.byCharId[id] === 'number') {
+        hasTargetBaseline = true;
+        break;
+      }
+    }
+    if (hasTargetBaseline) break;
+  }
+
+  if (!hasTargetBaseline) {
+    return {
+      netDelta: null,
+      grossIncome: 0,
+      grossExpenses: 0,
+      filteredTransfersCount: 0,
+      windowMinutes: 0,
+      startedAtMs,
+      lastSampleAtMs,
+    };
+  }
+
+  if (samples.length < 2) {
+    return {
+      netDelta: 0,
+      grossIncome: 0,
+      grossExpenses: 0,
+      filteredTransfersCount: 0,
+      windowMinutes: 0,
+      startedAtMs,
+      lastSampleAtMs,
+    };
+  }
+
+  // 1. Collect all step-to-step deltas across ALL characters on the server
+  const allSteps: StepDelta[] = [];
+  const lastSeenByChar = new Map<string, { tsMs: number; val: number }>();
+  const charTimeBounds = new Map<string, { firstTs: number; lastTs: number }>();
+
+  for (let i = 0; i < samples.length; i += 1) {
+    const cur = samples[i];
+    for (const [charId, val] of Object.entries(cur.byCharId)) {
+      const bounds = charTimeBounds.get(charId);
+      if (!bounds) {
+        charTimeBounds.set(charId, { firstTs: cur.tsMs, lastTs: cur.tsMs });
+      } else {
+        bounds.lastTs = cur.tsMs;
+      }
+
+      const prev = lastSeenByChar.get(charId);
+      if (prev) {
+        const dtMs = cur.tsMs - prev.tsMs;
+        if (dtMs >= 1_000 && dtMs <= MAX_24H_WINDOW_MS) {
+          allSteps.push({
+            stepIdx: i,
+            tsMs: cur.tsMs,
+            charId,
+            dtMs,
+            delta: val - prev.val,
+          });
+        }
+      }
+      lastSeenByChar.set(charId, { tsMs: cur.tsMs, val });
+    }
+  }
+
+  // 2. Neutralize paired inter-character transfers across the entire server (±5 min)
+  let filteredTransfersCount = 0;
+  const negIndices: number[] = [];
+  for (let i = 0; i < allSteps.length; i += 1) {
+    if (allSteps[i].delta <= -TRANSFER_MIN_AMOUNT) {
+      negIndices.push(i);
+    }
+  }
+  negIndices.sort((a, b) => allSteps[a].delta - allSteps[b].delta);
+
+  for (const negIdx of negIndices) {
+    const neg = allSteps[negIdx];
+    const absNeg = Math.abs(neg.delta);
+    if (absNeg < TRANSFER_MIN_AMOUNT) continue;
+
+    let bestPosIdx = -1;
+    let bestScore = -1;
+
+    for (let j = 0; j < allSteps.length; j += 1) {
+      const pos = allSteps[j];
+      if (pos.charId === neg.charId) continue;
+      if (pos.delta < TRANSFER_MIN_AMOUNT) continue;
+      const timeDistMs = Math.abs(pos.tsMs - neg.tsMs);
+      if (timeDistMs > TRANSFER_24H_TIME_WINDOW_MS) continue;
+
+      const lo = Math.min(absNeg, pos.delta);
+      const hi = Math.max(absNeg, pos.delta);
+      const ratio = lo / hi;
+      if (ratio < TRANSFER_RATIO_MIN) continue;
+
+      const score = ratio - (timeDistMs / 60_000) * 0.02;
+      if (score > bestScore) {
+        bestScore = score;
+        bestPosIdx = j;
+      }
+    }
+
+    if (bestPosIdx >= 0) {
+      const pos = allSteps[bestPosIdx];
+      const transferAmt = Math.min(Math.abs(neg.delta), pos.delta);
+      neg.delta += transferAmt;
+      pos.delta -= transferAmt;
+      if (targetSet.has(neg.charId) || targetSet.has(pos.charId)) {
+        filteredTransfersCount += 1;
+      }
+    }
+  }
+
+  // 3. Sum all remaining income AND expenses for target characters
+  let grossIncome = 0;
+  let grossExpenses = 0;
+  let maxObservedMs = 0;
+
+  for (const charId of targetSet) {
+    const bounds = charTimeBounds.get(charId);
+    if (bounds) {
+      const span = bounds.lastTs - bounds.firstTs;
+      if (span > maxObservedMs) maxObservedMs = span;
+    }
+  }
+
+  for (const st of allSteps) {
+    if (!targetSet.has(st.charId)) continue;
+    if (st.delta > 0) {
+      grossIncome += st.delta;
+    } else if (st.delta < 0) {
+      grossExpenses += Math.abs(st.delta);
+    }
+  }
+
+  const netDelta = Math.round(grossIncome - grossExpenses);
+
+  return {
+    netDelta,
+    grossIncome: Math.round(grossIncome),
+    grossExpenses: Math.round(grossExpenses),
+    filteredTransfersCount,
+    windowMinutes: maxObservedMs > 0 ? Math.max(1, Math.round(maxObservedMs / 60_000)) : 0,
+    startedAtMs,
     lastSampleAtMs,
   };
 }

@@ -520,8 +520,11 @@ function preprocessHudCurrencyZone(
 
 /**
  * Dedicated preprocessor for the L2 character level badge (warm gold/cream digits inside a dark blue
- * square frame with ornate gold corner brackets). Masks out the 4 outer corner triangles so gold frame
- * brackets never bleed into Tesseract as phantom "1" or "7" digits.
+ * square frame with ornate gold corner brackets).
+ * - Boosts warm gold/cream digit strokes (R >= B) while suppressing the cool blue shield background (B > R).
+ * - Normalizes against inner-core percentiles (p25..p98) so muted gold digits (~130-155 lum) and scaled
+ *   windows never lose thin strokes (e.g. the left curve of "9" turning into "3").
+ * - Removes any border-touching gold frame components via BFS without ever clipping inner digit corners.
  */
 function preprocessLevelZone(
   source: CanvasImageSource,
@@ -534,11 +537,11 @@ function preprocessLevelZone(
   const srcW = Math.max(6, Math.min(naturalW - srcX, Math.round(rect.w * naturalW)));
   const srcH = Math.max(6, Math.min(naturalH - srcY, Math.round(rect.h * naturalH)));
 
-  const targetH = Math.max(64, Math.min(96, srcH * 4.5));
-  const scale = Math.max(2.5, Math.min(6, targetH / srcH));
+  const targetH = Math.max(68, Math.min(96, srcH * 5));
+  const scale = Math.max(3, Math.min(6, targetH / srcH));
   const dstW = Math.max(36, Math.min(320, Math.round(srcW * scale)));
   const dstH = Math.max(36, Math.min(200, Math.round(srcH * scale)));
-  const pad = 18;
+  const pad = 20;
 
   const canvas = document.createElement('canvas');
   canvas.width = dstW + pad * 2;
@@ -555,39 +558,122 @@ function preprocessLevelZone(
 
     const imageData = ctx.getImageData(pad, pad, dstW, dstH);
     const data = imageData.data;
-    const medianBg = estimateMedianLuminance(data);
-
-    const lowT = Math.min(135, medianBg + 34);
-    const highT = Math.min(215, Math.max(lowT + 38, medianBg + 95));
-    const span = Math.max(1, highT - lowT);
+    const totalPx = dstW * dstH;
+    const scores = new Float32Array(totalPx);
+    const coreScores: number[] = [];
 
     for (let y = 0; y < dstH; y += 1) {
       const ny = (y + 0.5) / dstH;
+      const inCoreY = ny >= 0.16 && ny <= 0.84;
       for (let x = 0; x < dstW; x += 1) {
         const nx = (x + 0.5) / dstW;
-        const i = (y * dstW + x) * 4;
-        // Mask out extreme corner triangles where ornate gold frame brackets can protrude
-        const dxEdge = Math.min(nx, 1 - nx);
-        const dyEdge = Math.min(ny, 1 - ny);
-        if (dxEdge + dyEdge < 0.16) {
-          data[i] = 255;
-          data[i + 1] = 255;
-          data[i + 2] = 255;
-          data[i + 3] = 255;
-          continue;
-        }
+        const pIdx = y * dstW + x;
+        const i = pIdx * 4;
         const r = data[i];
         const g = data[i + 1];
         const b = data[i + 2];
-        // Level digits are warm beige/gold or white (r & g significantly brighter than dark blue bg)
-        const warmLum = 0.45 * r + 0.45 * g + 0.10 * b;
-        const t = (warmLum - lowT) / span;
-        const val = t <= 0 ? 255 : t >= 1 ? 0 : Math.round((1 - t) * 255);
-        data[i] = val;
-        data[i + 1] = val;
-        data[i + 2] = val;
-        data[i + 3] = 255;
+        // Digits are warm gold/cream/white (R >= B); shield background is cool blue-grey (B > R)
+        const warmth = r > b ? r - b : 0;
+        let s = 0.55 * r + 0.35 * g + 0.10 * b + 0.70 * warmth;
+        if (b > r + 5) s *= 0.45;
+        scores[pIdx] = s;
+        if (inCoreY && nx >= 0.14 && nx <= 0.86) {
+          coreScores.push(s);
+        }
       }
+    }
+
+    if (coreScores.length === 0) return '';
+    coreScores.sort((a, b) => a - b);
+    const p25 = coreScores[Math.floor(coreScores.length * 0.25)];
+    const p98 = coreScores[Math.floor(coreScores.length * 0.98)];
+    const range = p98 - p25;
+    if (range < 10) return '';
+
+    const lowT = p25 + range * 0.40;
+    const highT = p25 + range * 0.78;
+    const span = Math.max(12, highT - lowT);
+
+    // Strip any bright gold frame pixels touching the outer perimeter that do not enter the digit core
+    const visited = new Uint8Array(totalPx);
+    const queue = new Int32Array(totalPx);
+    const comp = new Int32Array(totalPx);
+    const coreX0 = Math.floor(dstW * 0.22);
+    const coreX1 = Math.ceil(dstW * 0.78) - 1;
+    const coreY0 = Math.floor(dstH * 0.22);
+    const coreY1 = Math.ceil(dstH * 0.78) - 1;
+
+    const tryStripBorderSeed = (startIdx: number) => {
+      if (visited[startIdx] || scores[startIdx] < lowT) return;
+      let qHead = 0;
+      let qTail = 0;
+      let compLen = 0;
+      let hitsCore = false;
+      visited[startIdx] = 1;
+      queue[qTail++] = startIdx;
+
+      while (qHead < qTail) {
+        const cur = queue[qHead++];
+        comp[compLen++] = cur;
+        const cx = cur % dstW;
+        const cy = (cur - cx) / dstW;
+        if (cx >= coreX0 && cx <= coreX1 && cy >= coreY0 && cy <= coreY1) {
+          hitsCore = true;
+        }
+        if (cx > 0) {
+          const ni = cur - 1;
+          if (!visited[ni] && scores[ni] >= lowT) {
+            visited[ni] = 1;
+            queue[qTail++] = ni;
+          }
+        }
+        if (cx + 1 < dstW) {
+          const ni = cur + 1;
+          if (!visited[ni] && scores[ni] >= lowT) {
+            visited[ni] = 1;
+            queue[qTail++] = ni;
+          }
+        }
+        if (cy > 0) {
+          const ni = cur - dstW;
+          if (!visited[ni] && scores[ni] >= lowT) {
+            visited[ni] = 1;
+            queue[qTail++] = ni;
+          }
+        }
+        if (cy + 1 < dstH) {
+          const ni = cur + dstW;
+          if (!visited[ni] && scores[ni] >= lowT) {
+            visited[ni] = 1;
+            queue[qTail++] = ni;
+          }
+        }
+      }
+
+      if (!hitsCore) {
+        for (let k = 0; k < compLen; k += 1) {
+          scores[comp[k]] = 0;
+        }
+      }
+    };
+
+    for (let x = 0; x < dstW; x += 1) {
+      tryStripBorderSeed(x);
+      tryStripBorderSeed((dstH - 1) * dstW + x);
+    }
+    for (let y = 1; y < dstH - 1; y += 1) {
+      tryStripBorderSeed(y * dstW);
+      tryStripBorderSeed(y * dstW + (dstW - 1));
+    }
+
+    for (let pIdx = 0; pIdx < totalPx; pIdx += 1) {
+      const i = pIdx * 4;
+      const t = (scores[pIdx] - lowT) / span;
+      const val = t <= 0 ? 255 : t >= 1 ? 0 : Math.round((1 - t) * 255);
+      data[i] = val;
+      data[i + 1] = val;
+      data[i + 2] = val;
+      data[i + 3] = 255;
     }
 
     ctx.putImageData(imageData, pad, pad);

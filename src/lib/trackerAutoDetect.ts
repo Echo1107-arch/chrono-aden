@@ -1388,11 +1388,12 @@ export async function autoDetectTrackerZones(
     }
     if (m) {
       if (detectedHudScale === null && m.score >= 0.74) detectedHudScale = m.scale;
-      // Crop inner digit area cleanly inside the ornate gold corner brackets
+      // Crop full inner dark shield area (gives breathing room for 2-3 digit levels & small windows;
+      // preprocessLevelZone's border BFS cleanly strips any gold corner brackets on the perimeter)
       zones.level = clampRect(
-        m.x + m.w * 0.18,
+        m.x + m.w * 0.16,
         m.y + m.h * 0.20,
-        m.w * 0.64,
+        m.w * 0.68,
         m.h * 0.60,
         fw,
         fh,
