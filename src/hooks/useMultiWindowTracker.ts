@@ -392,11 +392,24 @@ export function useMultiWindowTracker(
       if (
         existing &&
         existing.sourceId === sourceId &&
-        existing.stream.getVideoTracks().some((t) => t.readyState === 'live') &&
-        existing.video.videoWidth >= 20 &&
-        existing.video.readyState >= 2
+        existing.stream.getVideoTracks().some((t) => t.readyState === 'live')
       ) {
-        return existing.video;
+        if (existing.video.videoWidth >= 20 && existing.video.readyState >= 2) {
+          return existing.video;
+        }
+        // Keep the live WGC stream attached without tearing down & re-hooking DX9
+        const waitDeadline = Date.now() + 1200;
+        while (
+          (existing.video.videoWidth < 20 || existing.video.readyState < 2) &&
+          existing.stream.getVideoTracks().some((t) => t.readyState === 'live') &&
+          Date.now() < waitDeadline
+        ) {
+          await new Promise((resolve) => window.setTimeout(resolve, 150));
+        }
+        if (existing.video.videoWidth >= 20 && existing.video.readyState >= 2) {
+          return existing.video;
+        }
+        return null;
       }
 
       if (existing) {
@@ -440,47 +453,52 @@ export function useMultiWindowTracker(
         video.playsInline = true;
         video.srcObject = stream;
 
-        await new Promise<void>((resolve, reject) => {
-          const timeoutId = window.setTimeout(() => reject(new Error('metadata timeout')), 6000);
-          video.onloadedmetadata = () => {
-            window.clearTimeout(timeoutId);
-            resolve();
-          };
-          video.onerror = () => {
-            window.clearTimeout(timeoutId);
-            reject(new Error('video error'));
-          };
-        });
+        const label =
+          desktopWindowsRef.current.find((w) => w.id === sourceId)?.name || sourceId;
+        // Keep the WGC stream attached immediately so background-throttled DX9 windows
+        // are never repeatedly hooked/unhooked
+        streamsMapRef.current.set(charId, { sourceId, stream, video, label });
+        streamCooldownUntilRef.current.delete(sourceId);
 
-        await withTimeout(video.play(), 3000, 'video play timeout');
+        await Promise.race([
+          new Promise<void>((resolve, reject) => {
+            video.onloadedmetadata = () => resolve();
+            video.onerror = () => reject(new Error('video error'));
+          }),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 4000)),
+        ]);
 
-        // Background-throttled game windows (e.g. L2 "Lower System Load") may take 1-2s for the first frame
+        void video.play().catch(() => undefined);
+
+        // Background-throttled game windows (e.g. L2 "Lower System Load") may take a moment for the first frame
         const frameDeadline = Date.now() + 2500;
         while (
           (video.videoWidth < 20 || video.videoHeight < 20 || video.readyState < 2) &&
+          stream.getVideoTracks().some((t) => t.readyState === 'live') &&
           Date.now() < frameDeadline
         ) {
           await new Promise((resolve) => window.setTimeout(resolve, 150));
         }
 
         if (video.videoWidth < 20 || video.videoHeight < 20 || video.readyState < 2) {
-          for (const t of stream.getTracks()) t.stop();
-          streamCooldownUntilRef.current.set(sourceId, Date.now() + 10_000);
+          // If stream died, clean it up; if still live, keep it attached for the next tick
+          if (!stream.getVideoTracks().some((t) => t.readyState === 'live')) {
+            for (const t of stream.getTracks()) t.stop();
+            streamsMapRef.current.delete(charId);
+            streamCooldownUntilRef.current.set(sourceId, Date.now() + 45_000);
+          }
           return null;
         }
 
-        const label =
-          desktopWindowsRef.current.find((w) => w.id === sourceId)?.name || sourceId;
-        streamsMapRef.current.set(charId, { sourceId, stream, video, label });
-        streamCooldownUntilRef.current.delete(sourceId);
         return video;
       } catch {
         timedOut = true;
         if (acquiredStream) {
           for (const t of acquiredStream.getTracks()) t.stop();
         }
-        // Short cooldown before retrying WGC stream, falling back to captureWindowFrame in the meantime
-        streamCooldownUntilRef.current.set(sourceId, Date.now() + 10_000);
+        streamsMapRef.current.delete(charId);
+        // Conservative cooldown so we never repeatedly re-hook a DX9 game window
+        streamCooldownUntilRef.current.set(sourceId, Date.now() + 45_000);
         return null;
       }
     },
@@ -698,6 +716,18 @@ export function useMultiWindowTracker(
           if (liveVideo) {
             source = liveVideo;
           } else {
+            const attached = streamsMapRef.current.get(charId);
+            const hasPendingLiveWgc = Boolean(
+              sourceId.startsWith('window:') &&
+                attached &&
+                attached.sourceId === sourceId &&
+                attached.stream.getVideoTracks().some((t) => t.readyState === 'live'),
+            );
+            if (hasPendingLiveWgc) {
+              // WGC stream is attached and waiting for the throttled window to emit a frame;
+              // skip this tick cleanly instead of poking the DX9 window via desktopCapturer
+              return;
+            }
             const res = await withTimeout(
               window.adenDesktop.captureWindowFrame({
                 sourceId,

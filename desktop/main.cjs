@@ -1264,97 +1264,6 @@ function registerIpcHandlers() {
     });
   }
 
-  function captureWin32WindowFallback(sourceId) {
-    if (process.platform !== 'win32') return Promise.resolve(null);
-    const match = /^window:(\d{1,20}):\d+$/.exec(String(sourceId || '').trim());
-    if (!match) return Promise.resolve(null);
-    const hwndStr = match[1];
-    const psScript = [
-      '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
-      'Add-Type -AssemblyName System.Drawing',
-      "$code = @'",
-      'using System;',
-      'using System.Drawing;',
-      'using System.Drawing.Imaging;',
-      'using System.IO;',
-      'using System.Runtime.InteropServices;',
-      'using System.Text;',
-      'public static class AdenWinCap {',
-      '  [StructLayout(LayoutKind.Sequential)]',
-      '  private struct RECT { public int Left, Top, Right, Bottom; }',
-      '  [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);',
-      '  [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);',
-      '  [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);',
-      '  [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);',
-      '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int InternalGetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);',
-      '  public static string Capture(long hwndVal) {',
-      '    IntPtr hWnd = new IntPtr(hwndVal);',
-      '    if (!IsWindow(hWnd) || IsIconic(hWnd)) return "";',
-      '    RECT r;',
-      '    if (!GetWindowRect(hWnd, out r)) return "";',
-      '    int w = r.Right - r.Left;',
-      '    int h = r.Bottom - r.Top;',
-      '    if (w < 100 || h < 100 || w > 8192 || h > 8192) return "";',
-      '    using (var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {',
-      '      using (var g = Graphics.FromImage(bmp)) {',
-      '        IntPtr hdc = g.GetHdc();',
-      '        bool ok = PrintWindow(hWnd, hdc, 2);',
-      '        if (!ok) ok = PrintWindow(hWnd, hdc, 0);',
-      '        g.ReleaseHdc(hdc);',
-      '        if (!ok) return "";',
-      '      }',
-      '      using (var ms = new MemoryStream()) {',
-      '        bmp.Save(ms, ImageFormat.Png);',
-      '        var sb = new StringBuilder(256);',
-      '        InternalGetWindowText(hWnd, sb, sb.Capacity);',
-      '        string title = sb.ToString().Trim().Replace("\\r", " ").Replace("\\n", " ").Replace("\\t", " ");',
-      '        return title + "\\t" + Convert.ToBase64String(ms.ToArray());',
-      '      }',
-      '    }',
-      '  }',
-      '}',
-      "'@",
-      'Add-Type -TypeDefinition $code -ReferencedAssemblies System.Drawing -Language CSharp',
-      `Write-Output ([AdenWinCap]::Capture(${hwndStr}L))`,
-    ].join('\n');
-
-    return new Promise((resolve) => {
-      execFile(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', psScript],
-        { timeout: 5000, windowsHide: true, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
-        (err, stdout) => {
-          if (err || !stdout) {
-            resolve(null);
-            return;
-          }
-          const trimmed = String(stdout).trim();
-          const tabIdx = trimmed.indexOf('\t');
-          if (tabIdx < 0) {
-            resolve(null);
-            return;
-          }
-          const title = trimmed.slice(0, tabIdx).trim();
-          const b64 = trimmed.slice(tabIdx + 1).trim();
-          if (!b64) {
-            resolve(null);
-            return;
-          }
-          try {
-            const img = nativeImage.createFromBuffer(Buffer.from(b64, 'base64'));
-            if (img.isEmpty()) {
-              resolve(null);
-              return;
-            }
-            resolve({ image: img, name: title });
-          } catch {
-            resolve(null);
-          }
-        },
-      );
-    });
-  }
-
   ipcMain.handle('aden:list-capture-windows', async () => {
     try {
       const ownTitle = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getTitle() : '';
@@ -1538,26 +1447,11 @@ function registerIpcHandlers() {
         !hideSelf && !regions,
       );
       const match = sources.find((s) => s.id === sourceId);
-      let thumb = match ? match.thumbnail : null;
-      let matchName = match ? String(match.name || '').trim() : '';
+      const thumb = match ? match.thumbnail : null;
+      const matchName = match ? String(match.name || '').trim() : '';
       const matchIsScreen = match ? match.id.startsWith('screen:') : isScreenTarget;
 
-      // Fallback for sleeping/throttled Win32 game windows skipped by desktopCapturer (e.g. L2 "Lower System Load")
-      const needsWin32Fallback =
-        !isScreenTarget &&
-        process.platform === 'win32' &&
-        (!thumb || thumb.isEmpty() || thumb.getSize().width < 100 || thumb.getSize().height < 100);
-      if (needsWin32Fallback) {
-        const win32Cap = await captureWin32WindowFallback(sourceId);
-        if (win32Cap && win32Cap.image && !win32Cap.image.isEmpty()) {
-          thumb = win32Cap.image;
-          if (!matchName && win32Cap.name) {
-            matchName = win32Cap.name;
-          }
-        }
-      }
-
-      if (!thumb) {
+      if (!match || !thumb) {
         return {
           ok: false,
           error: 'Выбранный источник не найден. Нажмите «Обновить окна» и выберите снова.',
