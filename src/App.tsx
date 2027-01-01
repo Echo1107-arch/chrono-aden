@@ -796,12 +796,13 @@ export default function App() {
       const soundsToTrigger: TimerItem[] = [];
 
       for (const timer of current.timers) {
-        if (timer.status !== 'active' || !timer.alertEnabled) continue;
+        if (timer.status !== 'active') continue;
 
         const timerServer = current.servers.find((s) => s.id === timer.serverId);
         const serverPrefix =
           current.servers.length > 1 && timerServer ? `${timerServer.name} · ` : '';
         const remainingMs = timer.targetTimeMs - now;
+        const alertsEnabled = timer.alertEnabled !== false;
         const assigned = getAssignedCharacters(timer, current.characters);
         const charNames =
           timer.scope === 'global'
@@ -811,115 +812,120 @@ export default function App() {
               : 'Без персонажа';
         const soundLabel = resolveSoundLabel(timer.soundPreset, customSoundsRef.current);
 
-        // Check lead-time alerts
-        for (const leadMin of timer.leadAlertMinutes) {
-          const thresholdMs = leadMin * 60 * 1000;
-          const fireKey = `${timer.id}:${timer.targetTimeMs}:lead_${leadMin}`;
-          if (
-            remainingMs <= thresholdMs &&
-            remainingMs > Math.max(0, thresholdMs - 15000) &&
-            !current.firedAlerts[fireKey]
-          ) {
-            newFired[fireKey] = now;
-            soundsToTrigger.push(timer);
-            const subtitle = `${serverPrefix}Через ${formatLeadMinutes(leadMin)} · ${charNames}`;
-            pushToast({
-              timerId: timer.id,
-              title: timer.title,
-              subtitle,
-              kind: 'lead',
-            });
-            newLogs.push({
-              id: createId('log'),
-              serverId: timer.serverId,
-              timerId: timer.id,
-              timerTitle: timer.title,
-              characterNames: charNames,
-              alertType: 'lead',
-              leadMinutes: leadMin,
-              soundLabel,
-              triggeredAtMs: now,
-            });
-            if (current.settings.browserNotifications) {
-              void sendPushNotification({
+        // Check lead-time alerts only when timer alerts are enabled
+        if (alertsEnabled) {
+          for (const leadMin of timer.leadAlertMinutes) {
+            const thresholdMs = leadMin * 60 * 1000;
+            const fireKey = `${timer.id}:${timer.targetTimeMs}:lead_${leadMin}`;
+            if (
+              remainingMs <= thresholdMs &&
+              remainingMs > Math.max(0, thresholdMs - 15000) &&
+              !current.firedAlerts[fireKey]
+            ) {
+              newFired[fireKey] = now;
+              soundsToTrigger.push(timer);
+              const subtitle = `${serverPrefix}Через ${formatLeadMinutes(leadMin)} · ${charNames}`;
+              pushToast({
+                timerId: timer.id,
                 title: timer.title,
-                body: subtitle,
-                tag: `timer-lead-${timer.id}-${leadMin}`,
+                subtitle,
+                kind: 'lead',
               });
+              newLogs.push({
+                id: createId('log'),
+                serverId: timer.serverId,
+                timerId: timer.id,
+                timerTitle: timer.title,
+                characterNames: charNames,
+                alertType: 'lead',
+                leadMinutes: leadMin,
+                soundLabel,
+                triggeredAtMs: now,
+              });
+              if (current.settings.browserNotifications) {
+                void sendPushNotification({
+                  title: timer.title,
+                  body: subtitle,
+                  tag: `timer-lead-${timer.id}-${leadMin}`,
+                });
+              }
             }
           }
         }
 
-        // Check expiration alert
+        // Check expiration alert and auto-rollover
         if (remainingMs <= 0) {
           const expiredKey = `${timer.id}:${timer.targetTimeMs}:expired`;
           const alreadyFired = Boolean(current.firedAlerts[expiredKey]);
 
-          if (!alreadyFired) {
-            newFired[expiredKey] = now;
-            lastExpiredRepeatRef.current[timer.id] = now;
-            soundsToTrigger.push(timer);
-            const subtitle = `${serverPrefix}Срок истёк · ${charNames}`;
-            pushToast({
-              timerId: timer.id,
-              title: timer.title,
-              subtitle,
-              kind: 'expired',
-            });
-            newLogs.push({
-              id: createId('log'),
-              serverId: timer.serverId,
-              timerId: timer.id,
-              timerTitle: timer.title,
-              characterNames: charNames,
-              alertType: 'expired',
-              leadMinutes: 0,
-              soundLabel,
-              triggeredAtMs: now,
-            });
-            if (current.settings.browserNotifications) {
-              void sendPushNotification({
-                title: timer.title,
-                body: subtitle,
-                tag: `timer-expired-${timer.id}`,
-                urgent: true,
-              });
-            }
-
-            // Auto-cycle weekly schedules or recurring interval timers
-            if (
-              timer.repeatMode === 'weekly_schedule' &&
-              timer.weeklySchedule &&
-              timer.weeklySchedule.slots.length > 0
-            ) {
-              const nextMs = getNextWeeklyOccurrenceMs(
-                timer.weeklySchedule,
-                now + 1500,
-                timerServer?.defaultTimezone ?? current.settings.serverTimezone,
-              );
-              if (nextMs !== null) {
-                rolledTimers.set(timer.id, nextMs);
-              }
-            } else if (timer.alignToTopOfHour && timer.repeatMode === 'hourly') {
-              rolledTimers.set(timer.id, getNextTopOfHourMs(now + 1500));
-            } else {
-              const repeatSec = getRepeatIntervalSec(timer);
-              if (repeatSec > 0) {
-                let nextTarget = timer.targetTimeMs + repeatSec * 1000;
-                while (nextTarget <= now) {
-                  nextTarget += repeatSec * 1000;
-                }
-                rolledTimers.set(timer.id, nextTarget);
-              }
-            }
-          } else if (
-            current.settings.repeatExpiredAlert &&
-            timer.repeatMode === 'none'
-          ) {
-            const lastRepeat = lastExpiredRepeatRef.current[timer.id] ?? 0;
-            if (now - lastRepeat >= current.settings.alertRepeatSec * 1000) {
+          if (alertsEnabled) {
+            if (!alreadyFired) {
+              newFired[expiredKey] = now;
               lastExpiredRepeatRef.current[timer.id] = now;
               soundsToTrigger.push(timer);
+              const subtitle = `${serverPrefix}Срок истёк · ${charNames}`;
+              pushToast({
+                timerId: timer.id,
+                title: timer.title,
+                subtitle,
+                kind: 'expired',
+              });
+              newLogs.push({
+                id: createId('log'),
+                serverId: timer.serverId,
+                timerId: timer.id,
+                timerTitle: timer.title,
+                characterNames: charNames,
+                alertType: 'expired',
+                leadMinutes: 0,
+                soundLabel,
+                triggeredAtMs: now,
+              });
+              if (current.settings.browserNotifications) {
+                void sendPushNotification({
+                  title: timer.title,
+                  body: subtitle,
+                  tag: `timer-expired-${timer.id}`,
+                  urgent: true,
+                });
+              }
+            } else if (
+              current.settings.repeatExpiredAlert &&
+              timer.repeatMode === 'none'
+            ) {
+              const lastRepeat = lastExpiredRepeatRef.current[timer.id] ?? 0;
+              if (now - lastRepeat >= current.settings.alertRepeatSec * 1000) {
+                lastExpiredRepeatRef.current[timer.id] = now;
+                soundsToTrigger.push(timer);
+              }
+            }
+          }
+
+          // Always auto-cycle weekly schedules, top-of-hour events (e.g. Snow Alpaca),
+          // and recurring interval timers even when sound alerts are disabled
+          if (
+            timer.repeatMode === 'weekly_schedule' &&
+            timer.weeklySchedule &&
+            timer.weeklySchedule.slots.length > 0
+          ) {
+            const nextMs = getNextWeeklyOccurrenceMs(
+              timer.weeklySchedule,
+              now + 1500,
+              timerServer?.defaultTimezone ?? current.settings.serverTimezone,
+            );
+            if (nextMs !== null) {
+              rolledTimers.set(timer.id, nextMs);
+            }
+          } else if (timer.alignToTopOfHour && timer.repeatMode === 'hourly') {
+            rolledTimers.set(timer.id, getNextTopOfHourMs(now + 1500));
+          } else {
+            const repeatSec = getRepeatIntervalSec(timer);
+            if (repeatSec > 0) {
+              let nextTarget = timer.targetTimeMs + repeatSec * 1000;
+              while (nextTarget <= now) {
+                nextTarget += repeatSec * 1000;
+              }
+              rolledTimers.set(timer.id, nextTarget);
             }
           }
         }

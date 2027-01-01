@@ -16,6 +16,16 @@ import {
   type PushEnvironmentInfo,
   refreshPushEnvironmentInfo,
 } from '../../lib/pushNotifications';
+import {
+  applyPwaUpdateNow,
+  checkMobileUpdate,
+  createInitialMobileUpdateState,
+  getInstalledMobileVersion,
+  type MobileUpdateChannel,
+  type MobileUpdateState,
+  openMobileApkDownload,
+  saveMobileUpdateChannel,
+} from '../../lib/mobileUpdater';
 import type {
   ActiveView,
   Character,
@@ -122,6 +132,70 @@ export function MobileAppShell({
   const [pushInfo, setPushInfo] = useState<PushEnvironmentInfo>(() =>
     getPushEnvironmentInfo(),
   );
+  const [updateState, setUpdateState] = useState<MobileUpdateState>(() =>
+    createInitialMobileUpdateState(),
+  );
+
+  useEffect(() => {
+    let active = true;
+    void getInstalledMobileVersion().then((ver) => {
+      if (active) {
+        setUpdateState((prev) => ({ ...prev, currentVersion: ver }));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOnline) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void checkMobileUpdate(updateState.channel, { silent: true }).then((next) => {
+        if (active && next.status !== 'idle') {
+          setUpdateState(next);
+        }
+      });
+    }, 4000);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+    // Silent startup check only once when online
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOnline]);
+
+  const handleCheckUpdates = async (channelOverride?: MobileUpdateChannel) => {
+    const channel = channelOverride ?? updateState.channel;
+    setUpdateState((prev) => ({
+      ...prev,
+      channel,
+      status: 'checking',
+      error: null,
+    }));
+    const next = await checkMobileUpdate(channel, { silent: false });
+    setUpdateState(next);
+  };
+
+  const handleChangeUpdateChannel = async (channel: MobileUpdateChannel) => {
+    saveMobileUpdateChannel(channel);
+    await handleCheckUpdates(channel);
+  };
+
+  const handleApplyMobileUpdate = async () => {
+    if (updateState.isNativeApp) {
+      openMobileApkDownload(updateState.apkUrl ?? updateState.releaseUrl);
+      onNotify(
+        'Загрузка обновления APK',
+        'После скачивания откройте файл APK в уведомлениях Android для установки поверх текущей версии.',
+        'info',
+      );
+      return;
+    }
+    setUpdateState((prev) => ({ ...prev, status: 'updating', error: null }));
+    await applyPwaUpdateNow();
+  };
 
   useEffect(() => {
     let active = true;
@@ -200,18 +274,27 @@ export function MobileAppShell({
             type="button"
             onClick={() => setPushSheetOpen(true)}
             className={`relative min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl transition-colors ${
-              pushActive
-                ? 'bg-[#13221C] text-[#6EE7B7]'
-                : 'bg-[#151B25] text-[#CBD5E1] active:bg-[#1E2634]'
+              updateState.status === 'available'
+                ? 'bg-[#262016] text-[#E6B862]'
+                : pushActive
+                  ? 'bg-[#13221C] text-[#6EE7B7]'
+                  : 'bg-[#151B25] text-[#CBD5E1] active:bg-[#1E2634]'
             }`}
-            aria-label="Push-уведомления и настройки"
+            aria-label="Push-уведомления, обновления и настройки"
           >
             <Bell className="w-5 h-5" />
-            {pushActive && (
+            {updateState.status === 'available' ? (
               <span
-                className="w-2 h-2 rounded-full bg-[#4ADE80] absolute top-2.5 right-2.5"
+                className="w-2.5 h-2.5 rounded-full bg-[#D4A14A] ring-2 ring-[#0C0F14] absolute top-2 right-2"
                 aria-hidden="true"
               />
+            ) : (
+              pushActive && (
+                <span
+                  className="w-2 h-2 rounded-full bg-[#4ADE80] absolute top-2.5 right-2.5"
+                  aria-hidden="true"
+                />
+              )
             )}
           </button>
         </div>
@@ -351,6 +434,13 @@ export function MobileAppShell({
         cloudPushEnabled={cloudPushEnabled}
         globalMuted={globalMuted}
         displayTimezone={displayTimezone}
+        updateState={updateState}
+        onCheckUpdates={() => void handleCheckUpdates()}
+        onChangeUpdateChannel={(ch) => void handleChangeUpdateChannel(ch)}
+        onApplyMobileUpdate={() => void handleApplyMobileUpdate()}
+        onDownloadApk={() =>
+          openMobileApkDownload(updateState.apkUrl ?? updateState.releaseUrl)
+        }
         onClose={() => setPushSheetOpen(false)}
         onSetBrowserNotifications={onSetBrowserNotifications}
         onSetCloudPushEnabled={onSetCloudPushEnabled}

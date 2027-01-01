@@ -3,12 +3,19 @@ import {
   Bell,
   BellOff,
   CheckCircle2,
+  Download,
   HelpCircle,
   Monitor,
+  RefreshCw,
   Send,
   Volume2,
   X,
 } from 'lucide-react';
+import {
+  formatApkSizeMb,
+  type MobileUpdateChannel,
+  type MobileUpdateState,
+} from '../../lib/mobileUpdater';
 import {
   getPushEnvironmentInfo,
   type PushEnvironmentInfo,
@@ -16,7 +23,6 @@ import {
   requestPushPermission,
   sendPushNotification,
 } from '../../lib/pushNotifications';
-import { APP_CLOUD_VERSION } from '../../lib/cloudSync';
 import { getLocalTimezoneLabel, SERVER_TIMEZONES } from '../../lib/schedule';
 import { PWAInstallButton } from '../PWAInstallButton';
 
@@ -26,6 +32,11 @@ interface MobilePushSheetProps {
   cloudPushEnabled: boolean;
   globalMuted: boolean;
   displayTimezone: string;
+  updateState: MobileUpdateState;
+  onCheckUpdates: () => void;
+  onChangeUpdateChannel: (channel: MobileUpdateChannel) => void;
+  onApplyMobileUpdate: () => void;
+  onDownloadApk: () => void;
   onClose: () => void;
   onSetBrowserNotifications: (enabled: boolean) => void;
   onSetCloudPushEnabled: (enabled: boolean) => void;
@@ -41,6 +52,11 @@ export function MobilePushSheet({
   cloudPushEnabled,
   globalMuted,
   displayTimezone,
+  updateState,
+  onCheckUpdates,
+  onChangeUpdateChannel,
+  onApplyMobileUpdate,
+  onDownloadApk,
   onClose,
   onSetBrowserNotifications,
   onSetCloudPushEnabled,
@@ -294,6 +310,176 @@ export function MobilePushSheet({
             </select>
           </div>
 
+          {/* Mobile App Updates Block */}
+          <div className="bg-[#161C27] border border-[#242F40] rounded-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 min-w-0">
+                <p className="text-sm font-semibold text-[#F1F5F9]">Обновления</p>
+                <span className="text-[11px] font-mono tabular-nums text-[#9BA6B8]">
+                  v{updateState.currentVersion}
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="Канал обновлений"
+                className="inline-flex items-center bg-[#0C0F14] border border-[#232C3A] rounded-lg p-0.5"
+              >
+                <button
+                  type="button"
+                  disabled={
+                    updateState.status === 'checking' || updateState.status === 'updating'
+                  }
+                  onClick={() => onChangeUpdateChannel('stable')}
+                  className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                    updateState.channel === 'stable'
+                      ? 'bg-[#1F2735] text-[#F1F5F9]'
+                      : 'text-[#8B97A8]'
+                  }`}
+                >
+                  Стабильная
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    updateState.status === 'checking' || updateState.status === 'updating'
+                  }
+                  onClick={() => onChangeUpdateChannel('beta')}
+                  className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                    updateState.channel === 'beta'
+                      ? 'bg-[#D4A14A]/20 text-[#E6B862]'
+                      : 'text-[#8B97A8]'
+                  }`}
+                >
+                  Бета
+                </button>
+              </div>
+            </div>
+
+            {updateState.status !== 'idle' && (
+              <div className="bg-[#0C0F14] border border-[#202836] rounded-xl px-3 py-2.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  {updateState.status === 'checking' && (
+                    <span className="text-[#CBD5E1]">Проверяем обновления на GitHub...</span>
+                  )}
+                  {updateState.status === 'updating' && (
+                    <span className="text-[#E6B862]">Обновляем и перезагружаем приложение...</span>
+                  )}
+                  {updateState.status === 'up-to-date' && (
+                    <span className="text-[#6EE7B7]">
+                      Установлена актуальная версия (v{updateState.currentVersion}).
+                    </span>
+                  )}
+                  {updateState.status === 'available' && (
+                    <span className="text-[#E6B862] font-medium">
+                      {updateState.isDowngrade
+                        ? `Доступна стабильная v${updateState.latestVersion || '—'}`
+                        : updateState.isPrerelease
+                          ? `Доступна бета v${updateState.latestVersion || '—'}`
+                          : updateState.latestVersion &&
+                              updateState.latestVersion !== updateState.currentVersion
+                            ? `Доступна новая версия v${updateState.latestVersion}`
+                            : 'Доступно обновление веб-приложения'}
+                    </span>
+                  )}
+                  {updateState.status === 'error' && (
+                    <span className="text-[#F87171]">
+                      {updateState.error || 'Не удалось проверить обновления.'}
+                    </span>
+                  )}
+
+                  {updateState.checkedAtMs && updateState.status !== 'checking' && (
+                    <span className="text-[10px] font-mono tabular-nums text-[#7F8B9E] shrink-0">
+                      {new Date(updateState.checkedAtMs).toLocaleTimeString('ru-RU', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  )}
+                </div>
+
+                {updateState.releaseNotes && updateState.status === 'available' && (
+                  <p className="text-[11px] text-[#9BA6B8] whitespace-pre-line leading-relaxed pt-1 border-t border-[#1D2532]">
+                    {updateState.releaseNotes}
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2">
+              {updateState.status === 'available' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={onApplyMobileUpdate}
+                    className="w-full min-h-[44px] px-4 text-xs font-semibold text-[#111317] bg-[#D4A14A] active:bg-[#E2B361] rounded-xl inline-flex items-center justify-center gap-2"
+                  >
+                    {updateState.isNativeApp ? (
+                      <>
+                        <Download className="w-4 h-4" />
+                        <span>
+                          Скачать и установить APK
+                          {updateState.latestVersion ? ` v${updateState.latestVersion}` : ''}
+                          {updateState.apkSizeBytes
+                            ? ` (${formatApkSizeMb(updateState.apkSizeBytes)})`
+                            : ''}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <RefreshCw className="w-4 h-4" />
+                        <span>Обновить сейчас</span>
+                      </>
+                    )}
+                  </button>
+                  {!updateState.isNativeApp && updateState.apkUrl && (
+                    <button
+                      type="button"
+                      onClick={onDownloadApk}
+                      className="w-full min-h-[40px] px-3 text-xs font-medium bg-[#1C2432] border border-[#2A3547] text-[#CBD5E1] rounded-xl inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#D4A14A]" />
+                      <span>
+                        Скачать Android APK
+                        {updateState.apkSizeBytes
+                          ? ` (${formatApkSizeMb(updateState.apkSizeBytes)})`
+                          : ''}
+                      </span>
+                    </button>
+                  )}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={
+                    updateState.status === 'checking' || updateState.status === 'updating'
+                  }
+                  onClick={onCheckUpdates}
+                  className="w-full min-h-[44px] px-4 text-xs font-medium bg-[#1C2432] border border-[#2A3547] disabled:opacity-60 text-[#E6E9EF] rounded-xl inline-flex items-center justify-center gap-2"
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 text-[#D4A14A] ${
+                      updateState.status === 'checking' || updateState.status === 'updating'
+                        ? 'animate-spin'
+                        : ''
+                    }`}
+                  />
+                  <span>
+                    {updateState.status === 'checking'
+                      ? 'Проверка обновлений...'
+                      : updateState.status === 'updating'
+                        ? 'Обновление...'
+                        : 'Проверить обновления'}
+                  </span>
+                </button>
+              )}
+              <p className="text-[11px] text-[#7E8B9E] leading-relaxed">
+                {updateState.isNativeApp
+                  ? 'После скачивания откройте APK — Android обновит приложение с сохранением всех данных.'
+                  : 'Ваши таймеры, персонажи и настройки при обновлении сохраняются.'}
+              </p>
+            </div>
+          </div>
+
           {/* Install PWA on phone (web only) */}
           {!pushInfo.isNativeApp && (
             <div className="pt-1">
@@ -333,11 +519,10 @@ export function MobilePushSheet({
             )}
           </div>
 
-          {pushInfo.isNativeApp && (
-            <p className="text-center text-[11px] font-mono text-[#697588]">
-              Android-приложение · v{APP_CLOUD_VERSION}
-            </p>
-          )}
+          <p className="text-center text-[11px] font-mono text-[#697588]">
+            {pushInfo.isNativeApp ? 'Android-приложение' : 'Мобильная версия'} · v
+            {updateState.currentVersion}
+          </p>
         </div>
       </div>
     </div>

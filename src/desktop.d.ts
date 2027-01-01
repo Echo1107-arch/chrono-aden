@@ -147,6 +147,7 @@ export interface AdenDesktopBridge {
 }
 
 declare global {
+  const __APP_VERSION__: string;
   interface Window {
     adenDesktop?: AdenDesktopBridge;
   }
