@@ -1168,6 +1168,7 @@ function registerIpcHandlers() {
       "$code = @'",
       'using System;',
       'using System.Collections.Generic;',
+      'using System.Diagnostics;',
       'using System.Runtime.InteropServices;',
       'using System.Text;',
       'public static class AdenWinEnum {',
@@ -1190,6 +1191,17 @@ function registerIpcHandlers() {
       '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);',
       '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int InternalGetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);',
       '  [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);',
+      '  private static bool IsLineageWindow(string clsName, uint pid) {',
+      '    if (clsName.IndexOf("l2Unreal", StringComparison.OrdinalIgnoreCase) >= 0 ||',
+      '        clsName.IndexOf("UnrealWWindowsViewportWindow", StringComparison.OrdinalIgnoreCase) >= 0) return true;',
+      '    try {',
+      '      using (var p = Process.GetProcessById((int)pid)) {',
+      '        string pn = (p.ProcessName ?? "").Trim().ToLowerInvariant();',
+      '        if (pn == "l2" || pn == "l2.bin" || pn == "l2client" || pn == "lineage2" || pn == "lineage" || pn.StartsWith("l2_")) return true;',
+      '      }',
+      '    } catch { }',
+      '    return false;',
+      '  }',
       '  public static List<string> List(uint excludePid) {',
       '    var result = new List<string>();',
       '    IntPtr shell = GetShellWindow();',
@@ -1205,7 +1217,8 @@ function registerIpcHandlers() {
       '      int cloaked = 0;',
       '      if (DwmGetWindowAttribute(hWnd, 14, out cloaked, Marshal.SizeOf(typeof(int))) == 0 && cloaked != 0) return true;',
       '      var cls = new StringBuilder(128);',
-      '      if (GetClassName(hWnd, cls, cls.Capacity) > 0 && SkipClasses.Contains(cls.ToString())) return true;',
+      '      string clsName = GetClassName(hWnd, cls, cls.Capacity) > 0 ? cls.ToString() : "";',
+      '      if (clsName.Length > 0 && SkipClasses.Contains(clsName)) return true;',
       '      bool hasOwner = GetWindow(hWnd, 4) != IntPtr.Zero;',
       '      if (IsIconic(hWnd)) {',
       '        if (hasOwner && !isApp) return true;',
@@ -1222,7 +1235,8 @@ function registerIpcHandlers() {
       '      if (len <= 0) return true;',
       '      string title = sb.ToString().Trim();',
       '      if (title.Length == 0) return true;',
-      '      result.Add(hWnd.ToInt64().ToString() + "\\t" + title.Replace("\\r", " ").Replace("\\n", " ").Replace("\\t", " "));',
+      '      string isL2 = IsLineageWindow(clsName, pid) ? "1" : "0";',
+      '      result.Add(hWnd.ToInt64().ToString() + "\\t" + isL2 + "\\t" + title.Replace("\\r", " ").Replace("\\n", " ").Replace("\\t", " "));',
       '      return true;',
       '    }, IntPtr.Zero);',
       '    return result;',
@@ -1245,14 +1259,16 @@ function registerIpcHandlers() {
           }
           const out = [];
           for (const rawLine of String(stdout).split(/\r?\n/)) {
-            const tabIdx = rawLine.indexOf('\t');
-            if (tabIdx <= 0) continue;
-            const hwnd = rawLine.slice(0, tabIdx).trim();
-            const title = rawLine.slice(tabIdx + 1).trim();
+            const parts = rawLine.split('\t');
+            if (parts.length < 3) continue;
+            const hwnd = parts[0].trim();
+            const isL2 = parts[1].trim() === '1';
+            const title = parts.slice(2).join(' ').trim();
             if (!/^\d{1,20}$/.test(hwnd) || !title) continue;
             out.push({
               id: `window:${hwnd}:0`,
               hwnd,
+              isL2,
               name: title.slice(0, 120),
               kind: 'window',
               thumbnailDataUrl: '',
@@ -1267,6 +1283,7 @@ function registerIpcHandlers() {
   ipcMain.handle('aden:list-capture-windows', async () => {
     try {
       const ownTitle = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getTitle() : '';
+      const l2TitleRe = /arcane\s*world|lineage\s*2|lineage\s*ii|\blineage\b|\bl2\b/i;
 
       const [sourcesRes, win32Res] = await Promise.allSettled([
         desktopCapturer.getSources({
@@ -1298,14 +1315,24 @@ function registerIpcHandlers() {
           };
         });
 
+      const hasWin32Classification = win32List.length > 0;
+      const win32L2Hwnds = new Set(
+        win32List.filter((w) => w.isL2).map((w) => w.hwnd),
+      );
+
       const byWindowKey = new Map();
-      const registerWindow = (id, rawName) => {
+      const registerL2Window = (id, rawName, confirmedL2) => {
         const name = String(rawName || '').trim();
         if (!name) return;
         if (ownTitle && name === ownTitle) return;
         if (name.startsWith('Хронометр Адена')) return;
         const m = /^window:(\d+):/.exec(id);
-        const dedupKey = m ? `hwnd:${m[1]}` : id;
+        const hwnd = m ? m[1] : '';
+        const isL2 = hasWin32Classification
+          ? Boolean(confirmedL2 || (hwnd && win32L2Hwnds.has(hwnd)))
+          : Boolean(confirmedL2 || l2TitleRe.test(name));
+        if (!isL2) return;
+        const dedupKey = hwnd ? `hwnd:${hwnd}` : id;
         if (byWindowKey.has(dedupKey)) return;
         byWindowKey.set(dedupKey, {
           id,
@@ -1317,19 +1344,16 @@ function registerIpcHandlers() {
 
       for (const s of sources) {
         if (!s.id.startsWith('window:')) continue;
-        registerWindow(s.id, s.name);
+        registerL2Window(s.id, s.name, false);
       }
-      // Merge visible top-level Win32 windows skipped by Chromium (e.g. L2 with "Lower System Load" enabled)
+      // Merge visible top-level L2 Win32 windows skipped by Chromium (e.g. "Lower System Load" enabled)
       for (const w of win32List) {
-        registerWindow(w.id, w.name);
+        registerL2Window(w.id, w.name, w.isL2);
       }
 
-      const windowsList = Array.from(byWindowKey.values()).sort((a, b) => {
-        const re = /arcane\s*world|lineage|l2/i;
-        const aMatch = re.test(a.name) ? 0 : 1;
-        const bMatch = re.test(b.name) ? 0 : 1;
-        return aMatch - bMatch;
-      });
+      const windowsList = Array.from(byWindowKey.values()).sort((a, b) =>
+        a.name.localeCompare(b.name, 'ru'),
+      );
 
       return [...windowsList, ...screens];
     } catch {

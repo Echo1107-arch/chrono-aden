@@ -182,6 +182,12 @@ export function useMultiWindowTracker(
       Record<'soulshots' | 'spiritshots', { target: boolean; count: number } | null>
     >
   >(new Map());
+  const numericStreakMapRef = useRef<
+    Map<
+      string,
+      Partial<Record<'level' | 'expPercent' | 'adena' | 'coins', { value: number; count: number }>>
+    >
+  >(new Map());
 
   const patchRuntime = useCallback(
     (charId: string, patch: Partial<CharacterTrackerRuntime>) => {
@@ -313,8 +319,8 @@ export function useMultiWindowTracker(
                 w.name.toLowerCase().includes(charNameLower),
             );
           }
-          if (!matched && list.length > 0 && charactersRef.current.length === 1) {
-            matched = list[0];
+          if (!matched && charactersRef.current.length === 1) {
+            matched = list.find((w) => w.kind !== 'screen' && !w.id.startsWith('screen:'));
           }
 
           if (matched) {
@@ -785,22 +791,98 @@ export function useMultiWindowTracker(
           streaks = { soulshots: null, spiritshots: null };
           shotStreakMapRef.current.set(charId, streaks);
         }
+        let numStreaks = numericStreakMapRef.current.get(charId);
+        if (!numStreaks) {
+          numStreaks = {};
+          numericStreakMapRef.current.set(charId, numStreaks);
+        }
+
+        // Guard against single-frame OCR misreads (dropped digit, comma read as "1", stray pixel)
+        // Normal changes apply immediately; extreme sudden jumps require 2 consecutive matching frames.
+        const confirmNumericReading = (
+          key: 'level' | 'expPercent' | 'adena' | 'coins',
+          nextVal: number,
+          prevVal: number,
+          isSuspicious: boolean,
+          toleranceRatio = 0,
+        ): boolean => {
+          if (!isSuspicious) {
+            delete numStreaks![key];
+            return true;
+          }
+          const prevPending = numStreaks![key];
+          const matchesPending =
+            prevPending !== undefined &&
+            (toleranceRatio <= 0
+              ? prevPending.value === nextVal
+              : Math.abs(prevPending.value - nextVal) <=
+                Math.max(100, Math.abs(prevPending.value) * toleranceRatio));
+          const nextCount = matchesPending ? prevPending.count + 1 : 1;
+          if (nextCount >= 2) {
+            delete numStreaks![key];
+            return true;
+          }
+          numStreaks![key] = { value: nextVal, count: nextCount };
+          return false;
+        };
+
+        const isSuspiciousCurrencyJump = (nextVal: number, prevVal: number): boolean => {
+          if (prevVal <= 0) return false;
+          if (nextVal === 0 && prevVal >= 1000) return true;
+          if (prevVal >= 10_000) {
+            const ratio = nextVal / prevVal;
+            if (ratio >= 4.5 || ratio <= 0.22) return true;
+            const prevDigits = String(Math.floor(prevVal)).length;
+            const nextDigits = String(Math.floor(nextVal)).length;
+            if (Math.abs(nextDigits - prevDigits) >= 2) return true;
+          }
+          return false;
+        };
 
         let nextLevel: number | undefined;
         let changed = false;
         const patch: Partial<CharacterTrackerState> = {};
 
         if (typeof result.fields.level === 'number' && result.fields.level !== freshChar.level) {
-          nextLevel = result.fields.level;
-          changed = true;
+          const suspiciousLevel =
+            freshChar.level > 0 &&
+            (result.fields.level < freshChar.level || result.fields.level > freshChar.level + 2);
+          if (confirmNumericReading('level', result.fields.level, freshChar.level, suspiciousLevel)) {
+            nextLevel = result.fields.level;
+            changed = true;
+          }
+        } else if (typeof result.fields.level === 'number') {
+          delete numStreaks.level;
         }
+
         if (
           typeof result.fields.expPercent === 'number' &&
           result.fields.expPercent !== freshTracker.expPercent
         ) {
-          patch.expPercent = result.fields.expPercent;
-          changed = true;
+          const prevExp = freshTracker.expPercent;
+          const levelChanged = nextLevel !== undefined && nextLevel !== freshChar.level;
+          const normalWrap = prevExp >= 90 && result.fields.expPercent <= 15;
+          const suspiciousExp =
+            prevExp > 0 &&
+            !levelChanged &&
+            !normalWrap &&
+            Math.abs(result.fields.expPercent - prevExp) > 25;
+          if (
+            confirmNumericReading(
+              'expPercent',
+              result.fields.expPercent,
+              prevExp,
+              suspiciousExp,
+              0.05,
+            )
+          ) {
+            patch.expPercent = result.fields.expPercent;
+            changed = true;
+          }
+        } else if (typeof result.fields.expPercent === 'number') {
+          delete numStreaks.expPercent;
         }
+
         if (
           typeof result.fields.expRaw === 'number' &&
           result.fields.expRaw !== freshTracker.expRaw
@@ -808,19 +890,47 @@ export function useMultiWindowTracker(
           patch.expRaw = result.fields.expRaw;
           changed = true;
         }
+
         if (
           typeof result.fields.adena === 'number' &&
           result.fields.adena !== freshTracker.adena
         ) {
-          patch.adena = result.fields.adena;
-          changed = true;
+          const suspiciousAdena = isSuspiciousCurrencyJump(result.fields.adena, freshTracker.adena);
+          if (
+            confirmNumericReading(
+              'adena',
+              result.fields.adena,
+              freshTracker.adena,
+              suspiciousAdena,
+              0.05,
+            )
+          ) {
+            patch.adena = result.fields.adena;
+            changed = true;
+          }
+        } else if (typeof result.fields.adena === 'number') {
+          delete numStreaks.adena;
         }
+
         if (
           typeof result.fields.coins === 'number' &&
           result.fields.coins !== freshTracker.coins
         ) {
-          patch.coins = result.fields.coins;
-          changed = true;
+          const suspiciousCoins = isSuspiciousCurrencyJump(result.fields.coins, freshTracker.coins);
+          if (
+            confirmNumericReading(
+              'coins',
+              result.fields.coins,
+              freshTracker.coins,
+              suspiciousCoins,
+              0.05,
+            )
+          ) {
+            patch.coins = result.fields.coins;
+            changed = true;
+          }
+        } else if (typeof result.fields.coins === 'number') {
+          delete numStreaks.coins;
         }
 
         if (typeof result.fields.soulshots === 'number') {

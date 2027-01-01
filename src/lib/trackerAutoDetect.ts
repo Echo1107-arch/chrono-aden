@@ -497,6 +497,211 @@ function clampRect(x: number, y: number, w: number, h: number, fw: number, fh: n
 }
 
 /**
+ * Refines a bottom HUD status bar numeric zone (EXP %, Einhasad Coins, Adena) using actual
+ * structural UI chrome: detects the top/bottom horizontal bar borders and the exact 1px vertical
+ * divider line separating adjacent cells so numbers of any length (e.g. 12-digit Adena) are
+ * captured completely without clipping digits or leaking into icons/borders.
+ */
+function refineHudBarCellRect(
+  frame: RawPatch,
+  anchor: MatchResult,
+  greenBarY: number | null,
+  opts: {
+    iconGapRatio: number;
+    minWidthMult: number;
+    defaultWidthMult: number;
+    maxWidthMult: number;
+    hardMaxRightX?: number;
+  },
+): NormalizedRect {
+  const { rgba, w: fw, h: fh } = frame;
+  const pxLum = (x: number, y: number): number => {
+    const i = (y * fw + x) * 4;
+    return 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
+  };
+  const pxChroma = (x: number, y: number): number => {
+    const i = (y * fw + x) * 4;
+    const r = rgba[i];
+    const g = rgba[i + 1];
+    const b = rgba[i + 2];
+    const mx = r >= g ? (r >= b ? r : b) : (g >= b ? g : b);
+    const mn = r <= g ? (r <= b ? r : b) : (g <= b ? g : b);
+    return mx - mn;
+  };
+  const isGreenPx = (x: number, y: number): boolean => {
+    const i = (y * fw + x) * 4;
+    const r = rgba[i];
+    const g = rgba[i + 1];
+    const b = rgba[i + 2];
+    return g >= 120 && g - r >= 35 && g - b >= 35;
+  };
+
+  const cellLeftX = Math.min(
+    fw - 8,
+    Math.round(anchor.x + anchor.w + Math.max(4, anchor.w * opts.iconGapRatio)),
+  );
+  const sampleX0 = Math.max(0, cellLeftX);
+  const sampleX1 = Math.min(
+    fw - 1,
+    opts.hardMaxRightX ? Math.min(opts.hardMaxRightX - 2, cellLeftX + Math.round(anchor.w * 4.5)) : cellLeftX + Math.round(anchor.w * 4.5),
+  );
+  const sampleY0 = Math.max(0, Math.round(anchor.y));
+  const sampleY1 = Math.min(fh - 1, Math.round(anchor.y + anchor.h));
+
+  // Estimate dark HUD background luminance (25th percentile inside the cell so white digits don't bias it)
+  const bgSamples: number[] = [];
+  for (let y = sampleY0; y <= sampleY1; y += 1) {
+    for (let x = sampleX0; x <= sampleX1; x += 2) {
+      bgSamples.push(pxLum(x, y));
+    }
+  }
+  bgSamples.sort((a, b) => a - b);
+  const bgLum = bgSamples.length > 0 ? bgSamples[Math.floor(bgSamples.length * 0.25)] : 32;
+
+  // 1. Detect top horizontal bevel line above the anchor
+  let innerTopY = Math.max(0, Math.round(anchor.y - anchor.h * 0.12));
+  const topScanStart = Math.max(0, Math.round(anchor.y + anchor.h * 0.2));
+  const topScanEnd = Math.max(0, Math.round(anchor.y - Math.max(12, anchor.h * 0.95)));
+  const spanX = Math.max(1, sampleX1 - sampleX0 + 1);
+  for (let y = topScanStart; y >= topScanEnd; y -= 1) {
+    let borderHits = 0;
+    let total = 0;
+    for (let x = sampleX0; x <= sampleX1; x += 2) {
+      total += 1;
+      if (pxLum(x, y) >= bgLum + 14 && pxChroma(x, y) <= 28) borderHits += 1;
+    }
+    if (total >= 8 && borderHits / total >= 0.58) {
+      innerTopY = Math.min(fh - 8, y + 2);
+      break;
+    }
+  }
+
+  // 2. Detect bottom edge (green EXP bar or bottom border)
+  let innerBottomY = Math.min(fh - 1, Math.round(anchor.y + anchor.h * 1.18));
+  if (greenBarY !== null && greenBarY > innerTopY + 8 && greenBarY <= anchor.y + anchor.h + Math.max(18, anchor.h * 1.2)) {
+    innerBottomY = Math.min(innerBottomY, greenBarY - 2);
+  }
+  const botScanStart = Math.min(fh - 1, Math.round(anchor.y + anchor.h * 0.78));
+  const botScanEnd = Math.min(fh - 1, Math.round(anchor.y + anchor.h + Math.max(14, anchor.h * 0.95)));
+  for (let y = botScanStart; y <= botScanEnd; y += 1) {
+    let greenHits = 0;
+    let borderHits = 0;
+    let total = 0;
+    for (let x = sampleX0; x <= sampleX1; x += 2) {
+      total += 1;
+      if (isGreenPx(x, y)) greenHits += 1;
+      else if (pxLum(x, y) >= bgLum + 14 && pxChroma(x, y) <= 28) borderHits += 1;
+    }
+    if (total >= 8 && (greenHits / total >= 0.35 || borderHits / total >= 0.62)) {
+      innerBottomY = Math.max(innerTopY + 10, y - 2);
+      break;
+    }
+  }
+
+  // Ensure sensible inner bar height
+  const minH = Math.max(14, Math.round(anchor.h * 0.95));
+  const maxH = Math.max(22, Math.round(anchor.h * 1.65));
+  if (innerBottomY - innerTopY + 1 < minH) {
+    const mid = Math.round(anchor.y + anchor.h * 0.5);
+    innerTopY = Math.max(0, mid - Math.ceil(minH / 2));
+    innerBottomY = Math.min(fh - 1, innerTopY + minH - 1);
+  } else if (innerBottomY - innerTopY + 1 > maxH) {
+    const mid = Math.round(anchor.y + anchor.h * 0.5);
+    innerTopY = Math.max(0, mid - Math.ceil(maxH / 2));
+    innerBottomY = Math.min(fh - 1, innerTopY + maxH - 1);
+  }
+
+  const innerH = Math.max(1, innerBottomY - innerTopY + 1);
+
+  // 3. Detect crisp 1px vertical grey cell divider to the right of the numeric area
+  const searchRightMin = Math.min(
+    fw - 2,
+    Math.round(cellLeftX + Math.max(24, anchor.w * opts.minWidthMult)),
+  );
+  const searchRightMax = Math.min(
+    fw - 2,
+    opts.hardMaxRightX !== undefined ? Math.max(searchRightMin, Math.round(opts.hardMaxRightX)) : fw - 2,
+    Math.round(cellLeftX + Math.max(70, anchor.w * opts.maxWidthMult)),
+  );
+
+  let dividerX: number | null = null;
+  for (let x = searchRightMin; x <= searchRightMax; x += 1) {
+    let divHits = 0;
+    let prevDarkHits = 0;
+    let lumSum = 0;
+    for (let y = innerTopY; y <= innerBottomY; y += 1) {
+      const l = pxLum(x, y);
+      lumSum += l;
+      if (l >= bgLum + 10 && l <= bgLum + 130 && pxChroma(x, y) <= 26) {
+        divHits += 1;
+      }
+      if (x >= 2 && pxLum(x - 2, y) <= bgLum + 26) {
+        prevDarkHits += 1;
+      }
+    }
+    const meanL = lumSum / innerH;
+    // Vertical cell separator: tall neutral grey line preceded by dark interior space
+    if (
+      divHits / innerH >= 0.65 &&
+      meanL >= bgLum + 12 &&
+      meanL <= bgLum + 95 &&
+      prevDarkHits / innerH >= 0.55
+    ) {
+      dividerX = x;
+      break;
+    }
+  }
+
+  let cellRightX: number;
+  if (dividerX !== null) {
+    cellRightX = Math.max(cellLeftX + 16, dividerX - 3);
+  } else {
+    // Fallback when HUD theme has no visible divider: extend past default width + any visible right-aligned digits
+    const defaultRight = Math.min(
+      searchRightMax,
+      Math.round(cellLeftX + anchor.w * opts.defaultWidthMult),
+    );
+    let rightmostDigitX = -1;
+    const digitScanEnd = Math.min(searchRightMax, Math.round(cellLeftX + anchor.w * (opts.defaultWidthMult + 1.4)));
+    for (let x = cellLeftX; x <= digitScanEnd; x += 1) {
+      let brightNeutral = 0;
+      let colorful = 0;
+      for (let y = innerTopY; y <= innerBottomY; y += 1) {
+        const l = pxLum(x, y);
+        const c = pxChroma(x, y);
+        if (l >= bgLum + 48 && c <= 38) brightNeutral += 1;
+        else if (c >= 48 && l >= bgLum + 25) colorful += 1;
+      }
+      // Stop if we hit a colorful icon of the next HUD cell
+      if (x > searchRightMin && colorful >= Math.max(4, Math.floor(innerH * 0.3))) {
+        if (rightmostDigitX >= 0) break;
+      }
+      if (brightNeutral >= 2) {
+        rightmostDigitX = x;
+      }
+    }
+    const digitBound = rightmostDigitX >= 0 ? Math.min(searchRightMax, rightmostDigitX + 6) : defaultRight;
+    cellRightX = Math.max(cellLeftX + 16, Math.max(defaultRight, digitBound));
+  }
+
+  if (opts.hardMaxRightX !== undefined) {
+    cellRightX = Math.min(cellRightX, Math.max(cellLeftX + 16, Math.round(opts.hardMaxRightX) - 3));
+  }
+
+  // Silence unused var lint
+  void spanX;
+
+  return clampRect(
+    cellLeftX,
+    innerTopY,
+    Math.max(16, cellRightX - cellLeftX + 1),
+    innerH,
+    fw,
+    fh,
+  );
+}
+
+/**
  * Fallback detector for the bright green horizontal EXP bar at the bottom of the screen.
  */
 function findGreenExpBarY(frame: RawPatch): number | null {
@@ -1016,10 +1221,14 @@ export async function autoDetectTrackerZones(
   const defaultScales = Array.from(
     new Set([
       Number((baseScale * 1.0).toFixed(2)),
-      Number((baseScale * 0.75).toFixed(2)),
       Number((baseScale * 0.85).toFixed(2)),
-      Number((baseScale * 1.25).toFixed(2)),
+      Number((baseScale * 0.78).toFixed(2)),
+      Number((baseScale * 0.72).toFixed(2)),
       Number((baseScale * 0.67).toFixed(2)),
+      Number((baseScale * 0.92).toFixed(2)),
+      Number((baseScale * 1.12).toFixed(2)),
+      Number((baseScale * 1.25).toFixed(2)),
+      Number((baseScale * 0.60).toFixed(2)),
     ]),
   ).filter((s) => s >= 0.45 && s <= 2.0);
 
@@ -1073,15 +1282,13 @@ export async function autoDetectTrackerZones(
     );
     if (m) {
       if (m.score >= 0.72) detectedHudScale = m.scale;
-      // Percentage text sits immediately right of "EXP" label (e.g. "61.6930%")
-      zones.expPercent = clampRect(
-        m.x + m.w * 1.15,
-        m.y - m.h * 0.1,
-        m.w * 3.8,
-        m.h * 1.25,
-        fw,
-        fh,
-      );
+      // Use structural HUD divider detection so EXP % stops cleanly before the next bar cell (e.g. bonus %)
+      zones.expPercent = refineHudBarCellRect(frame, m, greenBarY, {
+        iconGapRatio: 0.18,
+        minWidthMult: 2.4,
+        defaultWidthMult: 4.1,
+        maxWidthMult: 5.8,
+      });
       scores.expPercent = Number(m.score.toFixed(2));
       foundLabels.push('% опыта');
     } else if (greenBarY !== null) {
@@ -1116,12 +1323,12 @@ export async function autoDetectTrackerZones(
     }
     if (m) {
       if (detectedHudScale === null && m.score >= 0.74) detectedHudScale = m.scale;
-      // Crop inner digit area cleanly inside the ornate gold frame
+      // Crop inner digit area cleanly inside the ornate gold corner brackets
       zones.level = clampRect(
-        m.x + m.w * 0.16,
-        m.y + m.h * 0.18,
-        m.w * 0.68,
-        m.h * 0.64,
+        m.x + m.w * 0.18,
+        m.y + m.h * 0.20,
+        m.w * 0.64,
+        m.h * 0.60,
         fw,
         fh,
       );
@@ -1156,14 +1363,13 @@ export async function autoDetectTrackerZones(
     if (m) {
       adenaMatch = m;
       if (m.score >= 0.74) detectedHudScale = m.scale;
-      zones.adena = clampRect(
-        m.x + m.w * 1.15,
-        m.y - m.h * 0.05,
-        m.w * 4.05,
-        m.h * 1.0,
-        fw,
-        fh,
-      );
+      // Detect exact vertical cell divider after Adena (before Inventory Bag) so even 12-digit Adena never clips
+      zones.adena = refineHudBarCellRect(frame, m, greenBarY, {
+        iconGapRatio: 0.20,
+        minWidthMult: 3.2,
+        defaultWidthMult: 5.8,
+        maxWidthMult: 8.6,
+      });
       scores.adena = Number(m.score.toFixed(2));
       foundLabels.push('Адена');
     }
@@ -1211,14 +1417,20 @@ export async function autoDetectTrackerZones(
       );
     }
     if (m) {
-      zones.coins = clampRect(
-        m.x + m.w * 1.22,
-        m.y,
-        m.w * 4.25,
-        m.h * 1.05,
-        fw,
-        fh,
-      );
+      // If Adena sits to the right on the same bar, cap Coins strictly before the divider left of Adena
+      const adenaRightCap =
+        adenaMatch &&
+        adenaMatch.x > m.x + m.w &&
+        Math.abs(adenaMatch.y - m.y) <= Math.max(24, m.h * 1.5)
+          ? adenaMatch.x - 2
+          : undefined;
+      zones.coins = refineHudBarCellRect(frame, m, greenBarY, {
+        iconGapRatio: 0.26,
+        minWidthMult: 2.8,
+        defaultWidthMult: 5.2,
+        maxWidthMult: 7.8,
+        hardMaxRightX: adenaRightCap,
+      });
       scores.coins = Number(m.score.toFixed(2));
       foundLabels.push('Монеты');
     }

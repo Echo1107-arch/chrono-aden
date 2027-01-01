@@ -1726,21 +1726,26 @@ export function TrackerView({
                   }}
                   className="flex-1 min-w-[200px] max-w-md px-3 py-1.5 text-xs bg-[#0C0F14] border border-[#283344] rounded-md text-[#F1F5F9] focus:outline-none focus:border-[#D4A14A]"
                 >
-                  <option value="">— Выберите окно для «{selectedChar.name}» —</option>
-                  {desktopWindows.map((w) => {
-                    const ownerChar = characters.find(
-                      (c) =>
-                        c.id !== selectedChar.id &&
-                        multiTracker.getCharRuntime(c.id).windowId === w.id,
-                    );
-                    return (
-                      <option key={w.id} value={w.id}>
-                        {w.kind === 'screen' ? 'Экран: ' : ''}
-                        {w.name}
-                        {ownerChar ? ` [привязано: ${ownerChar.name}]` : ''}
-                      </option>
-                    );
-                  })}
+                  <option value="">
+                    {desktopWindows.some((w) => w.kind !== 'screen')
+                      ? `— Выберите окно L2 для «${selectedChar.name}» —`
+                      : '— Окна Lineage 2 не найдены (нажмите «Обновить») —'}
+                  </option>
+                  {desktopWindows
+                    .filter((w) => w.kind !== 'screen' && !w.id.startsWith('screen:'))
+                    .map((w) => {
+                      const ownerChar = characters.find(
+                        (c) =>
+                          c.id !== selectedChar.id &&
+                          multiTracker.getCharRuntime(c.id).windowId === w.id,
+                      );
+                      return (
+                        <option key={w.id} value={w.id}>
+                          {w.name}
+                          {ownerChar ? ` [привязано: ${ownerChar.name}]` : ''}
+                        </option>
+                      );
+                    })}
                 </select>
                 <button
                   type="button"

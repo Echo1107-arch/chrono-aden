@@ -257,6 +257,7 @@ function preprocessHudCurrencyZone(
   naturalW: number,
   naturalH: number,
   rect: NormalizedRect,
+  mode: 'standard' | 'crisp' = 'standard',
 ): string {
   const srcX = Math.max(0, Math.round(rect.x * naturalW));
   const srcY = Math.max(0, Math.round(rect.y * naturalH));
@@ -303,7 +304,7 @@ function preprocessHudCurrencyZone(
         const mx = r >= g ? (r >= b ? r : b) : (g >= b ? g : b);
         const mn = r <= g ? (r <= b ? r : b) : (g <= b ? g : b);
         lumSum += lum;
-        if (lum >= medianBg + 20 && mx - mn <= 36) brightNeutral += 1;
+        if (lum >= medianBg + 18 && mx - mn <= 32) brightNeutral += 1;
         if (g >= 120 && g - r >= 35 && g - b >= 35) greenBar += 1;
       }
       if (greenBar / srcW >= 0.4) {
@@ -312,7 +313,7 @@ function preprocessHudCurrencyZone(
       }
       if (y < edgeBandY || y >= srcH - edgeBandY) {
         const meanLum = lumSum / srcW;
-        if (brightNeutral / srcW >= 0.55 && meanLum >= medianBg + 16) {
+        if (brightNeutral / srcW >= 0.55 && meanLum >= medianBg + 14) {
           rowExcluded[y] = 1;
         }
       }
@@ -324,8 +325,7 @@ function preprocessHudCurrencyZone(
     let y1 = srcH - 1;
     while (y1 > y0 && rowExcluded[y1]) y1 -= 1;
 
-    // Also skip past any isolated thin border row separated inside top/bottom margin
-    const midY = (srcH >> 1);
+    const midY = srcH >> 1;
     for (let y = midY; y >= y0; y -= 1) {
       if (rowExcluded[y]) {
         y0 = y + 1;
@@ -343,33 +343,39 @@ function preprocessHudCurrencyZone(
       y1 = srcH - 1;
     }
 
-    // 3. Exclude thin vertical border columns near left/right edges
+    // 3. Exclude thin grey vertical border columns near left/right edges (never strip bright white digits!)
     const activeH = Math.max(1, y1 - y0 + 1);
-    const edgeBandX = Math.max(2, Math.floor(srcW * 0.12));
+    const edgeBandX = Math.max(2, Math.floor(srcW * 0.10));
     let x0 = 0;
     let x1 = srcW - 1;
     for (let x = 0; x < edgeBandX && x < x1 - 8; x += 1) {
       let bn = 0;
+      let lumSum = 0;
       for (let y = y0; y <= y1; y += 1) {
-        if (pxLum(x, y) >= medianBg + 20 && pxChroma(x, y) <= 36) bn += 1;
+        const l = pxLum(x, y);
+        lumSum += l;
+        if (l >= medianBg + 14 && l <= medianBg + 115 && pxChroma(x, y) <= 28) bn += 1;
       }
-      if (bn / activeH >= 0.58) x0 = x + 1;
+      if (bn / activeH >= 0.65 && lumSum / activeH <= medianBg + 95) x0 = x + 1;
     }
     for (let x = srcW - 1; x >= srcW - edgeBandX && x > x0 + 8; x -= 1) {
       let bn = 0;
+      let lumSum = 0;
       for (let y = y0; y <= y1; y += 1) {
-        if (pxLum(x, y) >= medianBg + 20 && pxChroma(x, y) <= 36) bn += 1;
+        const l = pxLum(x, y);
+        lumSum += l;
+        if (l >= medianBg + 14 && l <= medianBg + 115 && pxChroma(x, y) <= 28) bn += 1;
       }
-      if (bn / activeH >= 0.58) x1 = x - 1;
+      if (bn / activeH >= 0.65 && lumSum / activeH <= medianBg + 95) x1 = x - 1;
     }
 
     // 4. Find horizontal clusters of neutral bright glyph pixels and keep the rightmost cluster
-    const fgLumThreshold = medianBg + 48;
+    const fgLumThreshold = medianBg + (mode === 'crisp' ? 54 : 46);
     const colHits = new Int32Array(srcW);
     for (let x = x0; x <= x1; x += 1) {
       let hits = 0;
       for (let y = y0; y <= y1; y += 1) {
-        if (pxLum(x, y) >= fgLumThreshold && pxChroma(x, y) <= 44) hits += 1;
+        if (pxLum(x, y) >= fgLumThreshold && pxChroma(x, y) <= 42) hits += 1;
       }
       colHits[x] = hits;
     }
@@ -422,7 +428,7 @@ function preprocessHudCurrencyZone(
         for (let x = clusterStart; x <= clusterEnd; x += 1) {
           const lum = pxLum(x, y);
           const chroma = pxChroma(x, y);
-          if (lum >= medianBg + 38 && chroma <= 48) {
+          if (lum >= medianBg + 36 && chroma <= 44) {
             if (y < gMinY) gMinY = y;
             if (y > gMaxY) gMaxY = y;
             if (lum > maxSeen) maxSeen = lum;
@@ -443,11 +449,11 @@ function preprocessHudCurrencyZone(
     const cropH = Math.max(4, cropY1 - cropY0 + 1);
 
     // 5. Upscale tight crop sharply with generous white margin so Tesseract reads strokes effortlessly
-    const targetH = 68;
-    const scale = Math.max(2.5, Math.min(6, targetH / cropH));
+    const targetH = mode === 'crisp' ? 76 : 68;
+    const scale = Math.max(2.6, Math.min(6, targetH / cropH));
     const dstW = Math.max(28, Math.min(1200, Math.round(cropW * scale)));
-    const dstH = Math.max(36, Math.min(160, Math.round(cropH * scale)));
-    const pad = 16;
+    const dstH = Math.max(36, Math.min(168, Math.round(cropH * scale)));
+    const pad = 18;
 
     const outCanvas = document.createElement('canvas');
     outCanvas.width = dstW + pad * 2;
@@ -464,16 +470,36 @@ function preprocessHudCurrencyZone(
       const imageData = outCtx.getImageData(pad, pad, dstW, dstH);
       const outData = imageData.data;
 
-      // Adaptive ramp: pixels <= lowT (bg + black drop shadow) -> pure white (255),
-      // pixels >= highT (bright glyph cores) -> pure black (0).
-      const highT = Math.min(medianBg + 128, Math.max(medianBg + 72, glyphPeak - 22));
-      const lowT = Math.min(highT - 30, medianBg + 30);
+      // Adaptive ramp with chroma rejection: rejects colored 3D/spell/yellow range-ring bleed
+      // through the semi-transparent L2 status bar while keeping neutral white HUD digits crisp.
+      const highT =
+        mode === 'crisp'
+          ? Math.min(medianBg + 136, Math.max(medianBg + 82, glyphPeak - 16))
+          : Math.min(medianBg + 128, Math.max(medianBg + 72, glyphPeak - 22));
+      const lowT =
+        mode === 'crisp'
+          ? Math.min(highT - 24, medianBg + 42)
+          : Math.min(highT - 30, medianBg + 30);
       const span = Math.max(1, highT - lowT);
 
       for (let i = 0; i < outData.length; i += 4) {
-        const lum = 0.299 * outData[i] + 0.587 * outData[i + 1] + 0.114 * outData[i + 2];
-        const t = (lum - lowT) / span;
-        const val = t <= 0 ? 255 : t >= 1 ? 0 : Math.round((1 - t) * 255);
+        const r = outData[i];
+        const g = outData[i + 1];
+        const b = outData[i + 2];
+        const mx = r >= g ? (r >= b ? r : b) : (g >= b ? g : b);
+        const mn = r <= g ? (r <= b ? r : b) : (g <= b ? g : b);
+        const chroma = mx - mn;
+
+        let val: number;
+        if (chroma >= 54) {
+          // Pure colorful background bleed (yellow combat ring, coin gold, spell flash) -> white
+          val = 255;
+        } else {
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          const chromaPenalty = chroma > 34 ? ((chroma - 34) / 20) * 55 : 0;
+          const t = (lum - chromaPenalty - lowT) / span;
+          val = t <= 0 ? 255 : t >= 1 ? 0 : Math.round((1 - t) * 255);
+        }
         outData[i] = val;
         outData[i + 1] = val;
         outData[i + 2] = val;
@@ -489,6 +515,86 @@ function preprocessHudCurrencyZone(
   } finally {
     rawCanvas.width = 0;
     rawCanvas.height = 0;
+  }
+}
+
+/**
+ * Dedicated preprocessor for the L2 character level badge (warm gold/cream digits inside a dark blue
+ * square frame with ornate gold corner brackets). Masks out the 4 outer corner triangles so gold frame
+ * brackets never bleed into Tesseract as phantom "1" or "7" digits.
+ */
+function preprocessLevelZone(
+  source: CanvasImageSource,
+  naturalW: number,
+  naturalH: number,
+  rect: NormalizedRect,
+): string {
+  const srcX = Math.max(0, Math.round(rect.x * naturalW));
+  const srcY = Math.max(0, Math.round(rect.y * naturalH));
+  const srcW = Math.max(6, Math.min(naturalW - srcX, Math.round(rect.w * naturalW)));
+  const srcH = Math.max(6, Math.min(naturalH - srcY, Math.round(rect.h * naturalH)));
+
+  const targetH = Math.max(64, Math.min(96, srcH * 4.5));
+  const scale = Math.max(2.5, Math.min(6, targetH / srcH));
+  const dstW = Math.max(36, Math.min(320, Math.round(srcW * scale)));
+  const dstH = Math.max(36, Math.min(200, Math.round(srcH * scale)));
+  const pad = 18;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = dstW + pad * 2;
+  canvas.height = dstH + pad * 2;
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return '';
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, srcX, srcY, srcW, srcH, pad, pad, dstW, dstH);
+
+    const imageData = ctx.getImageData(pad, pad, dstW, dstH);
+    const data = imageData.data;
+    const medianBg = estimateMedianLuminance(data);
+
+    const lowT = Math.min(135, medianBg + 34);
+    const highT = Math.min(215, Math.max(lowT + 38, medianBg + 95));
+    const span = Math.max(1, highT - lowT);
+
+    for (let y = 0; y < dstH; y += 1) {
+      const ny = (y + 0.5) / dstH;
+      for (let x = 0; x < dstW; x += 1) {
+        const nx = (x + 0.5) / dstW;
+        const i = (y * dstW + x) * 4;
+        // Mask out extreme corner triangles where ornate gold frame brackets can protrude
+        const dxEdge = Math.min(nx, 1 - nx);
+        const dyEdge = Math.min(ny, 1 - ny);
+        if (dxEdge + dyEdge < 0.16) {
+          data[i] = 255;
+          data[i + 1] = 255;
+          data[i + 2] = 255;
+          data[i + 3] = 255;
+          continue;
+        }
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        // Level digits are warm beige/gold or white (r & g significantly brighter than dark blue bg)
+        const warmLum = 0.45 * r + 0.45 * g + 0.10 * b;
+        const t = (warmLum - lowT) / span;
+        const val = t <= 0 ? 255 : t >= 1 ? 0 : Math.round((1 - t) * 255);
+        data[i] = val;
+        data[i + 1] = val;
+        data[i + 2] = val;
+        data[i + 3] = 255;
+      }
+    }
+
+    ctx.putImageData(imageData, pad, pad);
+    return canvas.toDataURL('image/png');
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
   }
 }
 
@@ -546,12 +652,39 @@ export function parseOcrLevel(text: string): number | null {
 }
 
 export function parseOcrExpPercent(text: string): number | null {
-  const s = normalizeOcrDigits(text).replace(/,/g, '.').replace(/%/g, '');
-  const match = s.match(/\d{1,3}(?:\.\d{1,4})?/);
-  if (!match) return null;
-  const n = Number.parseFloat(match[0]);
-  if (!Number.isFinite(n) || n < 0 || n > 100) return null;
-  return Number(n.toFixed(2));
+  const s = normalizeOcrDigits(text).replace(/,/g, '.');
+  const hasPercent = s.includes('%');
+  const cleaned = s.replace(/%/g, '').trim();
+  const match = cleaned.match(/\d{1,3}(?:\.\d{1,4})?/);
+  if (match) {
+    const n = Number.parseFloat(match[0]);
+    if (Number.isFinite(n) && n >= 0 && n <= 100) {
+      return Number(n.toFixed(2));
+    }
+  }
+  // Recover L2 4-decimal EXP format when Tesseract drops the tiny 1px decimal dot (e.g. "381972%" -> 38.20%)
+  if (hasPercent) {
+    const digitsOnly = cleaned.replace(/[^\d]/g, '');
+    if (digitsOnly.length === 5 || digitsOnly.length === 6) {
+      const recovered = Number.parseFloat(
+        `${digitsOnly.slice(0, -4)}.${digitsOnly.slice(-4)}`,
+      );
+      if (Number.isFinite(recovered) && recovered >= 0 && recovered <= 100) {
+        return Number(recovered.toFixed(2));
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Checks whether an OCR currency string follows valid L2 3-digit comma grouping
+ * (e.g. "164,346,805", "117,250", "5,000", "850").
+ */
+function isCleanCommaGroupedCurrency(text: string): boolean {
+  const compact = normalizeOcrDigits(text).replace(/\s+/g, '');
+  if (!compact) return false;
+  return /^\d{1,3}(?:[,.]\d{3})*$/.test(compact);
 }
 
 export function parseOcrStrictInteger(text: string): number | null {
@@ -602,6 +735,7 @@ export interface TrackerScanOptions {
   cooldownTrackedIds?: Set<string>;
 }
 
+const WHITELIST_LEVEL = '0123456789';
 const WHITELIST_INT = '0123456789,. ';
 const WHITELIST_COUNT = '0123456789,. kKmMbB';
 const WHITELIST_CONSUMABLE_COUNT = '0123456789,.+ kKmMbB';
@@ -1274,8 +1408,9 @@ function parseOcrShotStack(
 }
 
 function getWhitelistForField(field: TrackerScanField): string {
+  if (field === 'level') return WHITELIST_LEVEL;
   if (field === 'expPercent') return WHITELIST_PCT;
-  if (field === 'level' || field === 'expRaw' || field === 'adena' || field === 'coins') {
+  if (field === 'expRaw' || field === 'adena' || field === 'coins') {
     return WHITELIST_INT;
   }
   return WHITELIST_COUNT;
@@ -1286,6 +1421,330 @@ function parseValueForField(field: TrackerScanField, text: string): number | nul
   if (field === 'expPercent') return parseOcrExpPercent(text);
   if (field === 'adena' || field === 'coins') return parseOcrStrictInteger(text);
   return parseOcrIntegerCount(text);
+}
+
+/**
+ * Occlusion guard for bottom L2 status bar cells (Adena, Einhasad Coins, EXP %).
+ * Only applies when the zone sits on the bottom bar (rect.y >= 0.84) so manual crops inside
+ * an open inventory window are never blocked. Returns false if an in-game window covers the bar.
+ */
+function isBottomHudBarVisible(
+  source: CanvasImageSource,
+  naturalW: number,
+  naturalH: number,
+  rect: NormalizedRect,
+): boolean {
+  if (rect.y < 0.84) return true;
+
+  const srcX = Math.max(0, Math.round(rect.x * naturalW));
+  const srcY = Math.max(0, Math.round(rect.y * naturalH));
+  const srcW = Math.max(8, Math.min(naturalW - srcX, Math.round(rect.w * naturalW)));
+  const srcH = Math.max(6, Math.min(naturalH - srcY, Math.round(rect.h * naturalH)));
+
+  const padTop = Math.min(srcY, 14);
+  const padBot = Math.min(naturalH - (srcY + srcH), 16);
+  const capY = srcY - padTop;
+  const capH = srcH + padTop + padBot;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = srcW;
+  canvas.height = capH;
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return true;
+    ctx.drawImage(source, srcX, capY, srcW, capH, 0, 0, srcW, capH);
+    const { data } = ctx.getImageData(0, 0, srcW, capH);
+
+    const pxLum = (x: number, y: number): number => {
+      const i = (y * srcW + x) * 4;
+      return 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    };
+    const pxChroma = (x: number, y: number): number => {
+      const i = (y * srcW + x) * 4;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const mx = r >= g ? (r >= b ? r : b) : (g >= b ? g : b);
+      const mn = r <= g ? (r <= b ? r : b) : (g <= b ? g : b);
+      return mx - mn;
+    };
+
+    // 1. Check that cell interior is dark neutral HUD (not covered by bright dialog, map, or colorful items)
+    const innerY0 = padTop;
+    const innerY1 = padTop + srcH - 1;
+    const lumHist = new Uint32Array(256);
+    let innerTotal = 0;
+    let colorfulInner = 0;
+    const xStep = Math.max(1, Math.floor(srcW / 60));
+
+    for (let y = innerY0; y <= innerY1; y += 1) {
+      for (let x = 0; x < srcW; x += xStep) {
+        const l = pxLum(x, y);
+        const c = pxChroma(x, y);
+        const bin = l <= 0 ? 0 : l >= 255 ? 255 : Math.round(l);
+        lumHist[bin] += 1;
+        innerTotal += 1;
+        if (c >= 48 && l >= 55) colorfulInner += 1;
+      }
+    }
+
+    if (innerTotal === 0) return true;
+    const half = innerTotal >> 1;
+    let acc = 0;
+    let medianBg = 32;
+    for (let v = 0; v < 256; v += 1) {
+      acc += lumHist[v];
+      if (acc >= half) {
+        medianBg = v;
+        break;
+      }
+    }
+
+    if (medianBg > 78 || colorfulInner / innerTotal >= 0.28) {
+      return false;
+    }
+
+    // 2. Verify bottom-bar structural chrome: horizontal grey top bevel edge OR bottom green EXP bar
+    const bevelEndY = Math.min(capH - 3, padTop + Math.floor(srcH * 0.38));
+    let hasTopBevel = false;
+    for (let y = 0; y <= bevelEndY; y += 1) {
+      let edgeHits = 0;
+      let samples = 0;
+      for (let x = 0; x < srcW; x += xStep) {
+        samples += 1;
+        const l = pxLum(x, y);
+        const c = pxChroma(x, y);
+        const lBelow = pxLum(x, y + 2);
+        if (c <= 34 && l - lBelow >= 10 && l >= medianBg + 10) {
+          edgeHits += 1;
+        }
+      }
+      if (samples >= 6 && edgeHits / samples >= 0.52) {
+        hasTopBevel = true;
+        break;
+      }
+    }
+    if (hasTopBevel) return true;
+
+    // Fallback chrome check: bright green horizontal EXP bar just below the cell
+    const greenStartY = Math.min(capH - 1, padTop + Math.floor(srcH * 0.6));
+    for (let y = greenStartY; y < capH; y += 1) {
+      let greenHits = 0;
+      let samples = 0;
+      for (let x = 0; x < srcW; x += xStep) {
+        samples += 1;
+        const i = (y * srcW + x) * 4;
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        if (g >= 120 && g - r >= 35 && g - b >= 35) greenHits += 1;
+      }
+      if (samples >= 6 && greenHits / samples >= 0.40) {
+        return true;
+      }
+    }
+
+    return false;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+/**
+ * Occlusion guard for the top-left L2 character level badge.
+ * Expands slightly around the inner digit crop to check whether at least 3 of the 4 ornate golden
+ * corner brackets are still visible. Only applies to standard top-left placements.
+ */
+function isLevelBadgeFrameVisible(
+  source: CanvasImageSource,
+  naturalW: number,
+  naturalH: number,
+  rect: NormalizedRect,
+): boolean {
+  if (rect.x > 0.35 || rect.y > 0.30) return true;
+
+  const srcX = Math.max(0, Math.round(rect.x * naturalW));
+  const srcY = Math.max(0, Math.round(rect.y * naturalH));
+  const srcW = Math.max(6, Math.min(naturalW - srcX, Math.round(rect.w * naturalW)));
+  const srcH = Math.max(6, Math.min(naturalH - srcY, Math.round(rect.h * naturalH)));
+
+  const padX = Math.max(5, Math.round(srcW * 0.38));
+  const padY = Math.max(5, Math.round(srcH * 0.40));
+  const bx0 = Math.max(0, srcX - padX);
+  const by0 = Math.max(0, srcY - padY);
+  const bx1 = Math.min(naturalW, srcX + srcW + padX);
+  const by1 = Math.min(naturalH, srcY + srcH + padY);
+  const bw = Math.max(12, bx1 - bx0);
+  const bh = Math.max(12, by1 - by0);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = bw;
+  canvas.height = bh;
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return true;
+    ctx.drawImage(source, bx0, by0, bw, bh, 0, 0, bw, bh);
+    const { data } = ctx.getImageData(0, 0, bw, bh);
+
+    const cw = Math.max(4, Math.round(bw * 0.38));
+    const ch = Math.max(4, Math.round(bh * 0.38));
+    const corners: [number, number][] = [
+      [0, 0],
+      [bw - cw, 0],
+      [0, bh - ch],
+      [bw - cw, bh - ch],
+    ];
+    const minGoldPerCorner = bw < 24 ? 2 : 3;
+    let goldCorners = 0;
+
+    for (const [cx0, cy0] of corners) {
+      let goldPx = 0;
+      for (let y = cy0; y < cy0 + ch; y += 1) {
+        for (let x = cx0; x < cx0 + cw; x += 1) {
+          const i = (y * bw + x) * 4;
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          if (r >= 115 && g >= 85 && r - b >= 32 && g - b >= 18) {
+            goldPx += 1;
+          }
+        }
+      }
+      if (goldPx >= minGoldPerCorner) goldCorners += 1;
+    }
+
+    return goldCorners >= 3;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+/**
+ * Occlusion guard for L2 Soulshot/Spiritshot quick-slots.
+ * Checks for the invariant 3-layer metallic bronze/grey square slot frame (bright metallic rim
+ * flanked by dark outline pixels) around the 4 sides of the slot. If an in-game window (inventory,
+ * map, NPC dialog, settings) covers the shot bar, returns false so we keep the last known shot state
+ * instead of firing false "Нет зарядов" alerts.
+ */
+function isShotSlotFrameVisible(
+  source: CanvasImageSource,
+  naturalW: number,
+  naturalH: number,
+  rect: NormalizedRect,
+): boolean {
+  if (!isRoughlySquareSlot(rect, naturalW, naturalH)) return true;
+
+  const srcX = Math.max(0, Math.round(rect.x * naturalW));
+  const srcY = Math.max(0, Math.round(rect.y * naturalH));
+  const srcW = Math.max(12, Math.min(naturalW - srcX, Math.round(rect.w * naturalW)));
+  const srcH = Math.max(12, Math.min(naturalH - srcY, Math.round(rect.h * naturalH)));
+
+  const pad = 2;
+  const bx0 = Math.max(0, srcX - pad);
+  const by0 = Math.max(0, srcY - pad);
+  const bx1 = Math.min(naturalW, srcX + srcW + pad);
+  const by1 = Math.min(naturalH, srcY + srcH + pad);
+  const bw = bx1 - bx0;
+  const bh = by1 - by0;
+  if (bw < 14 || bh < 14) return true;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = bw;
+  canvas.height = bh;
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return true;
+    ctx.drawImage(source, bx0, by0, bw, bh, 0, 0, bw, bh);
+    const { data } = ctx.getImageData(0, 0, bw, bh);
+
+    const isMetalRim = (x: number, y: number): boolean => {
+      if (x < 0 || x >= bw || y < 0 || y >= bh) return false;
+      const i = (y * bw + x) * 4;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const l = 0.299 * r + 0.587 * g + 0.114 * b;
+      const mx = r >= g ? (r >= b ? r : b) : (g >= b ? g : b);
+      const mn = r <= g ? (r <= b ? r : b) : (g <= b ? g : b);
+      const ch = mx - mn;
+      return l >= 68 && ch <= 75 && r >= b - 10;
+    };
+    const isDarkRim = (x: number, y: number): boolean => {
+      if (x < 0 || x >= bw || y < 0 || y >= bh) return false;
+      const i = (y * bw + x) * 4;
+      const l = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      return l < 56;
+    };
+
+    const ox = srcX - bx0;
+    const oy = srcY - by0;
+    const xStart = ox + 2;
+    const xEnd = ox + srcW - 2;
+    const yStart = oy + 2;
+    const yEnd = oy + srcH - 2;
+    const xSpan = Math.max(1, xEnd - xStart);
+    const ySpan = Math.max(1, yEnd - yStart);
+
+    let topM = 0;
+    let topD = 0;
+    let botM = 0;
+    let botD = 0;
+    for (let x = xStart; x < xEnd; x += 1) {
+      let fm = false;
+      let fd = false;
+      for (let dy = -1; dy <= 3; dy += 1) {
+        if (!fm && isMetalRim(x, oy + dy)) fm = true;
+        if (!fd && isDarkRim(x, oy + dy)) fd = true;
+      }
+      if (fm) topM += 1;
+      if (fd) topD += 1;
+
+      fm = false;
+      fd = false;
+      for (let dy = -3; dy <= 1; dy += 1) {
+        if (!fm && isMetalRim(x, oy + srcH - 1 + dy)) fm = true;
+        if (!fd && isDarkRim(x, oy + srcH - 1 + dy)) fd = true;
+      }
+      if (fm) botM += 1;
+      if (fd) botD += 1;
+    }
+
+    let leftM = 0;
+    let leftD = 0;
+    let rightM = 0;
+    let rightD = 0;
+    for (let y = yStart; y < yEnd; y += 1) {
+      let fm = false;
+      let fd = false;
+      for (let dx = -1; dx <= 3; dx += 1) {
+        if (!fm && isMetalRim(ox + dx, y)) fm = true;
+        if (!fd && isDarkRim(ox + dx, y)) fd = true;
+      }
+      if (fm) leftM += 1;
+      if (fd) leftD += 1;
+
+      fm = false;
+      fd = false;
+      for (let dx = -3; dx <= 1; dx += 1) {
+        if (!fm && isMetalRim(ox + srcW - 1 + dx, y)) fm = true;
+        if (!fd && isDarkRim(ox + srcW - 1 + dx, y)) fd = true;
+      }
+      if (fm) rightM += 1;
+      if (fd) rightD += 1;
+    }
+
+    const metalRatios = [topM / xSpan, botM / xSpan, leftM / ySpan, rightM / ySpan];
+    const darkRatios = [topD / xSpan, botD / xSpan, leftD / ySpan, rightD / ySpan];
+    const metalEdges = metalRatios.filter((r) => r >= 0.58).length;
+    const darkEdges = darkRatios.filter((r) => r >= 0.45).length;
+
+    return metalEdges >= 3 && darkEdges >= 2;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 export function captureFrameDataUrlFromVideo(video: HTMLVideoElement): string | null {
@@ -1365,7 +1824,12 @@ export async function scanTrackerZonesFromSource(
       if (!rect) continue;
       // Soulshots & spiritshots rule: "Есть" (1) only if icon is present AND stack is 99+ (or >= 99);
       // if icon is missing/dimmed or stack < 99 -> "Нет" (0).
+      // Skip completely if an in-game window covers the slot's metallic frame (preserve last valid state).
       if (field === 'soulshots' || field === 'spiritshots') {
+        if (!isShotSlotFrameVisible(drawSource, naturalW, naturalH, rect)) {
+          presenceSamples[field] = 'occluded';
+          continue;
+        }
         const presence = analyzeShotSlotPresence(drawSource, naturalW, naturalH, rect);
         if (!presence.present) {
           presenceFields[field] = 0;
@@ -1396,17 +1860,48 @@ export async function scanTrackerZonesFromSource(
         });
         continue;
       }
-      const isHudBarField = field === 'adena' || field === 'coins' || field === 'expPercent';
-      if (isHudBarField) {
-        const barPng = preprocessHudCurrencyZone(drawSource, naturalW, naturalH, rect);
+      if (field === 'level') {
+        if (!isLevelBadgeFrameVisible(drawSource, naturalW, naturalH, rect)) {
+          presenceSamples[field] = 'occluded';
+          continue;
+        }
+        const levelPng = preprocessLevelZone(drawSource, naturalW, naturalH, rect);
         const stdPng = preprocessNumericZone(drawSource, naturalW, naturalH, rect);
-        const primaryPng = barPng || stdPng;
+        const primaryPng = levelPng || stdPng;
         if (primaryPng) {
           jobs.push({
             key: field,
             kind: 'field',
             png: primaryPng,
             fallbackPng: stdPng && stdPng !== primaryPng ? stdPng : undefined,
+            fallbackPsm: '8',
+            whitelist: WHITELIST_LEVEL,
+          });
+        }
+        continue;
+      }
+      const isHudBarField = field === 'adena' || field === 'coins' || field === 'expPercent';
+      if (isHudBarField) {
+        if (!isBottomHudBarVisible(drawSource, naturalW, naturalH, rect)) {
+          presenceSamples[field] = 'occluded';
+          continue;
+        }
+        const barPng = preprocessHudCurrencyZone(drawSource, naturalW, naturalH, rect, 'standard');
+        const crispPng = preprocessHudCurrencyZone(drawSource, naturalW, naturalH, rect, 'crisp');
+        const stdPng = preprocessNumericZone(drawSource, naturalW, naturalH, rect);
+        const primaryPng = barPng || stdPng;
+        const secondaryPng =
+          crispPng && crispPng !== primaryPng
+            ? crispPng
+            : stdPng && stdPng !== primaryPng
+              ? stdPng
+              : undefined;
+        if (primaryPng) {
+          jobs.push({
+            key: field,
+            kind: 'field',
+            png: primaryPng,
+            fallbackPng: secondaryPng,
             fallbackPsm: field === 'adena' || field === 'coins' ? '8' : '7',
             whitelist: getWhitelistForField(field),
           });
@@ -1511,8 +2006,15 @@ export async function scanTrackerZonesFromSource(
 
       if (job.kind === 'field') {
         const field = job.key as TrackerScanField;
+        const isCurrency = field === 'adena' || field === 'coins';
         let parsed = parseValueForField(field, text);
-        if (parsed === null && job.fallbackPng) {
+        const primaryCleanCurrency = isCurrency && isCleanCommaGroupedCurrency(text);
+        // Re-verify with crisp secondary pass if primary failed OR produced malformed thousands grouping (e.g. comma read as "1")
+        const shouldVerifyWithFallback =
+          Boolean(job.fallbackPng) &&
+          (parsed === null || (isCurrency && !primaryCleanCurrency));
+
+        if (shouldVerifyWithFallback && job.fallbackPng) {
           const text2 = await recognizePngWithWhitelist(
             job.fallbackPng,
             job.whitelist,
@@ -1520,7 +2022,12 @@ export async function scanTrackerZonesFromSource(
             job.fallbackPsm ?? '7',
           );
           rawSamples[`${job.key}:fb`] = text2;
-          parsed = parseValueForField(field, text2);
+          const parsed2 = parseValueForField(field, text2);
+          if (parsed2 !== null) {
+            if (parsed === null || (isCurrency && isCleanCommaGroupedCurrency(text2))) {
+              parsed = parsed2;
+            }
+          }
         }
         if (parsed !== null) {
           fields[field] = parsed;

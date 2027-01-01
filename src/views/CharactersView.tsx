@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  Check,
   Crown,
   FolderPlus,
   Gem,
@@ -10,6 +11,7 @@ import {
   List,
   Pencil,
   Plus,
+  RotateCcw,
   Trash2,
   TrendingUp,
   Volume2,
@@ -17,6 +19,11 @@ import {
   X,
 } from 'lucide-react';
 import { CharacterEmblem } from '../components/CharacterEmblem';
+import {
+  type AdenaFarmRateStats,
+  type AdenaRateSample,
+  computeAdenaFarmRateForCharacters,
+} from '../lib/adenaFarmRate';
 import {
   formatCountdown,
   getBoostUrgency,
@@ -77,6 +84,9 @@ interface CharactersViewProps {
   customSounds: CustomAudioMeta[];
   bonusDefinitions: ServerBonusDefinition[];
   boostThresholds: BoostThresholds;
+  adenaRateSamples?: AdenaRateSample[];
+  onResetAdenaRate?: () => void;
+  liveTrackedByCharId?: Map<string, string>;
   onAddCharacter: () => void;
   onEditCharacter: (character: Character) => void;
   onDeleteCharacter: (charId: string) => void;
@@ -222,6 +232,9 @@ export function CharactersView({
   customSounds,
   bonusDefinitions,
   boostThresholds,
+  adenaRateSamples = [],
+  onResetAdenaRate,
+  liveTrackedByCharId,
   onAddCharacter,
   onEditCharacter,
   onDeleteCharacter,
@@ -239,18 +252,35 @@ export function CharactersView({
 }: CharactersViewProps) {
   const coinShortLabel = getCoinShortLabel(chronicle);
   const [layoutMode, setLayoutMode] = useState<CharacterLayoutMode>(() => loadLayoutMode());
-  const [selectedGroupId, setSelectedGroupId] = useState<string>('all');
+  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
 
-  const activeGroup = useMemo(
-    () => (selectedGroupId === 'all' ? null : groups.find((g) => g.id === selectedGroupId) ?? null),
-    [groups, selectedGroupId],
+  const selectedGroups = useMemo(() => {
+    const validIds = new Set(groups.map((g) => g.id));
+    return selectedGroupIds
+      .filter((id) => validIds.has(id))
+      .map((id) => groups.find((g) => g.id === id)!)
+      .filter(Boolean);
+  }, [groups, selectedGroupIds]);
+
+  const selectedGroupIdSet = useMemo(
+    () => new Set(selectedGroups.map((g) => g.id)),
+    [selectedGroups],
   );
 
+  const toggleGroupSelection = (groupId: string) => {
+    setSelectedGroupIds((prev) =>
+      prev.includes(groupId) ? prev.filter((id) => id !== groupId) : [...prev, groupId],
+    );
+  };
+
   const displayedCharacters = useMemo(() => {
-    if (!activeGroup) return characters;
-    const memberSet = new Set(activeGroup.characterIds);
+    if (selectedGroups.length === 0) return characters;
+    const memberSet = new Set<string>();
+    for (const g of selectedGroups) {
+      for (const charId of g.characterIds) memberSet.add(charId);
+    }
     return characters.filter((c) => memberSet.has(c.id));
-  }, [activeGroup, characters]);
+  }, [selectedGroups, characters]);
 
   const groupsByCharId = useMemo(() => {
     const map = new Map<string, CharacterGroup[]>();
@@ -264,32 +294,124 @@ export function CharactersView({
     return map;
   }, [groups]);
 
+  // Anchor rate computation strictly to the latest 15s sample timestamp so numbers refresh once per 15s
+  const sampleAnchorMs =
+    adenaRateSamples.length > 0 ? adenaRateSamples[adenaRateSamples.length - 1].tsMs : 0;
+
   const allTotals = useMemo(() => {
     let adena = 0;
     let coins = 0;
+    let trackedCount = 0;
     for (const ch of characters) {
       adena += ch.tracker?.adena ?? 0;
       coins += ch.tracker?.coins ?? 0;
+      if (liveTrackedByCharId?.has(ch.id)) trackedCount += 1;
     }
-    return { adena, coins };
-  }, [characters]);
+    const rateStats = computeAdenaFarmRateForCharacters(
+      adenaRateSamples,
+      characters.map((c) => c.id),
+      sampleAnchorMs || Date.now(),
+    );
+    return { adena, coins, trackedCount, rateStats };
+  }, [characters, adenaRateSamples, sampleAnchorMs, liveTrackedByCharId]);
+
+  const selectedFarmStats: AdenaFarmRateStats = useMemo(() => {
+    return computeAdenaFarmRateForCharacters(
+      adenaRateSamples,
+      displayedCharacters.map((c) => c.id),
+      sampleAnchorMs || Date.now(),
+    );
+  }, [adenaRateSamples, displayedCharacters, sampleAnchorMs]);
+
+  const selectedTotals = useMemo(() => {
+    let adena = 0;
+    let coins = 0;
+    let trackedCount = 0;
+    for (const ch of displayedCharacters) {
+      adena += ch.tracker?.adena ?? 0;
+      coins += ch.tracker?.coins ?? 0;
+      if (liveTrackedByCharId?.has(ch.id)) trackedCount += 1;
+    }
+    return { adena, coins, trackedCount };
+  }, [displayedCharacters, liveTrackedByCharId]);
 
   const groupSummaries = useMemo(() => {
     const charById = new Map(characters.map((c) => [c.id, c]));
     return groups.map((g) => {
       let memberCount = 0;
+      let trackedCount = 0;
       let adena = 0;
       let coins = 0;
+      const memberIds: string[] = [];
       for (const id of g.characterIds) {
         const ch = charById.get(id);
         if (!ch) continue;
         memberCount += 1;
+        memberIds.push(id);
+        if (liveTrackedByCharId?.has(id)) trackedCount += 1;
         adena += ch.tracker?.adena ?? 0;
         coins += ch.tracker?.coins ?? 0;
       }
-      return { group: g, memberCount, adena, coins };
+      const rateStats = computeAdenaFarmRateForCharacters(
+        adenaRateSamples,
+        memberIds,
+        sampleAnchorMs || Date.now(),
+      );
+      return { group: g, memberCount, trackedCount, adena, coins, rateStats };
     });
-  }, [characters, groups]);
+  }, [characters, groups, adenaRateSamples, sampleAnchorMs, liveTrackedByCharId]);
+
+  const renderTrackingDot = (charId: string) => {
+    const sourcePc = liveTrackedByCharId?.get(charId);
+    const active = Boolean(sourcePc);
+    return (
+      <span
+        className={`w-2 h-2 rounded-full shrink-0 ${
+          active
+            ? 'bg-[#34D399] shadow-[0_0_6px_rgba(52,211,153,0.75)]'
+            : 'bg-[#475569]/70'
+        }`}
+        title={
+          active
+            ? `Отслеживается сейчас (${sourcePc})`
+            : 'Сейчас не отслеживается'
+        }
+        aria-label={active ? `Отслеживается (${sourcePc})` : 'Не отслеживается'}
+      />
+    );
+  };
+
+  const formatRateCompact = (stats: AdenaFarmRateStats): string => {
+    if (stats.adenaPerHour === null) return 'сбор…';
+    if (stats.adenaPerHour <= 0) return '0 / ч';
+    return `+${formatCompactNumber(stats.adenaPerHour)}/ч`;
+  };
+
+  const formatWindowDuration = (stats: AdenaFarmRateStats): string => {
+    if (stats.windowSeconds > 0 && stats.windowSeconds < 60) {
+      return `${stats.windowSeconds}с`;
+    }
+    return `${stats.windowMinutes} мин`;
+  };
+
+  const formatRateTooltip = (stats: AdenaFarmRateStats): string => {
+    if (stats.adenaPerHour === null) {
+      return 'Идёт сбор базового 15-секундного интервала для расчёта фарма в час.';
+    }
+    const parts: string[] = [
+      `${formatFullNumber(stats.adenaPerHour)} адены/ч (окно ${formatWindowDuration(stats)}, нафармлено +${formatFullNumber(stats.totalFarmedInWindow)})`,
+    ];
+    if (stats.filteredTransfersCount > 0) {
+      parts.push(`исключено пересылок: ${stats.filteredTransfersCount}`);
+    }
+    if (stats.filteredExpensesCount > 0) {
+      parts.push(`исключено трат: ${stats.filteredExpensesCount}`);
+    }
+    if (stats.filteredSpikesCount > 0) {
+      parts.push(`исключено резких приходов: ${stats.filteredSpikesCount}`);
+    }
+    return parts.join(' · ');
+  };
 
   const handleChangeLayout = (mode: CharacterLayoutMode) => {
     setLayoutMode(mode);
@@ -360,23 +482,159 @@ export function CharactersView({
         </div>
       </div>
 
+      {/* Adena/hour Farming Summary Banner (15s refresh, 60-min rolling window with transfer & expense filtering) */}
+      {characters.length > 0 && (
+        <section className="bg-[#131820] border border-[#232C3A] rounded-lg px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-md bg-[#172420] border border-[#25453A] flex items-center justify-center shrink-0">
+                <TrendingUp className="w-4 h-4 text-[#34D399]" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] text-[#8C98AB] flex items-center gap-1.5 flex-wrap">
+                  <span>
+                    {selectedGroups.length === 0
+                      ? 'Фарм адены в час · Все персонажи'
+                      : selectedGroups.length === 1
+                        ? `Фарм адены в час · ${selectedGroups[0].name}`
+                        : `Фарм адены в час · Выбрано групп: ${selectedGroups.length}`}
+                  </span>
+                  <span className="text-[#5C6A7E]">·</span>
+                  <span
+                    className="inline-flex items-center gap-1 font-mono text-[#7E8B9E]"
+                    title={`Отслеживается сейчас: ${selectedTotals.trackedCount} из ${displayedCharacters.length}`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        selectedTotals.trackedCount > 0 ? 'bg-[#34D399]' : 'bg-[#475569]/70'
+                      }`}
+                    />
+                    <span className={selectedTotals.trackedCount > 0 ? 'text-[#34D399]' : ''}>
+                      {selectedTotals.trackedCount}
+                    </span>
+                    <span>/{displayedCharacters.length} перс.</span>
+                  </span>
+                </div>
+                <div className="flex items-baseline gap-2.5 flex-wrap">
+                  <span
+                    className={`text-lg font-mono font-semibold tabular-nums ${
+                      selectedFarmStats.adenaPerHour && selectedFarmStats.adenaPerHour > 0
+                        ? 'text-[#34D399]'
+                        : 'text-[#CBD5E1]'
+                    }`}
+                    title={formatRateTooltip(selectedFarmStats)}
+                  >
+                    {selectedFarmStats.adenaPerHour === null
+                      ? 'Сбор данных…'
+                      : selectedFarmStats.adenaPerHour > 0
+                        ? `+${formatCompactNumber(selectedFarmStats.adenaPerHour)} / ч`
+                        : '0 / ч'}
+                  </span>
+                  {selectedFarmStats.adenaPerHour !== null && selectedFarmStats.windowSeconds > 0 && (
+                    <span className="text-xs font-mono tabular-nums text-[#8C98AB]">
+                      +{formatCompactNumber(selectedFarmStats.totalFarmedInWindow)} за{' '}
+                      {formatWindowDuration(selectedFarmStats)}
+                    </span>
+                  )}
+                  {selectedFarmStats.activeFarmingChars > 0 && (
+                    <span className="text-[11px] text-[#6EE7B7] bg-[#172420] border border-[#25453A] px-1.5 py-0.5 rounded">
+                      фармят: {selectedFarmStats.activeFarmingChars}/{displayedCharacters.length}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {selectedGroups.length > 1 && (
+              <div className="flex items-center gap-3 text-xs font-mono tabular-nums pl-3 border-l border-[#232C3A]">
+                <div title={formatFullNumber(selectedTotals.adena)}>
+                  <div className="text-[10px] font-sans text-[#6F7E94]">Всего адены</div>
+                  <div className="text-[#E6B862] font-semibold">
+                    {formatCompactNumber(selectedTotals.adena)}
+                  </div>
+                </div>
+                <div title={formatFullNumber(selectedTotals.coins)}>
+                  <div className="text-[10px] font-sans text-[#6F7E94]">{coinShortLabel}</div>
+                  <div className="text-[#F3CA7A] font-semibold">
+                    {formatCompactNumber(selectedTotals.coins)}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {(selectedFarmStats.filteredTransfersCount > 0 ||
+              selectedFarmStats.filteredExpensesCount > 0 ||
+              selectedFarmStats.filteredSpikesCount > 0) && (
+              <span
+                className="text-[11px] text-[#9BA6B8] bg-[#0C0F14] border border-[#232C3A] px-2 py-1 rounded"
+                title={formatRateTooltip(selectedFarmStats)}
+              >
+                Отфильтровано:{' '}
+                {[
+                  selectedFarmStats.filteredTransfersCount > 0
+                    ? `пересылок ${selectedFarmStats.filteredTransfersCount}`
+                    : '',
+                  selectedFarmStats.filteredExpensesCount > 0
+                    ? `трат ${selectedFarmStats.filteredExpensesCount}`
+                    : '',
+                  selectedFarmStats.filteredSpikesCount > 0
+                    ? `скачков ${selectedFarmStats.filteredSpikesCount}`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(', ')}
+              </span>
+            )}
+            <span
+              className="text-[11px] font-mono tabular-nums text-[#7E8B9E]"
+              title="Автоматическое обновление показателя каждые 15 секунд; пересылки между персонажами и крупные траты исключаются"
+            >
+              обновл. 15с
+              {selectedFarmStats.lastSampleAtMs
+                ? ` · ${new Date(selectedFarmStats.lastSampleAtMs).toLocaleTimeString('ru-RU', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })}`
+                : ''}
+            </span>
+            {onResetAdenaRate && (
+              <button
+                type="button"
+                onClick={onResetAdenaRate}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-[#1A212C] hover:bg-[#232D3C] border border-[#2C3748] text-[#CBD5E1] hover:text-[#F1F5F9] rounded transition-colors"
+                title="Начать новый замер фарма адены в час с текущего момента"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Сбросить замер</span>
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Character Groups & Resource Totals */}
       {characters.length > 0 && groups.length > 0 && (
         <section className="space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <Layers className="w-3.5 h-3.5 text-[#D4A14A]" />
               <h3 className="text-xs font-semibold uppercase tracking-wider text-[#7E8B9E]">
                 Группы персонажей ({groups.length})
               </h3>
+              <span className="text-[11px] text-[#64748B] hidden sm:inline">
+                · можно выделить несколько групп
+              </span>
             </div>
-            {activeGroup && (
+            {selectedGroups.length > 0 && (
               <button
                 type="button"
-                onClick={() => setSelectedGroupId('all')}
+                onClick={() => setSelectedGroupIds([])}
                 className="text-xs text-[#E6B862] hover:underline"
               >
-                Показать всех персонажей
+                Сбросить выбор ({selectedGroups.length})
               </button>
             )}
           </div>
@@ -385,9 +643,9 @@ export function CharactersView({
             {/* All characters card */}
             <button
               type="button"
-              onClick={() => setSelectedGroupId('all')}
+              onClick={() => setSelectedGroupIds([])}
               className={`text-left rounded-lg border p-3.5 transition-colors space-y-2 ${
-                !activeGroup
+                selectedGroups.length === 0
                   ? 'bg-[#19202B] border-[#D4A14A]'
                   : 'bg-[#131820] border-[#232C3A] hover:border-[#34445B]'
               }`}
@@ -399,11 +657,22 @@ export function CharactersView({
                     Все персонажи
                   </span>
                 </div>
-                <span className="text-[11px] font-mono tabular-nums text-[#8C98AB] shrink-0">
-                  {characters.length} перс.
+                <span
+                  className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-[#8C98AB] shrink-0"
+                  title={`Отслеживается сейчас: ${allTotals.trackedCount} из ${characters.length}`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      allTotals.trackedCount > 0 ? 'bg-[#34D399]' : 'bg-[#475569]/70'
+                    }`}
+                  />
+                  <span className={allTotals.trackedCount > 0 ? 'text-[#34D399]' : ''}>
+                    {allTotals.trackedCount}
+                  </span>
+                  <span>/{characters.length} перс.</span>
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-[#1E2633] text-[11px] font-mono tabular-nums">
+              <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-[#1E2633] text-[11px] font-mono tabular-nums">
                 <div className="min-w-0" title={formatFullNumber(allTotals.adena)}>
                   <div className="text-[10px] font-sans text-[#6F7E94]">Адена</div>
                   <div className="text-[#E6B862] font-semibold truncate">
@@ -420,23 +689,33 @@ export function CharactersView({
                     {formatCompactNumber(allTotals.coins)}
                   </div>
                 </div>
+                <div className="min-w-0" title={formatRateTooltip(allTotals.rateStats)}>
+                  <div className="text-[10px] font-sans text-[#6F7E94] truncate">Фарм / ч</div>
+                  <div
+                    className={`font-semibold truncate ${
+                      allTotals.rateStats.adenaPerHour && allTotals.rateStats.adenaPerHour > 0
+                        ? 'text-[#34D399]'
+                        : 'text-[#8C98AB]'
+                    }`}
+                  >
+                    {formatRateCompact(allTotals.rateStats)}
+                  </div>
+                </div>
               </div>
             </button>
 
-            {groupSummaries.map(({ group, memberCount, adena, coins }) => {
-              const isSelected = activeGroup?.id === group.id;
+            {groupSummaries.map(({ group, memberCount, trackedCount, adena, coins, rateStats }) => {
+              const isSelected = selectedGroupIdSet.has(group.id);
               return (
                 <div
                   key={group.id}
                   role="button"
                   tabIndex={0}
-                  onClick={() =>
-                    setSelectedGroupId((prev) => (prev === group.id ? 'all' : group.id))
-                  }
+                  onClick={() => toggleGroupSelection(group.id)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      setSelectedGroupId((prev) => (prev === group.id ? 'all' : group.id));
+                      toggleGroupSelection(group.id);
                     }
                   }}
                   className={`text-left rounded-lg border p-3.5 transition-colors space-y-2 cursor-pointer ${
@@ -448,16 +727,39 @@ export function CharactersView({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: group.colorHex || '#D4A14A' }}
-                      />
+                        className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                          isSelected
+                            ? 'bg-[#D4A14A] border-[#D4A14A] text-[#111317]'
+                            : 'border-[#39485E] bg-[#0C0F14]'
+                        }`}
+                      >
+                        {isSelected ? (
+                          <Check className="w-3 h-3 stroke-[3]" />
+                        ) : (
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: group.colorHex || '#D4A14A' }}
+                          />
+                        )}
+                      </span>
                       <span className="text-sm font-semibold text-[#F1F5F9] truncate">
                         {group.name}
                       </span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      <span className="text-[11px] font-mono tabular-nums text-[#8C98AB] mr-1">
-                        {memberCount} перс.
+                      <span
+                        className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-[#8C98AB] mr-1"
+                        title={`Отслеживается сейчас: ${trackedCount} из ${memberCount}`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            trackedCount > 0 ? 'bg-[#34D399]' : 'bg-[#475569]/70'
+                          }`}
+                        />
+                        <span className={trackedCount > 0 ? 'text-[#34D399]' : ''}>
+                          {trackedCount}
+                        </span>
+                        <span>/{memberCount} перс.</span>
                       </span>
                       <button
                         type="button"
@@ -475,7 +777,7 @@ export function CharactersView({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (selectedGroupId === group.id) setSelectedGroupId('all');
+                          setSelectedGroupIds((prev) => prev.filter((id) => id !== group.id));
                           onDeleteGroup(group.id);
                         }}
                         className="p-1 text-[#7E8B9E] hover:text-[#F87171] hover:bg-[#2A171B] rounded transition-colors"
@@ -487,7 +789,7 @@ export function CharactersView({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-[#1E2633] text-[11px] font-mono tabular-nums">
+                  <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-[#1E2633] text-[11px] font-mono tabular-nums">
                     <div className="min-w-0" title={formatFullNumber(adena)}>
                       <div className="text-[10px] font-sans text-[#6F7E94]">Адена</div>
                       <div className="text-[#E6B862] font-semibold truncate">
@@ -504,6 +806,18 @@ export function CharactersView({
                         }`}
                       >
                         {formatCompactNumber(coins)}
+                      </div>
+                    </div>
+                    <div className="min-w-0" title={formatRateTooltip(rateStats)}>
+                      <div className="text-[10px] font-sans text-[#6F7E94] truncate">Фарм / ч</div>
+                      <div
+                        className={`font-semibold truncate ${
+                          rateStats.adenaPerHour && rateStats.adenaPerHour > 0
+                            ? 'text-[#34D399]'
+                            : 'text-[#8C98AB]'
+                        }`}
+                      >
+                        {formatRateCompact(rateStats)}
                       </div>
                     </div>
                   </div>
@@ -531,23 +845,27 @@ export function CharactersView({
             <span>Добавить первого персонажа</span>
           </button>
         </div>
-      ) : displayedCharacters.length === 0 && activeGroup ? (
+      ) : displayedCharacters.length === 0 && selectedGroups.length > 0 ? (
         <div className="border border-dashed border-[#2A3546] rounded-lg bg-[#131820]/60 p-8 text-center space-y-3">
           <p className="text-sm text-[#CBD5E1]">
-            В группе «{activeGroup.name}» пока нет персонажей.
+            {selectedGroups.length === 1
+              ? `В группе «${selectedGroups[0].name}» пока нет персонажей.`
+              : 'В выбранных группах пока нет персонажей.'}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2">
+            {selectedGroups.length === 1 && (
+              <button
+                type="button"
+                onClick={() => onEditGroup(selectedGroups[0])}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Изменить состав группы</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => onEditGroup(activeGroup)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-              <span>Изменить состав группы</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedGroupId('all')}
+              onClick={() => setSelectedGroupIds([])}
               className="px-3.5 py-2 text-xs font-medium text-[#CBD5E1] bg-[#161D28] hover:bg-[#1E2736] border border-[#2A3546] rounded-md transition-colors"
             >
               Показать всех
@@ -573,9 +891,12 @@ export function CharactersView({
                   <div className="flex items-center gap-3.5 min-w-0">
                     <CharacterEmblem character={ch} size="lg" />
                     <div className="min-w-0">
-                      <h3 className="text-base font-display font-semibold text-[#F1F5F9] truncate">
-                        {ch.name}
-                      </h3>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {renderTrackingDot(ch.id)}
+                        <h3 className="text-base font-display font-semibold text-[#F1F5F9] truncate">
+                          {ch.name}
+                        </h3>
+                      </div>
                       <p className="text-xs text-[#8C98AB] truncate">
                         {ch.charClass || 'Класс не указан'}
                       </p>
@@ -876,9 +1197,12 @@ export function CharactersView({
                   <div className="flex items-center gap-2.5 min-w-0">
                     <CharacterEmblem character={ch} size="sm" />
                     <div className="min-w-0">
-                      <h3 className="text-sm font-display font-semibold text-[#F1F5F9] truncate">
-                        {ch.name}
-                      </h3>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {renderTrackingDot(ch.id)}
+                        <h3 className="text-sm font-display font-semibold text-[#F1F5F9] truncate">
+                          {ch.name}
+                        </h3>
+                      </div>
                       <p className="text-[11px] text-[#7E8B9E] truncate">
                         {ch.charClass || 'Класс'} · {ch.level}
                       </p>
@@ -1164,6 +1488,7 @@ export function CharactersView({
                   <CharacterEmblem character={ch} size="sm" />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {renderTrackingDot(ch.id)}
                       <h3 className="text-sm font-medium text-[#F1F5F9] truncate">{ch.name}</h3>
                       {charGroups.map((g) => (
                         <span

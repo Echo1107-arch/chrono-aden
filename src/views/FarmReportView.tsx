@@ -39,6 +39,7 @@ import {
   terminateFarmOcrWorker,
 } from '../lib/farmOcr';
 import { createId, formatCountdown } from '../lib/format';
+import { captureFrameDataUrlFromVideo } from '../lib/trackerOcr';
 import type {
   FarmItemEntry,
   FarmReportConfig,
@@ -249,52 +250,6 @@ export function FarmReportView({
     [windows, selectedSourceId],
   );
 
-  const captureCurrentFrame = useCallback(async (): Promise<string | null> => {
-    const bridge = window.adenDesktop;
-    if (!bridge?.captureWindowFrame) {
-      setErrorMsg('Захват окна доступен только в установленной десктоп-версии.');
-      return null;
-    }
-    if (!selectedSourceId) {
-      setErrorMsg('Сначала выберите окно игры из списка.');
-      return null;
-    }
-    setCapturingFrame(true);
-    setErrorMsg(null);
-    try {
-      const isScreen = selectedSourceId.startsWith('screen:');
-      const res = await bridge.captureWindowFrame({
-        sourceId: selectedSourceId,
-        hideSelf: isScreen,
-      });
-      if (!res.ok || !res.dataUrl) {
-        setErrorMsg(res.error || 'Не удалось захватить кадр окна игры.');
-        return null;
-      }
-      if (res.windowName && res.windowName !== config.sourceName) {
-        onUpdateConfig({ sourceName: res.windowName });
-      }
-      return res.dataUrl;
-    } catch {
-      setErrorMsg('Ошибка при захвате кадра окна игры.');
-      return null;
-    } finally {
-      setCapturingFrame(false);
-    }
-  }, [selectedSourceId, config.sourceName, onUpdateConfig]);
-
-  const openRegionCropper = async () => {
-    const frame = await captureCurrentFrame();
-    if (!frame) return;
-    setCropFrameUrl(frame);
-    setCropOpen(true);
-  };
-
-  const refreshCropFrame = async () => {
-    const frame = await captureCurrentFrame();
-    if (frame) setCropFrameUrl(frame);
-  };
-
   const ensureLiveVideoStream = useCallback(
     async (sourceId: string): Promise<HTMLVideoElement | null> => {
       if (!sourceId.startsWith('window:')) return null;
@@ -306,10 +261,23 @@ export function FarmReportView({
         existing &&
         existingVideo &&
         streamSourceIdRef.current === sourceId &&
-        existing.getVideoTracks().some((t) => t.readyState === 'live') &&
-        existingVideo.videoWidth >= 20
+        existing.getVideoTracks().some((t) => t.readyState === 'live')
       ) {
-        return existingVideo;
+        if (existingVideo.videoWidth >= 20 && existingVideo.readyState >= 2) {
+          return existingVideo;
+        }
+        const waitDeadline = Date.now() + 1500;
+        while (
+          (existingVideo.videoWidth < 20 || existingVideo.readyState < 2) &&
+          existing.getVideoTracks().some((t) => t.readyState === 'live') &&
+          Date.now() < waitDeadline
+        ) {
+          await new Promise((resolve) => window.setTimeout(resolve, 150));
+        }
+        if (existingVideo.videoWidth >= 20 && existingVideo.readyState >= 2) {
+          return existingVideo;
+        }
+        return null;
       }
 
       stopLiveStream();
@@ -333,35 +301,35 @@ export function FarmReportView({
         video.playsInline = true;
         video.srcObject = stream;
 
-        await new Promise<void>((resolve, reject) => {
-          const timeoutId = window.setTimeout(() => reject(new Error('timeout')), 6000);
-          video.onloadedmetadata = () => {
-            window.clearTimeout(timeoutId);
-            resolve();
-          };
-          video.onerror = () => {
-            window.clearTimeout(timeoutId);
-            reject(new Error('video error'));
-          };
-        });
+        streamRef.current = stream;
+        videoRef.current = video;
+        streamSourceIdRef.current = sourceId;
 
-        await video.play();
+        await Promise.race([
+          new Promise<void>((resolve, reject) => {
+            video.onloadedmetadata = () => resolve();
+            video.onerror = () => reject(new Error('video error'));
+          }),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 5000)),
+        ]);
+
+        void video.play().catch(() => undefined);
         const frameDeadline = Date.now() + 2500;
         while (
           (video.videoWidth < 20 || video.videoHeight < 20 || video.readyState < 2) &&
+          stream.getVideoTracks().some((t) => t.readyState === 'live') &&
           Date.now() < frameDeadline
         ) {
           await new Promise((resolve) => window.setTimeout(resolve, 150));
         }
 
         if (video.videoWidth < 20 || video.videoHeight < 20 || video.readyState < 2) {
-          for (const t of stream.getTracks()) t.stop();
+          if (!stream.getVideoTracks().some((t) => t.readyState === 'live')) {
+            stopLiveStream();
+          }
           return null;
         }
 
-        streamRef.current = stream;
-        videoRef.current = video;
-        streamSourceIdRef.current = sourceId;
         return video;
       } catch {
         stopLiveStream();
@@ -370,6 +338,72 @@ export function FarmReportView({
     },
     [stopLiveStream],
   );
+
+  const captureCurrentFrame = useCallback(async (): Promise<string | null> => {
+    const bridge = window.adenDesktop;
+    if (!bridge?.captureWindowFrame) {
+      setErrorMsg('Захват окна доступен только в установленной десктоп-версии.');
+      return null;
+    }
+    if (!selectedSourceId) {
+      setErrorMsg('Сначала выберите окно игры из списка.');
+      return null;
+    }
+    setCapturingFrame(true);
+    setErrorMsg(null);
+    try {
+      const isScreen = selectedSourceId.startsWith('screen:');
+      if (!isScreen && selectedSourceId.startsWith('window:')) {
+        const video = await ensureLiveVideoStream(selectedSourceId);
+        if (video) {
+          const frame = captureFrameDataUrlFromVideo(video);
+          if (frame) {
+            const winName = selectedWindow?.name;
+            if (winName && winName !== config.sourceName) {
+              onUpdateConfig({ sourceName: winName });
+            }
+            return frame;
+          }
+        }
+      }
+
+      const res = await bridge.captureWindowFrame({
+        sourceId: selectedSourceId,
+        hideSelf: isScreen,
+      });
+      if (!res.ok || !res.dataUrl) {
+        setErrorMsg(res.error || 'Не удалось захватить кадр окна игры.');
+        return null;
+      }
+      if (res.windowName && res.windowName !== config.sourceName) {
+        onUpdateConfig({ sourceName: res.windowName });
+      }
+      return res.dataUrl;
+    } catch {
+      setErrorMsg('Ошибка при захвате кадра окна игры.');
+      return null;
+    } finally {
+      setCapturingFrame(false);
+    }
+  }, [
+    selectedSourceId,
+    selectedWindow?.name,
+    config.sourceName,
+    onUpdateConfig,
+    ensureLiveVideoStream,
+  ]);
+
+  const openRegionCropper = async () => {
+    const frame = await captureCurrentFrame();
+    if (!frame) return;
+    setCropFrameUrl(frame);
+    setCropOpen(true);
+  };
+
+  const refreshCropFrame = async () => {
+    const frame = await captureCurrentFrame();
+    if (frame) setCropFrameUrl(frame);
+  };
 
   const runAutoDetect = useCallback(
     async (options?: {
@@ -386,7 +420,7 @@ export function FarmReportView({
       try {
         let detected = null;
 
-        if (options?.preferLiveStream && selectedSourceId.startsWith('window:')) {
+        if (selectedSourceId.startsWith('window:')) {
           const video = await ensureLiveVideoStream(selectedSourceId);
           if (video) {
             detected = await detectFarmReportZones(video);
@@ -496,9 +530,9 @@ export function FarmReportView({
           itemsRect: activeItemsRect,
         };
 
-        // Fast, zero-leak path during live sessions on standard window sources: read directly from a 1fps MediaStream
+        // Prefer WGC MediaStream on all window sources (works even with L2 "Lower System Load" enabled)
         let captured = false;
-        if (preferLiveStream && selectedSourceId.startsWith('window:')) {
+        if (selectedSourceId.startsWith('window:')) {
           const video = await ensureLiveVideoStream(selectedSourceId);
           if (video) {
             const res = await recognizeRegionsFromVideo(video, rects, { skipReport });
@@ -1030,7 +1064,7 @@ export function FarmReportView({
                 ) : (
                   <>
                     {windows.some((w) => w.kind !== 'screen' && !w.id.startsWith('screen:')) && (
-                      <optgroup label="Окна приложений (рекомендуемый)">
+                      <optgroup label="Окна Lineage 2">
                         {windows
                           .filter((w) => w.kind !== 'screen' && !w.id.startsWith('screen:'))
                           .map((win) => (
@@ -1085,12 +1119,6 @@ export function FarmReportView({
             />
           )}
         </div>
-
-        <p className="text-[11px] text-[#8C98AB]">
-          Если окна Lineage 2 нет в списке «Окна приложений», отключите в настройках игры опцию{' '}
-          <span className="text-[#CBD5E1] font-medium">«Снизить нагрузку на систему»</span> (иначе при
-          переключении на другое окно клиент приостанавливает отрисовку) и нажмите «Обновить окна».
-        </p>
 
         {selectedSourceId.startsWith('screen:') && (
           <p className="text-[11px] text-[#8C98AB]">

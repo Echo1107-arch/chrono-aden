@@ -102,6 +102,13 @@ import {
 } from './lib/cloudSync';
 import { DEFAULT_KING_RUNE_BONUS } from './constants';
 import {
+  ADENA_RATE_SAMPLE_INTERVAL_MS,
+  type AdenaRateSample,
+  loadAdenaRateSamples,
+  recordAdenaRateSample,
+  resetAdenaRateSamples,
+} from './lib/adenaFarmRate';
+import {
   applyTimerDeductionsToCharacters,
   countLowStockItems,
   getOrCreateTracker,
@@ -1108,6 +1115,51 @@ export default function App() {
   const activeGroups = (data.characterGroups ?? []).filter((g) => g.serverId === activeServer.id);
   const activeTimers = data.timers.filter((t) => t.serverId === activeServer.id);
   const activeAlertLogs = data.alertLogs.filter((l) => l.serverId === activeServer.id);
+
+  // Rolling 15-second Adena/hour sampler across all characters on the active server
+  const [adenaRateSamples, setAdenaRateSamples] = useState<AdenaRateSample[]>(() =>
+    loadAdenaRateSamples(activeServer.id),
+  );
+
+  useEffect(() => {
+    const serverId = activeServer.id;
+    const captureNow = (prev?: AdenaRateSample[]) => {
+      const serverChars = dataRef.current.characters.filter((c) => c.serverId === serverId);
+      return recordAdenaRateSample(serverId, serverChars, Date.now(), prev);
+    };
+
+    const initial = loadAdenaRateSamples(serverId);
+    setAdenaRateSamples(captureNow(initial));
+
+    const timer = window.setInterval(() => {
+      setAdenaRateSamples((prev) => captureNow(prev));
+    }, ADENA_RATE_SAMPLE_INTERVAL_MS);
+
+    return () => window.clearInterval(timer);
+  }, [activeServer.id]);
+
+  // Map of characterId -> source PC label for characters actively live-tracked right now (local + cloud)
+  const liveTrackedByCharId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const id of multiTracker.activeCharIds) {
+      map.set(id, 'Этот ПК');
+    }
+    const freshCutoffMs = 3 * 60 * 1000;
+    for (const rep of cloudSync.reports) {
+      if (map.has(rep.characterId)) continue;
+      const ts = rep.updatedAtMs || rep.sourceUpdatedAtMs || 0;
+      if (rep.pollingActive && ts > 0 && nowMs - ts < freshCutoffMs) {
+        map.set(rep.characterId, rep.deviceName || 'Другой ПК');
+      }
+    }
+    return map;
+  }, [multiTracker.activeCharIds, cloudSync.reports, nowMs]);
+
+  const handleResetAdenaRate = useCallback(() => {
+    const serverId = dataRef.current.activeServerId;
+    const serverChars = dataRef.current.characters.filter((c) => c.serverId === serverId);
+    setAdenaRateSamples(resetAdenaRateSamples(serverId, serverChars, Date.now()));
+  }, []);
   const activeHiddenSet = new Set(activeServer.hiddenTemplateIds ?? []);
   const activeTemplates = data.templates
     .filter((tpl) => !tpl.serverId || tpl.serverId === activeServer.id)
@@ -2856,6 +2908,9 @@ export default function App() {
               customSounds={customSounds}
               bonusDefinitions={activeBonusDefs}
               boostThresholds={boostThresholds}
+              adenaRateSamples={adenaRateSamples}
+              onResetAdenaRate={handleResetAdenaRate}
+              liveTrackedByCharId={liveTrackedByCharId}
               onAddCharacter={() => {
                 setEditingCharacter(null);
                 setCharModalOpen(true);
