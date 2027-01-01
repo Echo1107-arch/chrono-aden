@@ -170,7 +170,8 @@ jobs:
         run: npm run build
 
       - name: Remove root node_modules before desktop packaging
-        run: node -e "require('fs').rmSync('node_modules', { recursive: true, force: true })"
+        run: |
+          node -e "require('fs').rmSync('node_modules', { recursive: true, force: true })"
 
       - name: Build desktop installer
         working-directory: desktop
