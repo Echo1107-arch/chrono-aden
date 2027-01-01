@@ -400,7 +400,7 @@ export function DataBackupView({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111317] bg-[#D4A14A] hover:bg-[#E2B361] rounded-md transition-colors whitespace-nowrap"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Перезапустить и установить</span>
+                    <span>Перезапустить сейчас</span>
                   </button>
                 ) : updateState?.status === 'available' ? (
                   updateState.canAutoUpdate ? (
@@ -413,7 +413,7 @@ export function DataBackupView({
                       <span>
                         {updateState.isDowngrade
                           ? 'Перейти на стабильную'
-                          : 'Скачать обновление'}
+                          : 'Обновить сейчас'}
                       </span>
                     </button>
                   ) : (
@@ -489,10 +489,10 @@ export function DataBackupView({
                   {updateState.status === 'downloaded' && (
                     <span className="text-[#6EE7B7] font-medium">
                       {updateState.isDowngrade
-                        ? `Стабильная версия v${updateState.latestVersion || ''} загружена и готова к установке.`
+                        ? `Стабильная версия v${updateState.latestVersion || ''} загружена — применяем и перезапускаем приложение...`
                         : updateState.isPrerelease
-                          ? `Бета-версия v${updateState.latestVersion || ''} загружена и готова к установке.`
-                          : `Обновление v${updateState.latestVersion || ''} загружено и готово к установке.`}
+                          ? `Бета-версия v${updateState.latestVersion || ''} загружена — применяем и перезапускаем приложение...`
+                          : `Обновление v${updateState.latestVersion || ''} загружено — применяем и перезапускаем приложение...`}
                     </span>
                   )}
                   {updateState.status === 'error' && (

@@ -89,6 +89,8 @@ const cabinetWindows = new Map();
 let autoUpdaterInitialized = false;
 let updateCheckInFlight = false;
 let lastCheckSilent = false;
+let autoInstallAfterDownload = false;
+let installInProgress = false;
 let updateState = {
   status: 'idle',
   channel: 'stable',
@@ -2102,6 +2104,7 @@ function initAutoUpdater() {
 
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.autoRunAppAfterInstall = true;
   autoUpdater.logger = null;
   applyUpdaterChannel();
 
@@ -2174,6 +2177,12 @@ function initAutoUpdater() {
       error: null,
       checkedAtMs: Date.now(),
     });
+    if (autoInstallAfterDownload) {
+      autoInstallAfterDownload = false;
+      setTimeout(() => {
+        installUpdate();
+      }, 700);
+    }
   });
 
   autoUpdater.on('error', (err) => {
@@ -2366,13 +2375,18 @@ async function downloadUpdate() {
       error: 'Автозагрузка доступна только в установленной версии. Откройте страницу релиза.',
     };
   }
-  if (updateState.status === 'downloading' || updateState.status === 'downloaded') {
+  if (updateState.status === 'downloading') {
+    return { ok: true };
+  }
+  if (updateState.status === 'downloaded') {
+    installUpdate();
     return { ok: true };
   }
   try {
     initAutoUpdater();
     applyUpdaterChannel();
     lastCheckSilent = false;
+    autoInstallAfterDownload = true;
     setUpdateState({
       status: 'downloading',
       downloadPercent: 0,
@@ -2381,6 +2395,7 @@ async function downloadUpdate() {
     await autoUpdater.downloadUpdate();
     return { ok: true };
   } catch {
+    autoInstallAfterDownload = false;
     setUpdateState({
       status: 'error',
       error: 'Не удалось скачать обновление. Попробуйте открыть страницу релиза вручную.',
@@ -2392,8 +2407,33 @@ async function downloadUpdate() {
 
 function installUpdate() {
   if (!canUseAutoUpdater() || updateState.status !== 'downloaded') return false;
+  if (installInProgress) return true;
+  installInProgress = true;
   isQuitting = true;
-  autoUpdater.quitAndInstall(false, true);
+
+  try {
+    if (overlayHideTimer) {
+      clearTimeout(overlayHideTimer);
+      overlayHideTimer = null;
+    }
+    if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.destroy();
+    if (widgetWindow && !widgetWindow.isDestroyed()) widgetWindow.destroy();
+    for (const cabWin of cabinetWindows.values()) {
+      if (cabWin && !cabWin.isDestroyed()) cabWin.destroy();
+    }
+    cabinetWindows.clear();
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
+  } catch {
+    // Ignore auxiliary window cleanup errors before silent restart
+  }
+
+  // Silent NSIS update (/S --updated --force-run): no installer wizard, auto-relaunches app
+  setImmediate(() => {
+    autoUpdater.quitAndInstall(true, true);
+  });
   return true;
 }
 
