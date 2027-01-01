@@ -1,6 +1,6 @@
 {
   "name": "aden-chronometer-desktop",
-  "version": "1.6.5",
+  "version": "1.6.6",
   "private": true,
   "description": "Хронометр Адена — автономное десктоп-приложение для таймеров Lineage 2",
   "main": "main.cjs",
@@ -78,8 +78,9 @@
       ]
     },
     "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
+      "oneClick": true,
+      "perMachine": false,
+      "include": "installer.nsh",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Хронометр Адена",
