@@ -269,10 +269,19 @@ export function useMultiWindowTracker(
         const next: Record<string, CharacterTrackerRuntime> = { ...prev };
         const usedIds = new Set<string>();
 
-        // 1. Keep valid already-selected window IDs
+        // 1. Keep valid already-selected window IDs (including windows with an active live stream)
+        const hasLiveStreamFor = (charId: string, winId: string): boolean => {
+          const entry = streamsMapRef.current.get(charId);
+          return Boolean(
+            entry &&
+              entry.sourceId === winId &&
+              entry.stream.getVideoTracks().some((t) => t.readyState === 'live'),
+          );
+        };
+
         for (const ch of charactersRef.current) {
           const curId = next[ch.id]?.windowId || '';
-          if (curId && list.some((w) => w.id === curId)) {
+          if (curId && (list.some((w) => w.id === curId) || hasLiveStreamFor(ch.id, curId))) {
             usedIds.add(curId);
           }
         }
@@ -280,7 +289,12 @@ export function useMultiWindowTracker(
         // 2. Match saved sourceName (exact match first, then substring by character name)
         for (const ch of charactersRef.current) {
           const cur = next[ch.id] ?? EMPTY_CHAR_RUNTIME;
-          if (cur.windowId && list.some((w) => w.id === cur.windowId)) continue;
+          if (
+            cur.windowId &&
+            (list.some((w) => w.id === cur.windowId) || hasLiveStreamFor(ch.id, cur.windowId))
+          ) {
+            continue;
+          }
 
           const savedName = ch.tracker?.captureConfig?.sourceName?.trim().toLowerCase() || '';
           const charNameLower = ch.name.trim().toLowerCase();
@@ -359,13 +373,19 @@ export function useMultiWindowTracker(
   }, [characters, desktopAvailable, reconcileDesktopWindows, clearCharTimers, stopCharStream]);
 
   const ensureDesktopVideoStream = useCallback(
-    async (charId: string, sourceId: string): Promise<HTMLVideoElement | null> => {
+    async (
+      charId: string,
+      sourceId: string,
+      options?: { bypassCooldown?: boolean },
+    ): Promise<HTMLVideoElement | null> => {
       if (!sourceId.startsWith('window:')) return null;
       if (!navigator.mediaDevices?.getUserMedia) return null;
 
-      const cooldownUntil = streamCooldownUntilRef.current.get(sourceId) ?? 0;
-      if (cooldownUntil > Date.now()) {
-        return null;
+      if (!options?.bypassCooldown) {
+        const cooldownUntil = streamCooldownUntilRef.current.get(sourceId) ?? 0;
+        if (cooldownUntil > Date.now()) {
+          return null;
+        }
       }
 
       const existing = streamsMapRef.current.get(charId);
@@ -412,7 +432,7 @@ export function useMultiWindowTracker(
           })
           .catch(() => undefined);
 
-        const stream = await withTimeout(gumPromise, 2500, 'getUserMedia timeout');
+        const stream = await withTimeout(gumPromise, 5000, 'getUserMedia timeout');
         acquiredStream = stream;
 
         const video = document.createElement('video');
@@ -421,7 +441,7 @@ export function useMultiWindowTracker(
         video.srcObject = stream;
 
         await new Promise<void>((resolve, reject) => {
-          const timeoutId = window.setTimeout(() => reject(new Error('metadata timeout')), 2500);
+          const timeoutId = window.setTimeout(() => reject(new Error('metadata timeout')), 6000);
           video.onloadedmetadata = () => {
             window.clearTimeout(timeoutId);
             resolve();
@@ -432,14 +452,20 @@ export function useMultiWindowTracker(
           };
         });
 
-        await withTimeout(video.play(), 1500, 'video play timeout');
-        if (video.videoWidth < 20 || video.videoHeight < 20) {
-          await new Promise((resolve) => window.setTimeout(resolve, 180));
+        await withTimeout(video.play(), 3000, 'video play timeout');
+
+        // Background-throttled game windows (e.g. L2 "Lower System Load") may take 1-2s for the first frame
+        const frameDeadline = Date.now() + 2500;
+        while (
+          (video.videoWidth < 20 || video.videoHeight < 20 || video.readyState < 2) &&
+          Date.now() < frameDeadline
+        ) {
+          await new Promise((resolve) => window.setTimeout(resolve, 150));
         }
 
-        if (video.videoWidth < 20 || video.videoHeight < 20) {
+        if (video.videoWidth < 20 || video.videoHeight < 20 || video.readyState < 2) {
           for (const t of stream.getTracks()) t.stop();
-          streamCooldownUntilRef.current.set(sourceId, Date.now() + 45_000);
+          streamCooldownUntilRef.current.set(sourceId, Date.now() + 10_000);
           return null;
         }
 
@@ -453,8 +479,8 @@ export function useMultiWindowTracker(
         if (acquiredStream) {
           for (const t of acquiredStream.getTracks()) t.stop();
         }
-        // Fall back directly to Electron desktopCapturer for 45s so parallel windows don't stall
-        streamCooldownUntilRef.current.set(sourceId, Date.now() + 45_000);
+        // Short cooldown before retrying WGC stream, falling back to captureWindowFrame in the meantime
+        streamCooldownUntilRef.current.set(sourceId, Date.now() + 10_000);
         return null;
       }
     },
@@ -592,7 +618,7 @@ export function useMultiWindowTracker(
           patchRuntime(charId, { captureError: 'Сначала выберите окно игры для этого персонажа.' });
           return null;
         }
-        const video = await ensureDesktopVideoStream(charId, sourceId);
+        const video = await ensureDesktopVideoStream(charId, sourceId, { bypassCooldown: true });
         if (video) {
           const frame = captureFrameDataUrlFromVideo(video);
           if (frame) return frame;

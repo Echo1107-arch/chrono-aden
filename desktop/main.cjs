@@ -12,6 +12,7 @@ const {
   shell,
   Tray,
 } = require('electron');
+const { execFile } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
@@ -1157,16 +1158,216 @@ function registerIpcHandlers() {
     return true;
   });
 
+  function listWin32WindowsFallback(excludePid) {
+    if (process.platform !== 'win32') return Promise.resolve([]);
+    const safePid = Number.isInteger(excludePid) && excludePid > 0 ? excludePid : 0;
+    const psScript = [
+      '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
+      "$code = @'",
+      'using System;',
+      'using System.Collections.Generic;',
+      'using System.Runtime.InteropServices;',
+      'using System.Text;',
+      'public static class AdenWinEnum {',
+      '  private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);',
+      '  [StructLayout(LayoutKind.Sequential)]',
+      '  private struct RECT { public int Left, Top, Right, Bottom; }',
+      '  private static readonly HashSet<string> SkipClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {',
+      '    "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",',
+      '    "NotifyIconOverflowWindow", "Windows.UI.Core.CoreWindow",',
+      '    "DummyDWMListenerWindow", "EdgeUiInputTopWndClass"',
+      '  };',
+      '  [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);',
+      '  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);',
+      '  [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);',
+      '  [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();',
+      '  [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);',
+      '  [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int nIndex);',
+      '  [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);',
+      '  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);',
+      '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);',
+      '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int InternalGetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);',
+      '  [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);',
+      '  public static List<string> List(uint excludePid) {',
+      '    var result = new List<string>();',
+      '    IntPtr shell = GetShellWindow();',
+      '    EnumWindows((hWnd, lParam) => {',
+      '      if (hWnd == shell || !IsWindowVisible(hWnd)) return true;',
+      '      uint pid;',
+      '      GetWindowThreadProcessId(hWnd, out pid);',
+      '      if (excludePid != 0 && pid == excludePid) return true;',
+      '      int exStyle = GetWindowLong(hWnd, -20);',
+      '      bool isTool = (exStyle & 0x00000080) != 0;',
+      '      bool isApp = (exStyle & 0x00040000) != 0;',
+      '      if (isTool && !isApp) return true;',
+      '      int cloaked = 0;',
+      '      if (DwmGetWindowAttribute(hWnd, 14, out cloaked, Marshal.SizeOf(typeof(int))) == 0 && cloaked != 0) return true;',
+      '      var cls = new StringBuilder(128);',
+      '      if (GetClassName(hWnd, cls, cls.Capacity) > 0 && SkipClasses.Contains(cls.ToString())) return true;',
+      '      bool hasOwner = GetWindow(hWnd, 4) != IntPtr.Zero;',
+      '      if (IsIconic(hWnd)) {',
+      '        if (hasOwner && !isApp) return true;',
+      '      } else {',
+      '        RECT r;',
+      '        if (!GetWindowRect(hWnd, out r)) return true;',
+      '        int w = r.Right - r.Left;',
+      '        int h = r.Bottom - r.Top;',
+      '        if (w < 100 || h < 80) return true;',
+      '        if (hasOwner && !isApp && (w < 300 || h < 200)) return true;',
+      '      }',
+      '      var sb = new StringBuilder(256);',
+      '      int len = InternalGetWindowText(hWnd, sb, sb.Capacity);',
+      '      if (len <= 0) return true;',
+      '      string title = sb.ToString().Trim();',
+      '      if (title.Length == 0) return true;',
+      '      result.Add(hWnd.ToInt64().ToString() + "\\t" + title.Replace("\\r", " ").Replace("\\n", " ").Replace("\\t", " "));',
+      '      return true;',
+      '    }, IntPtr.Zero);',
+      '    return result;',
+      '  }',
+      '}',
+      "'@",
+      'Add-Type -TypeDefinition $code -Language CSharp',
+      `[AdenWinEnum]::List(${safePid}) | ForEach-Object { Write-Output $_ }`,
+    ].join('\n');
+
+    return new Promise((resolve) => {
+      execFile(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', psScript],
+        { timeout: 4500, windowsHide: true, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 },
+        (err, stdout) => {
+          if (err || !stdout) {
+            resolve([]);
+            return;
+          }
+          const out = [];
+          for (const rawLine of String(stdout).split(/\r?\n/)) {
+            const tabIdx = rawLine.indexOf('\t');
+            if (tabIdx <= 0) continue;
+            const hwnd = rawLine.slice(0, tabIdx).trim();
+            const title = rawLine.slice(tabIdx + 1).trim();
+            if (!/^\d{1,20}$/.test(hwnd) || !title) continue;
+            out.push({
+              id: `window:${hwnd}:0`,
+              hwnd,
+              name: title.slice(0, 120),
+              kind: 'window',
+              thumbnailDataUrl: '',
+            });
+          }
+          resolve(out);
+        },
+      );
+    });
+  }
+
+  function captureWin32WindowFallback(sourceId) {
+    if (process.platform !== 'win32') return Promise.resolve(null);
+    const match = /^window:(\d{1,20}):\d+$/.exec(String(sourceId || '').trim());
+    if (!match) return Promise.resolve(null);
+    const hwndStr = match[1];
+    const psScript = [
+      '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
+      'Add-Type -AssemblyName System.Drawing',
+      "$code = @'",
+      'using System;',
+      'using System.Drawing;',
+      'using System.Drawing.Imaging;',
+      'using System.IO;',
+      'using System.Runtime.InteropServices;',
+      'using System.Text;',
+      'public static class AdenWinCap {',
+      '  [StructLayout(LayoutKind.Sequential)]',
+      '  private struct RECT { public int Left, Top, Right, Bottom; }',
+      '  [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);',
+      '  [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);',
+      '  [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);',
+      '  [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);',
+      '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int InternalGetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);',
+      '  public static string Capture(long hwndVal) {',
+      '    IntPtr hWnd = new IntPtr(hwndVal);',
+      '    if (!IsWindow(hWnd) || IsIconic(hWnd)) return "";',
+      '    RECT r;',
+      '    if (!GetWindowRect(hWnd, out r)) return "";',
+      '    int w = r.Right - r.Left;',
+      '    int h = r.Bottom - r.Top;',
+      '    if (w < 100 || h < 100 || w > 8192 || h > 8192) return "";',
+      '    using (var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {',
+      '      using (var g = Graphics.FromImage(bmp)) {',
+      '        IntPtr hdc = g.GetHdc();',
+      '        bool ok = PrintWindow(hWnd, hdc, 2);',
+      '        if (!ok) ok = PrintWindow(hWnd, hdc, 0);',
+      '        g.ReleaseHdc(hdc);',
+      '        if (!ok) return "";',
+      '      }',
+      '      using (var ms = new MemoryStream()) {',
+      '        bmp.Save(ms, ImageFormat.Png);',
+      '        var sb = new StringBuilder(256);',
+      '        InternalGetWindowText(hWnd, sb, sb.Capacity);',
+      '        string title = sb.ToString().Trim().Replace("\\r", " ").Replace("\\n", " ").Replace("\\t", " ");',
+      '        return title + "\\t" + Convert.ToBase64String(ms.ToArray());',
+      '      }',
+      '    }',
+      '  }',
+      '}',
+      "'@",
+      'Add-Type -TypeDefinition $code -ReferencedAssemblies System.Drawing -Language CSharp',
+      `Write-Output ([AdenWinCap]::Capture(${hwndStr}L))`,
+    ].join('\n');
+
+    return new Promise((resolve) => {
+      execFile(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', psScript],
+        { timeout: 5000, windowsHide: true, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+        (err, stdout) => {
+          if (err || !stdout) {
+            resolve(null);
+            return;
+          }
+          const trimmed = String(stdout).trim();
+          const tabIdx = trimmed.indexOf('\t');
+          if (tabIdx < 0) {
+            resolve(null);
+            return;
+          }
+          const title = trimmed.slice(0, tabIdx).trim();
+          const b64 = trimmed.slice(tabIdx + 1).trim();
+          if (!b64) {
+            resolve(null);
+            return;
+          }
+          try {
+            const img = nativeImage.createFromBuffer(Buffer.from(b64, 'base64'));
+            if (img.isEmpty()) {
+              resolve(null);
+              return;
+            }
+            resolve({ image: img, name: title });
+          } catch {
+            resolve(null);
+          }
+        },
+      );
+    });
+  }
+
   ipcMain.handle('aden:list-capture-windows', async () => {
     try {
       const ownTitle = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getTitle() : '';
 
-      const sources = await desktopCapturer.getSources({
-        types: ['screen', 'window'],
-        thumbnailSize: { width: 320, height: 180 },
-        fetchWindowIcons: false,
-      });
+      const [sourcesRes, win32Res] = await Promise.allSettled([
+        desktopCapturer.getSources({
+          types: ['screen', 'window'],
+          thumbnailSize: { width: 0, height: 0 },
+          fetchWindowIcons: false,
+        }),
+        listWin32WindowsFallback(process.pid),
+      ]);
 
+      const sources = sourcesRes.status === 'fulfilled' ? sourcesRes.value : [];
+      const win32List = win32Res.status === 'fulfilled' ? win32Res.value : [];
       const displays = screen.getAllDisplays();
 
       const screens = sources
@@ -1182,31 +1383,42 @@ function registerIpcHandlers() {
             id: s.id,
             name: label.slice(0, 120),
             kind: 'screen',
-            thumbnailDataUrl: s.thumbnail.isEmpty() ? '' : s.thumbnail.toDataURL(),
+            thumbnailDataUrl: '',
           };
         });
 
-      const windowsList = sources
-        .filter((s) => {
-          if (!s.id.startsWith('window:')) return false;
-          const name = String(s.name || '').trim();
-          if (!name) return false;
-          if (ownTitle && name === ownTitle) return false;
-          if (name.startsWith('Хронометр Адена')) return false;
-          return true;
-        })
-        .map((s) => ({
-          id: s.id,
-          name: String(s.name || '').trim().slice(0, 120),
+      const byWindowKey = new Map();
+      const registerWindow = (id, rawName) => {
+        const name = String(rawName || '').trim();
+        if (!name) return;
+        if (ownTitle && name === ownTitle) return;
+        if (name.startsWith('Хронометр Адена')) return;
+        const m = /^window:(\d+):/.exec(id);
+        const dedupKey = m ? `hwnd:${m[1]}` : id;
+        if (byWindowKey.has(dedupKey)) return;
+        byWindowKey.set(dedupKey, {
+          id,
+          name: name.slice(0, 120),
           kind: 'window',
-          thumbnailDataUrl: s.thumbnail.isEmpty() ? '' : s.thumbnail.toDataURL(),
-        }))
-        .sort((a, b) => {
-          const re = /arcane\s*world|lineage|l2/i;
-          const aMatch = re.test(a.name) ? 0 : 1;
-          const bMatch = re.test(b.name) ? 0 : 1;
-          return aMatch - bMatch;
+          thumbnailDataUrl: '',
         });
+      };
+
+      for (const s of sources) {
+        if (!s.id.startsWith('window:')) continue;
+        registerWindow(s.id, s.name);
+      }
+      // Merge visible top-level Win32 windows skipped by Chromium (e.g. L2 with "Lower System Load" enabled)
+      for (const w of win32List) {
+        registerWindow(w.id, w.name);
+      }
+
+      const windowsList = Array.from(byWindowKey.values()).sort((a, b) => {
+        const re = /arcane\s*world|lineage|l2/i;
+        const aMatch = re.test(a.name) ? 0 : 1;
+        const bMatch = re.test(b.name) ? 0 : 1;
+        return aMatch - bMatch;
+      });
 
       return [...windowsList, ...screens];
     } catch {
@@ -1324,11 +1536,26 @@ function registerIpcHandlers() {
         !hideSelf && !regions,
       );
       const match = sources.find((s) => s.id === sourceId);
-      const thumb = match ? match.thumbnail : null;
-      const matchName = match ? String(match.name || '').trim() : '';
+      let thumb = match ? match.thumbnail : null;
+      let matchName = match ? String(match.name || '').trim() : '';
       const matchIsScreen = match ? match.id.startsWith('screen:') : isScreenTarget;
 
-      if (!match || !thumb) {
+      // Fallback for sleeping/throttled Win32 game windows skipped by desktopCapturer (e.g. L2 "Lower System Load")
+      const needsWin32Fallback =
+        !isScreenTarget &&
+        process.platform === 'win32' &&
+        (!thumb || thumb.isEmpty() || thumb.getSize().width < 100 || thumb.getSize().height < 100);
+      if (needsWin32Fallback) {
+        const win32Cap = await captureWin32WindowFallback(sourceId);
+        if (win32Cap && win32Cap.image && !win32Cap.image.isEmpty()) {
+          thumb = win32Cap.image;
+          if (!matchName && win32Cap.name) {
+            matchName = win32Cap.name;
+          }
+        }
+      }
+
+      if (!thumb) {
         return {
           ok: false,
           error: 'Выбранный источник не найден. Нажмите «Обновить окна» и выберите снова.',

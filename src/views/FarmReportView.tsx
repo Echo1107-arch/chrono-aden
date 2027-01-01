@@ -334,7 +334,7 @@ export function FarmReportView({
         video.srcObject = stream;
 
         await new Promise<void>((resolve, reject) => {
-          const timeoutId = window.setTimeout(() => reject(new Error('timeout')), 3000);
+          const timeoutId = window.setTimeout(() => reject(new Error('timeout')), 6000);
           video.onloadedmetadata = () => {
             window.clearTimeout(timeoutId);
             resolve();
@@ -346,11 +346,15 @@ export function FarmReportView({
         });
 
         await video.play();
-        if (video.videoWidth < 20 || video.videoHeight < 20) {
+        const frameDeadline = Date.now() + 2500;
+        while (
+          (video.videoWidth < 20 || video.videoHeight < 20 || video.readyState < 2) &&
+          Date.now() < frameDeadline
+        ) {
           await new Promise((resolve) => window.setTimeout(resolve, 150));
         }
 
-        if (video.videoWidth < 20 || video.videoHeight < 20) {
+        if (video.videoWidth < 20 || video.videoHeight < 20 || video.readyState < 2) {
           for (const t of stream.getTracks()) t.stop();
           return null;
         }
