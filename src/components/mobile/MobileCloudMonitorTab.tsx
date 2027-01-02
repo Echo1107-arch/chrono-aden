@@ -476,7 +476,7 @@ export function MobileCloudMonitorTab({
 
           {isNativeMobileApp() ? (
             <p className="text-[11px] text-[#7E8B9E] leading-relaxed text-center pt-1">
-              Используйте Email и пароль от того же аккаунта, в который выполнен вход на ПК в разделе «Облако (ПК)».
+              Используйте Email и пароль от того же аккаунта, в который выполнен вход на ПК в разделе «Облако».
             </p>
           ) : (
             <>

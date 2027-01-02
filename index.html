@@ -9,13 +9,23 @@
     <meta property="og:description" content="Локальный трекер таймеров событий и сроков предметов Lineage 2 со звуковыми уведомлениями для нескольких персонажей." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#0C0F14" />
+    <meta name="theme-color" content="#0B0A08" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Аден" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <script>
+      (function () {
+        try {
+          var t = window.localStorage.getItem('aden_ui_theme');
+          document.documentElement.setAttribute('data-ui-theme', t === 'default' ? 'default' : 'l2');
+        } catch (e) {
+          document.documentElement.setAttribute('data-ui-theme', 'l2');
+        }
+      })();
+    </script>
   </head>
   <body class="bg-[#0C0F14] text-[#E6E9EF] antialiased selection:bg-[#D4A14A]/30 selection:text-[#F8E7C2]">
     <div id="root"></div>

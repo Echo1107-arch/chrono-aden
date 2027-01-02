@@ -54,3 +54,466 @@ h3,
 ::-webkit-scrollbar-thumb:hover {
   background: #354257;
 }
+
+/* ==========================================================================
+   Lineage 2 Modern Client UI Theme (sampled directly from L2 GoD/Essence UI:
+   Персонаж / Инвентарь / Умения и действия / Рейтинг windows)
+   - Smoked neutral charcoal interiors (#171716 / #181816)
+   - Brushed pewter-taupe title bars & headers (#272420 -> #1B1A18)
+   - Muted pewter-bronze crisp 1px borders (#4C463E / #62594D) + #080807 outer frame
+   - Warm brushed bronze active tabs (#564636 -> #342B22)
+   - Understated gunmetal-bronze beveled buttons (no neon-yellow blocks)
+   - Champagne-gold section headers (#CBB58A) & crisp ivory text (#E6E2DA)
+   Activated via <html data-ui-theme="l2"> (default).
+   ========================================================================== */
+
+:root[data-ui-theme="l2"] {
+  --l2-canvas: #0f0f0e;
+  --l2-rail-top: #1a1917;
+  --l2-rail-bot: #121211;
+  --l2-panel-top: #1c1b19;
+  --l2-panel-bot: #161614;
+  --l2-panel-elevated-top: #2a2622;
+  --l2-panel-elevated-bot: #1e1c19;
+  --l2-hero-top: #262018;
+  --l2-hero-bot: #171614;
+  --l2-well: #100f0e;
+  --l2-border: #3d3933;
+  --l2-border-strong: #595248;
+  --l2-border-highlight: #7d7262;
+  --l2-tab-active-top: #584939;
+  --l2-tab-active-bot: #362d23;
+  --l2-gold: #d2b06f;
+  --l2-gold-section: #c8b288;
+  --l2-text: #e4e0d8;
+  --l2-text-bright: #f2efe9;
+  --l2-text-muted: #9e988e;
+  --l2-text-dim: #757068;
+}
+
+:root[data-ui-theme="l2"],
+:root[data-ui-theme="l2"] body {
+  background-color: var(--l2-canvas);
+  background-image:
+    radial-gradient(ellipse 85% 40% at 55% 0%, rgba(86, 70, 54, 0.14), transparent 65%);
+  background-attachment: fixed;
+  color: var(--l2-text);
+}
+
+/* Neutral smoked charcoal canvas & inner recessed wells */
+:root[data-ui-theme="l2"] .bg-\[\#0C0F14\],
+:root[data-ui-theme="l2"] .bg-\[\#0C0F14\]\/95,
+:root[data-ui-theme="l2"] .bg-\[\#0C0F14\]\/90,
+:root[data-ui-theme="l2"] .bg-\[\#0C0F14\]\/80,
+:root[data-ui-theme="l2"] .bg-\[\#0C0F14\]\/70,
+:root[data-ui-theme="l2"] .bg-\[\#0C0F14\]\/60 {
+  background-color: #11100f;
+}
+
+:root[data-ui-theme="l2"] .bg-\[\#0F131A\],
+:root[data-ui-theme="l2"] .bg-\[\#10141C\] {
+  background: linear-gradient(180deg, var(--l2-rail-top) 0%, var(--l2-rail-bot) 100%);
+}
+
+:root[data-ui-theme="l2"] .bg-\[\#131820\],
+:root[data-ui-theme="l2"] .bg-\[\#131820\]\/90,
+:root[data-ui-theme="l2"] .bg-\[\#131820\]\/80,
+:root[data-ui-theme="l2"] .bg-\[\#131820\]\/70,
+:root[data-ui-theme="l2"] .bg-\[\#131820\]\/60,
+:root[data-ui-theme="l2"] .bg-\[\#141A23\],
+:root[data-ui-theme="l2"] .bg-\[\#151B24\] {
+  background: linear-gradient(180deg, var(--l2-panel-top) 0%, var(--l2-panel-bot) 100%);
+}
+
+:root[data-ui-theme="l2"] .bg-\[\#161C26\],
+:root[data-ui-theme="l2"] .bg-\[\#161D28\],
+:root[data-ui-theme="l2"] .bg-\[\#18202C\],
+:root[data-ui-theme="l2"] .bg-\[\#19202B\],
+:root[data-ui-theme="l2"] .bg-\[\#1A212C\],
+:root[data-ui-theme="l2"] .bg-\[\#1B222E\],
+:root[data-ui-theme="l2"] .bg-\[\#1E2736\],
+:root[data-ui-theme="l2"] .bg-\[\#1F2735\] {
+  background: linear-gradient(180deg, var(--l2-panel-elevated-top) 0%, var(--l2-panel-elevated-bot) 100%);
+}
+
+/* Muted pewter-taupe borders (exact L2 window chrome) */
+:root[data-ui-theme="l2"] .border-\[\#1E2633\],
+:root[data-ui-theme="l2"] .border-\[\#202836\],
+:root[data-ui-theme="l2"] .border-\[\#202836\]\/80,
+:root[data-ui-theme="l2"] .border-\[\#232C3A\],
+:root[data-ui-theme="l2"] .border-\[\#252F3E\],
+:root[data-ui-theme="l2"] .border-\[\#263141\] {
+  border-color: var(--l2-border);
+}
+
+:root[data-ui-theme="l2"] .border-\[\#283344\],
+:root[data-ui-theme="l2"] .border-\[\#2A3546\],
+:root[data-ui-theme="l2"] .border-\[\#2B3749\],
+:root[data-ui-theme="l2"] .border-\[\#2C3748\],
+:root[data-ui-theme="l2"] .border-\[\#2F3B4D\],
+:root[data-ui-theme="l2"] .border-\[\#34445B\],
+:root[data-ui-theme="l2"] .border-\[\#39485E\] {
+  border-color: var(--l2-border-strong);
+}
+
+:root[data-ui-theme="l2"] .divide-\[\#1E2633\] > :not(:last-child),
+:root[data-ui-theme="l2"] .divide-\[\#232C3A\] > :not(:last-child) {
+  border-color: #312e29;
+}
+
+/* Crisp L2 warm-ivory & neutral stone-grey typography */
+:root[data-ui-theme="l2"] .text-\[\#F1F5F9\] {
+  color: var(--l2-text-bright);
+}
+
+:root[data-ui-theme="l2"] .text-\[\#E6E9EF\],
+:root[data-ui-theme="l2"] .text-\[\#CBD5E1\] {
+  color: var(--l2-text);
+}
+
+:root[data-ui-theme="l2"] .text-\[\#9BA6B8\],
+:root[data-ui-theme="l2"] .text-\[\#8C98AB\] {
+  color: var(--l2-text-muted);
+}
+
+:root[data-ui-theme="l2"] .text-\[\#7E8B9E\],
+:root[data-ui-theme="l2"] .text-\[\#6F7E94\],
+:root[data-ui-theme="l2"] .text-\[\#64748B\],
+:root[data-ui-theme="l2"] .text-\[\#5C6A7E\] {
+  color: var(--l2-text-dim);
+}
+
+/* Restrained antique L2 gold (replaces loud saturated web yellow) */
+:root[data-ui-theme="l2"] .text-\[\#E6B862\],
+:root[data-ui-theme="l2"] .text-\[\#D4A14A\] {
+  color: var(--l2-gold);
+}
+
+/* Sharp authentic L2 window corners (2px) */
+:root[data-ui-theme="l2"] .rounded-xl {
+  border-radius: 3px;
+}
+
+:root[data-ui-theme="l2"] .rounded-lg {
+  border-radius: 2px;
+}
+
+:root[data-ui-theme="l2"] .rounded-md {
+  border-radius: 2px;
+}
+
+/* Left Sidebar Rail — authentic L2 smoked charcoal window panel */
+:root[data-ui-theme="l2"] aside.l2-sidebar {
+  background: linear-gradient(180deg, #1b1a18 0%, #141413 60%, #111110 100%);
+  border-right: 1px solid #4d463e;
+  box-shadow:
+    inset -1px 0 0 rgba(210, 194, 168, 0.06),
+    3px 0 18px rgba(0, 0, 0, 0.65);
+}
+
+/* L2 Window Title Bar style (like "Персонаж" / "Рейтинг" header bar) */
+:root[data-ui-theme="l2"] .l2-brand-bar {
+  background: linear-gradient(180deg, #272420 0%, #1d1b19 60%, #181715 100%);
+  border-bottom: 1px solid #4d463e;
+  box-shadow:
+    inset 0 1px 0 rgba(235, 224, 204, 0.1),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.7);
+}
+
+:root[data-ui-theme="l2"] .l2-brand-title {
+  color: #e8e1d5;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  letter-spacing: 0.02em;
+}
+
+:root[data-ui-theme="l2"] header.l2-header {
+  background: linear-gradient(180deg, #282521 0%, #1e1c1a 60%, #181715 100%);
+  border-bottom: 1px solid #524b42;
+  box-shadow:
+    inset 0 1px 0 rgba(235, 224, 204, 0.11),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.75),
+    0 3px 14px rgba(0, 0, 0, 0.55);
+}
+
+:root[data-ui-theme="l2"] header.l2-header h1 {
+  color: #ebe6dd;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+/* Section sub-headings in L2 champagne-gold (like "Характеристики", "Общие") */
+:root[data-ui-theme="l2"] main h2,
+:root[data-ui-theme="l2"] main h3 {
+  color: var(--l2-gold-section);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+
+/* Sidebar Navigation — authentic L2 tab/row styling (matches "Действия" / "Оценка Снаряжения") */
+:root[data-ui-theme="l2"] .l2-nav-item {
+  border: 1px solid transparent;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+:root[data-ui-theme="l2"] .l2-nav-item:hover:not(.l2-nav-active) {
+  background: linear-gradient(180deg, #282420 0%, #1e1c19 100%);
+  border-color: #4a433a;
+  color: #ede8df;
+}
+
+:root[data-ui-theme="l2"] .l2-nav-active {
+  background: linear-gradient(180deg, var(--l2-tab-active-top) 0%, var(--l2-tab-active-bot) 100%) !important;
+  border-color: #82715c !important;
+  color: #f3ece0 !important;
+  box-shadow:
+    inset 0 1px 0 rgba(246, 232, 206, 0.24),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.65),
+    0 1px 5px rgba(0, 0, 0, 0.45);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+
+/* Cards & Inner Windows — clean smoked charcoal + crisp 1px pewter-taupe bevel + black outer line */
+:root[data-ui-theme="l2"] main section.border,
+:root[data-ui-theme="l2"] main article.rounded-lg.border,
+:root[data-ui-theme="l2"] main div.rounded-lg.border:not([role="button"]),
+:root[data-ui-theme="l2"] main div.rounded-xl.border {
+  border-color: #474139;
+  box-shadow:
+    inset 0 1px 0 rgba(226, 214, 194, 0.08),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(7, 7, 6, 0.9),
+    0 4px 14px rgba(0, 0, 0, 0.42);
+}
+
+/* Interactive group & character cards */
+:root[data-ui-theme="l2"] main button.rounded-lg.border,
+:root[data-ui-theme="l2"] main div[role="button"].rounded-lg.border {
+  border-color: #4b443b;
+  box-shadow:
+    inset 0 1px 0 rgba(226, 214, 194, 0.09),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.68),
+    0 0 0 1px rgba(7, 7, 6, 0.9);
+}
+
+:root[data-ui-theme="l2"] main button.rounded-lg.border:hover,
+:root[data-ui-theme="l2"] main div[role="button"].rounded-lg.border:hover {
+  border-color: #7a6d5c;
+  box-shadow:
+    inset 0 1px 0 rgba(242, 228, 202, 0.16),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.7),
+    0 0 0 1px #070706;
+}
+
+/* Selected gold-accent cards (like "Оценка Снаряжения" / selected group) */
+:root[data-ui-theme="l2"] .border-\[\#D4A14A\] {
+  border-color: #968162 !important;
+  background: linear-gradient(180deg, var(--l2-hero-top) 0%, var(--l2-hero-bot) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(245, 226, 188, 0.22),
+    inset 0 0 16px rgba(150, 129, 98, 0.09),
+    0 0 0 1px #070706 !important;
+}
+
+/* Subtle muted pewter-gold L-corner accents on top-level summary banners only */
+:root[data-ui-theme="l2"] main > div > section.border,
+:root[data-ui-theme="l2"] .l2-ornate-panel {
+  position: relative;
+  background-image:
+    linear-gradient(to right, rgba(176, 158, 128, 0.55), rgba(176, 158, 128, 0.55)),
+    linear-gradient(to bottom, rgba(176, 158, 128, 0.55), rgba(176, 158, 128, 0.55)),
+    linear-gradient(to left, rgba(176, 158, 128, 0.55), rgba(176, 158, 128, 0.55)),
+    linear-gradient(to bottom, rgba(176, 158, 128, 0.55), rgba(176, 158, 128, 0.55)),
+    linear-gradient(to right, rgba(128, 114, 92, 0.45), rgba(128, 114, 92, 0.45)),
+    linear-gradient(to top, rgba(128, 114, 92, 0.45), rgba(128, 114, 92, 0.45)),
+    linear-gradient(to left, rgba(128, 114, 92, 0.45), rgba(128, 114, 92, 0.45)),
+    linear-gradient(to top, rgba(128, 114, 92, 0.45), rgba(128, 114, 92, 0.45)),
+    linear-gradient(180deg, var(--l2-hero-top) 0%, var(--l2-panel-bot) 100%);
+  background-size:
+    8px 1px, 1px 8px,
+    8px 1px, 1px 8px,
+    8px 1px, 1px 8px,
+    8px 1px, 1px 8px,
+    100% 100%;
+  background-position:
+    top left, top left,
+    top right, top right,
+    bottom left, bottom left,
+    bottom right, bottom right,
+    center;
+  background-repeat: no-repeat;
+}
+
+/* Modal dialogs — authentic L2 floating window ("Персонаж" / "Инвентарь" style) */
+:root[data-ui-theme="l2"] div.fixed.inset-0 > div.border,
+:root[data-ui-theme="l2"] div.fixed.inset-0 > div > div.border {
+  border-color: #635a4e;
+  box-shadow:
+    inset 0 1px 0 rgba(235, 224, 204, 0.14),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.8),
+    0 0 0 1px #060605,
+    0 20px 50px rgba(0, 0, 0, 0.85);
+}
+
+/* Authentic L2 Brushed Gunmetal-Bronze Buttons (like "Обновить", "Подробно", "TOP 100") */
+:root[data-ui-theme="l2"] button.border.bg-\[\#131820\],
+:root[data-ui-theme="l2"] button.border.bg-\[\#161D28\],
+:root[data-ui-theme="l2"] button.border.bg-\[\#18202C\],
+:root[data-ui-theme="l2"] button.border.bg-\[\#1A212C\],
+:root[data-ui-theme="l2"] button.border.bg-\[\#1B222E\] {
+  background: linear-gradient(180deg, #332e28 0%, #24201c 54%, #1b1916 100%);
+  border-color: #5e5549;
+  color: #e6e0d5;
+  box-shadow:
+    inset 0 1px 0 rgba(242, 232, 214, 0.16),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.72),
+    0 1px 2px rgba(0, 0, 0, 0.6);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.85);
+}
+
+:root[data-ui-theme="l2"] button.border.bg-\[\#131820\]:hover:not(:disabled),
+:root[data-ui-theme="l2"] button.border.bg-\[\#161D28\]:hover:not(:disabled),
+:root[data-ui-theme="l2"] button.border.bg-\[\#18202C\]:hover:not(:disabled),
+:root[data-ui-theme="l2"] button.border.bg-\[\#1A212C\]:hover:not(:disabled),
+:root[data-ui-theme="l2"] button.border.bg-\[\#1B222E\]:hover:not(:disabled) {
+  background: linear-gradient(180deg, #453d34 0%, #312b24 54%, #24201b 100%);
+  border-color: #877965;
+  color: #f7f2e8;
+  box-shadow:
+    inset 0 1px 0 rgba(250, 240, 222, 0.24),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.75),
+    0 0 8px rgba(178, 154, 114, 0.16);
+}
+
+:root[data-ui-theme="l2"] button.border.bg-\[\#131820\]:active:not(:disabled),
+:root[data-ui-theme="l2"] button.border.bg-\[\#161D28\]:active:not(:disabled),
+:root[data-ui-theme="l2"] button.border.bg-\[\#18202C\]:active:not(:disabled),
+:root[data-ui-theme="l2"] button.border.bg-\[\#1A212C\]:active:not(:disabled),
+:root[data-ui-theme="l2"] button.border.bg-\[\#1B222E\]:active:not(:disabled) {
+  background: linear-gradient(180deg, #1d1a17 0%, #26221d 100%);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.75);
+}
+
+/* Authentic L2 Primary Action Button — brushed warm bronze-brass (refined, never loud neon yellow!) */
+:root[data-ui-theme="l2"] button.bg-\[\#D4A14A\] {
+  background: linear-gradient(180deg, #6b563c 0%, #4d3d29 54%, #382c1e 100%);
+  border: 1px solid #9c825d;
+  color: #f5ebd8;
+  box-shadow:
+    inset 0 1px 0 rgba(250, 236, 206, 0.34),
+    inset 0 -1px 0 rgba(24, 16, 8, 0.75),
+    0 1px 4px rgba(0, 0, 0, 0.65);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+
+:root[data-ui-theme="l2"] button.bg-\[\#D4A14A\]:hover:not(:disabled) {
+  background: linear-gradient(180deg, #7f6748 0%, #5c4931 54%, #443523 100%);
+  border-color: #bfa174;
+  color: #fff7e6;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 244, 218, 0.42),
+    inset 0 -1px 0 rgba(24, 16, 8, 0.75),
+    0 0 10px rgba(191, 161, 116, 0.24);
+}
+
+:root[data-ui-theme="l2"] button.bg-\[\#D4A14A\]:active:not(:disabled) {
+  background: linear-gradient(180deg, #3e3121 0%, #4f3f2b 100%);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.75);
+}
+
+/* Segmented tab bars (Карточки / Компакт / Список, Режим обзора, Стиль) — matches L2 tab strip */
+:root[data-ui-theme="l2"] [role="group"] {
+  background: #141312;
+  border-color: #4a433a;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.7);
+}
+
+:root[data-ui-theme="l2"] [role="group"] button.bg-\[\#1F2735\] {
+  background: linear-gradient(180deg, var(--l2-tab-active-top) 0%, var(--l2-tab-active-bot) 100%);
+  color: #f3ece0;
+  box-shadow: inset 0 1px 0 rgba(245, 232, 206, 0.22);
+}
+
+/* Recessed Dark-Well Inputs & Search Boxes (like Inventory search box) */
+:root[data-ui-theme="l2"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+:root[data-ui-theme="l2"] select,
+:root[data-ui-theme="l2"] textarea {
+  background-color: var(--l2-well);
+  border-color: #474139;
+  color: var(--l2-text-bright);
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.72),
+    0 1px 0 rgba(226, 214, 194, 0.06);
+}
+
+:root[data-ui-theme="l2"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):focus,
+:root[data-ui-theme="l2"] select:focus,
+:root[data-ui-theme="l2"] textarea:focus {
+  border-color: #8f7c60;
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.72),
+    0 0 0 1px rgba(176, 154, 118, 0.28);
+}
+
+:root[data-ui-theme="l2"] select.bg-transparent {
+  background-color: transparent;
+  box-shadow: none;
+}
+
+:root[data-ui-theme="l2"] option {
+  background-color: #161514;
+  color: #ebe6dd;
+}
+
+/* Authentic L2 Table Headers & Hover Rows (exact "Рейтинг" table style: #342F29 header bar) */
+:root[data-ui-theme="l2"] table thead tr {
+  background: linear-gradient(180deg, #35302a 0%, #24201c 100%);
+  border-top: 1px solid #574f45;
+  border-bottom: 1px solid #4c453c;
+  box-shadow: inset 0 1px 0 rgba(242, 232, 214, 0.12);
+}
+
+:root[data-ui-theme="l2"] table tbody tr {
+  border-color: #2c2925;
+}
+
+:root[data-ui-theme="l2"] table tbody tr:hover {
+  background-color: rgba(168, 146, 114, 0.08);
+}
+
+/* Authentic L2 Recessed Progress / EXP Bar Tracks */
+:root[data-ui-theme="l2"] .bg-\[\#1F2734\] {
+  background-color: #0d0c0b;
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.85),
+    0 0 0 1px #3c3730;
+}
+
+/* Custom pewter-bronze scrollbar */
+:root[data-ui-theme="l2"] ::-webkit-scrollbar-track {
+  background: #100f0e;
+}
+
+:root[data-ui-theme="l2"] ::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #474139 0%, #302c27 100%);
+  border: 1px solid #5e564c;
+  border-radius: 2px;
+}
+
+:root[data-ui-theme="l2"] ::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #62594e 0%, #443e36 100%);
+  border-color: #877b6a;
+}
+
+/* L2 Theme Switcher Segmented Control */
+:root[data-ui-theme="l2"] .l2-theme-switch {
+  background: #100f0e;
+  border: 1px solid #4b443b;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.75);
+}
+
+/* Mobile bottom nav bar in L2 style */
+:root[data-ui-theme="l2"] nav.l2-mobile-nav {
+  background: linear-gradient(180deg, #24211d 0%, #141312 100%);
+  border-top: 1px solid #524b42;
+  box-shadow:
+    inset 0 1px 0 rgba(235, 224, 204, 0.12),
+    0 -4px 16px rgba(0, 0, 0, 0.65);
+}

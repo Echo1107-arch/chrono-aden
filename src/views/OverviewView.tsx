@@ -548,7 +548,7 @@ export function OverviewView({
             onClick={() => onGoToView('templates')}
             className="px-4 py-2 text-xs font-medium text-[#E6E9EF] bg-[#1A212C] hover:bg-[#232D3C] border border-[#2F3B4D] rounded-md transition-colors whitespace-nowrap shrink-0"
           >
-            Шаблоны L2
+            События L2
           </button>
           <button
             type="button"
@@ -594,7 +594,7 @@ export function OverviewView({
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
             {sortedUpcoming.map((timer) => {
               const urgency = getTimerUrgency(timer, nowMs);
               const uMeta = URGENCY_META[urgency];
@@ -606,18 +606,18 @@ export function OverviewView({
               return (
                 <article
                   key={timer.id}
-                  className="bg-[#131820] border border-[#232C3A] hover:border-[#334155] rounded-lg p-4 flex flex-col gap-3 transition-colors"
+                  className="bg-[#131820] border border-[#232C3A] hover:border-[#334155] rounded-lg p-3 flex flex-col gap-2 transition-colors"
                 >
-                  <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <button
                         type="button"
                         onClick={() => onEditTimer(timer)}
-                        className="text-left text-sm font-semibold text-[#F1F5F9] hover:text-[#E6B862] transition-colors truncate block w-full"
+                        className="text-left text-[13px] font-semibold text-[#F1F5F9] hover:text-[#E6B862] transition-colors truncate block w-full leading-snug"
                       >
                         {timer.title}
                       </button>
-                      <p className="text-xs text-[#8C98AB] mt-0.5 truncate">
+                      <p className="text-[11px] text-[#8C98AB] mt-0.5 truncate">
                         {CATEGORY_LABELS[timer.category]}
                         <span aria-hidden="true"> · </span>
                         <span className={uMeta.text}>{uMeta.label}</span>
@@ -646,20 +646,37 @@ export function OverviewView({
                     <button
                       type="button"
                       onClick={() => onTestTimerSound(timer)}
-                      className="p-1.5 text-[#8C98AB] hover:text-[#D4A14A] hover:bg-[#1C2430] rounded transition-colors shrink-0"
+                      className="p-1 text-[#8C98AB] hover:text-[#D4A14A] hover:bg-[#1C2430] rounded transition-colors shrink-0"
                       title={`Проверить звук: ${soundLabel}`}
                       aria-label="Проверить звук таймера"
                     >
-                      <Volume2 className="w-4 h-4" />
+                      <Volume2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
-                  {/* Countdown Display */}
+                  {/* Compact Countdown Display + Metadata */}
                   <div>
-                    <div className={`text-2xl font-mono font-semibold tabular-nums tracking-tight ${uMeta.text}`}>
-                      {formatCountdown(remMs)}
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className={`text-lg font-mono font-semibold tabular-nums tracking-tight leading-none ${uMeta.text}`}>
+                        {formatCountdown(remMs)}
+                      </div>
+                      <div className="text-[11px] text-[#8C98AB] flex items-center gap-1.5 min-w-0">
+                        <span className="truncate">
+                          {timer.scope === 'global'
+                            ? 'Все перс.'
+                            : assigned.length > 0
+                              ? assigned.map((c) => c.name).join(', ')
+                              : 'Без перс.'}
+                        </span>
+                        <span className="shrink-0 font-mono tabular-nums text-[#6F7E94]">
+                          ·{' '}
+                          {timer.leadAlertMinutes.length > 0
+                            ? `-${formatLeadMinutes(Math.min(...timer.leadAlertMinutes))}`
+                            : '0м'}
+                        </span>
+                      </div>
                     </div>
-                    <div className="h-1 w-full bg-[#1F2734] rounded-full overflow-hidden mt-2">
+                    <div className="h-1 w-full bg-[#1F2734] rounded-full overflow-hidden mt-1.5">
                       <div
                         className={`h-full ${uMeta.bar} transition-transform duration-300 origin-left`}
                         style={{ transform: `scaleX(${progressPct / 100})` }}
@@ -667,52 +684,36 @@ export function OverviewView({
                     </div>
                   </div>
 
-                  {/* Unboxed Metadata */}
-                  <div className="text-xs text-[#8C98AB] flex items-center justify-between gap-2">
-                    <span className="truncate">
-                      {timer.scope === 'global'
-                        ? 'Все персонажи'
-                        : assigned.length > 0
-                          ? assigned.map((c) => c.name).join(', ')
-                          : 'Без персонажа'}
-                    </span>
-                    <span className="shrink-0 font-mono tabular-nums text-[#6F7E94]">
-                      {timer.leadAlertMinutes.length > 0
-                        ? `-${formatLeadMinutes(Math.min(...timer.leadAlertMinutes))}`
-                        : '0 мин'}
-                    </span>
-                  </div>
-
-                  {/* Quick Actions Row */}
-                  <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[#1E2633]">
-                    <div className="flex items-center gap-1">
+                  {/* Compact Quick Actions Row */}
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#1E2633]">
+                    <div className="flex items-center gap-0.5">
                       <button
                         type="button"
                         onClick={() => onTogglePause(timer.id)}
-                        className="p-1.5 text-[#9BA6B8] hover:text-[#F1F5F9] hover:bg-[#1E2633] rounded transition-colors"
+                        className="p-1 text-[#9BA6B8] hover:text-[#F1F5F9] hover:bg-[#1E2633] rounded transition-colors"
                         title={timer.status === 'paused' ? 'Продолжить' : 'Пауза'}
                         aria-label={timer.status === 'paused' ? 'Продолжить' : 'Пауза'}
                       >
                         {timer.status === 'paused' ? (
-                          <Play className="w-3.5 h-3.5" />
+                          <Play className="w-3 h-3" />
                         ) : (
-                          <Pause className="w-3.5 h-3.5" />
+                          <Pause className="w-3 h-3" />
                         )}
                       </button>
                       <button
                         type="button"
                         onClick={() => onResetTimer(timer.id)}
-                        className="p-1.5 text-[#9BA6B8] hover:text-[#D4A14A] hover:bg-[#1E2633] rounded transition-colors"
+                        className="p-1 text-[#9BA6B8] hover:text-[#D4A14A] hover:bg-[#1E2633] rounded transition-colors"
                         title="Перезапустить таймер"
                         aria-label="Перезапустить таймер"
                       >
-                        <RotateCcw className="w-3.5 h-3.5" />
+                        <RotateCcw className="w-3 h-3" />
                       </button>
                     </div>
                     <button
                       type="button"
                       onClick={() => onExtendTimer(timer.id, 900)}
-                      className="px-2 py-1 text-[11px] font-mono tabular-nums text-[#CBD5E1] hover:text-[#F1F5F9] hover:bg-[#1E2633] rounded transition-colors whitespace-nowrap shrink-0"
+                      className="px-1.5 py-0.5 text-[10px] font-mono tabular-nums text-[#CBD5E1] hover:text-[#F1F5F9] hover:bg-[#1E2633] rounded transition-colors whitespace-nowrap shrink-0"
                     >
                       +15 мин
                     </button>

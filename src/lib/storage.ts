@@ -80,6 +80,7 @@ export function saveDeviceTrackerCharIds(deviceId: string, charIds: string[]): v
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  uiTheme: 'l2',
   globalVolume: 75,
   globalMuted: false,
   defaultSound: 'chime',
@@ -535,6 +536,10 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
       typeof raw.settings?.boostCriticalHours === 'number' && raw.settings.boostCriticalHours > 0
         ? Math.min(168, raw.settings.boostCriticalHours)
         : DEFAULT_SETTINGS.boostCriticalHours,
+    uiTheme:
+      raw.settings?.uiTheme === 'default' || raw.settings?.uiTheme === 'l2'
+        ? raw.settings.uiTheme
+        : DEFAULT_SETTINGS.uiTheme,
   };
 
   const sanitizeBonusDefs = (rawDefs: unknown): ServerBonusDefinition[] => {
@@ -1050,6 +1055,7 @@ function sanitizeState(raw: Partial<AppDataState>): AppDataState {
                   : [],
             soundPreset: typeof t.soundPreset === 'string' ? t.soundPreset : 'inherit',
             alertEnabled: typeof t.alertEnabled === 'boolean' ? t.alertEnabled : true,
+            soundEnabled: typeof t.soundEnabled === 'boolean' ? t.soundEnabled : true,
             status: t.status === 'paused' || t.status === 'completed' ? t.status : 'active',
             pausedRemainingSec: typeof t.pausedRemainingSec === 'number' ? Math.max(0, t.pausedRemainingSec) : 0,
             notes: timerNotes,

@@ -8,6 +8,7 @@ import {
   Search,
   Trash2,
   Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { CATEGORY_LABELS, CATEGORY_PLURAL_LABELS } from '../constants';
 import {
@@ -43,6 +44,7 @@ interface TimersViewProps {
   onEditTimer: (timer: TimerItem) => void;
   onDeleteTimer: (timerId: string) => void;
   onTogglePause: (timerId: string) => void;
+  onToggleSound: (timerId: string) => void;
   onResetTimer: (timerId: string) => void;
   onTestSound: (timer: TimerItem) => void;
   onBulkAction: (ids: string[], action: 'pause' | 'resume' | 'reset' | 'delete') => void;
@@ -67,6 +69,7 @@ export function TimersView({
   onEditTimer,
   onDeleteTimer,
   onTogglePause,
+  onToggleSound,
   onResetTimer,
   onTestSound,
   onBulkAction,
@@ -360,18 +363,50 @@ export function TimersView({
                             : 'По завершении'}
                       </td>
                       <td className="py-3 px-3 text-xs text-[#9BA6B8] hidden xl:table-cell max-w-[160px] truncate">
-                        {soundLabel}
+                        {timer.soundEnabled === false ? (
+                          <span className="inline-flex items-center gap-1 text-[#7E8B9E]">
+                            <VolumeX className="w-3.5 h-3.5 shrink-0" />
+                            <span>Без звука</span>
+                          </span>
+                        ) : (
+                          soundLabel
+                        )}
                       </td>
                       <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => onTestSound(timer)}
-                            className="p-1.5 text-[#8C98AB] hover:text-[#D4A14A] hover:bg-[#232D3C] rounded transition-colors"
-                            title="Проверить звук"
-                            aria-label="Проверить звук"
+                            onClick={() => onToggleSound(timer.id)}
+                            className={`p-1.5 rounded transition-colors ${
+                              timer.soundEnabled === false
+                                ? 'text-[#F87171] bg-[#2B171A] hover:bg-[#3A1E22]'
+                                : 'text-[#8C98AB] hover:text-[#D4A14A] hover:bg-[#232D3C]'
+                            }`}
+                            title={
+                              timer.soundEnabled === false
+                                ? 'Звук отключён (всплывающие уведомления работают) — нажать для включения звука'
+                                : 'Отключить звук события (всплывающие уведомления останутся)'
+                            }
+                            aria-label={
+                              timer.soundEnabled === false
+                                ? 'Включить звук события'
+                                : 'Отключить звук события'
+                            }
                           >
-                            <Volume2 className="w-4 h-4" />
+                            {timer.soundEnabled === false ? (
+                              <VolumeX className="w-4 h-4" />
+                            ) : (
+                              <Volume2 className="w-4 h-4" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onTestSound(timer)}
+                            className="p-1.5 text-[#8C98AB] hover:text-[#D4A14A] hover:bg-[#232D3C] rounded transition-colors text-[11px] font-medium"
+                            title="Прослушать сигнал"
+                            aria-label="Прослушать сигнал"
+                          >
+                            Тест
                           </button>
                           <button
                             type="button"

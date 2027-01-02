@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
+  Bell,
   CalendarClock,
   CalendarDays,
   Clock,
   Cloud,
-  HardDrive,
   HelpCircle,
   LayoutDashboard,
   Menu,
   PictureInPicture2,
   Plus,
   Server,
+  Settings,
   SlidersHorizontal,
   Smartphone,
   TrendingUp,
@@ -148,30 +149,30 @@ const NAV_ITEMS: {
   desktopOnly?: boolean;
 }[] = [
   { id: 'overview', label: 'Обзор', icon: LayoutDashboard },
-  { id: 'calendar', label: 'Неделя', icon: CalendarDays },
+  { id: 'calendar', label: 'Расписание', icon: CalendarDays },
   { id: 'timers', label: 'Таймеры', icon: Clock },
   { id: 'farm', label: 'Фарм-отчёт', icon: BarChart3, desktopOnly: true },
   { id: 'characters', label: 'Персонажи', icon: Users },
-  { id: 'tracker', label: 'Трекер', icon: TrendingUp },
-  { id: 'cloud', label: 'Облако (ПК)', icon: Cloud },
+  { id: 'tracker', label: 'Трекер окон', icon: TrendingUp },
+  { id: 'cloud', label: 'Облако', icon: Cloud },
   { id: 'servers', label: 'Серверы', icon: Server },
-  { id: 'sounds', label: 'Звуки и сигналы', icon: Volume2 },
-  { id: 'templates', label: 'Шаблоны L2', icon: CalendarClock },
-  { id: 'data', label: 'Данные и копия', icon: HardDrive },
+  { id: 'sounds', label: 'Оповещения', icon: Bell },
+  { id: 'templates', label: 'События L2', icon: CalendarClock },
+  { id: 'data', label: 'Настройки', icon: Settings },
 ];
 
 const VIEW_TITLES: Record<ActiveView, string> = {
   overview: 'Обзор',
-  calendar: 'Расписание на неделю',
+  calendar: 'Расписание событий',
   timers: 'Таймеры',
-  tracker: 'Трекер персонажей',
-  cloud: 'Облако — трекер со всех ПК',
+  tracker: 'Трекер окон L2',
+  cloud: 'Облачный мониторинг',
   farm: 'Фарм-отчёт',
   characters: 'Персонажи',
   servers: 'Серверы и профили',
-  sounds: 'Звуки и сигналы',
+  sounds: 'Оповещения и звук',
   templates: 'Шаблоны событий L2',
-  data: 'Локальные данные и копия',
+  data: 'Настройки, обновления и копии',
 };
 
 export default function App() {
@@ -719,7 +720,7 @@ export default function App() {
               : state.isPrerelease
                 ? `Доступна бета-версия v${state.latestVersion}`
                 : `Доступно обновление v${state.latestVersion}`,
-          subtitle: 'Откройте раздел «Данные и копия» для установки.',
+          subtitle: 'Откройте раздел «Настройки» для установки.',
         });
       }
     };
@@ -738,6 +739,7 @@ export default function App() {
       const current = dataRef.current;
       const { settings, characters } = current;
       if (!bypassQuietHours) {
+        if (timer.soundEnabled === false) return;
         if (settings.globalMuted) return;
         if (
           isWithinQuietHours(
@@ -813,6 +815,7 @@ export default function App() {
           current.servers.length > 1 && timerServer ? `${timerServer.name} · ` : '';
         const remainingMs = timer.targetTimeMs - now;
         const alertsEnabled = timer.alertEnabled !== false;
+        const soundEnabled = timer.soundEnabled !== false;
         const assigned = getAssignedCharacters(timer, current.characters);
         const charNames =
           timer.scope === 'global'
@@ -820,7 +823,9 @@ export default function App() {
             : assigned.length > 0
               ? assigned.map((c) => c.name).join(', ')
               : 'Без персонажа';
-        const soundLabel = resolveSoundLabel(timer.soundPreset, customSoundsRef.current);
+        const soundLabel = soundEnabled
+          ? resolveSoundLabel(timer.soundPreset, customSoundsRef.current)
+          : 'Без звука';
 
         // Check lead-time alerts only when timer alerts are enabled
         if (alertsEnabled) {
@@ -833,7 +838,9 @@ export default function App() {
               !current.firedAlerts[fireKey]
             ) {
               newFired[fireKey] = now;
-              soundsToTrigger.push(timer);
+              if (soundEnabled) {
+                soundsToTrigger.push(timer);
+              }
               const subtitle = `${serverPrefix}Через ${formatLeadMinutes(leadMin)} · ${charNames}`;
               pushToast({
                 timerId: timer.id,
@@ -872,7 +879,9 @@ export default function App() {
             if (!alreadyFired) {
               newFired[expiredKey] = now;
               lastExpiredRepeatRef.current[timer.id] = now;
-              soundsToTrigger.push(timer);
+              if (soundEnabled) {
+                soundsToTrigger.push(timer);
+              }
               const subtitle = `${serverPrefix}Срок истёк · ${charNames}`;
               pushToast({
                 timerId: timer.id,
@@ -906,7 +915,9 @@ export default function App() {
               const lastRepeat = lastExpiredRepeatRef.current[timer.id] ?? 0;
               if (now - lastRepeat >= current.settings.alertRepeatSec * 1000) {
                 lastExpiredRepeatRef.current[timer.id] = now;
-                soundsToTrigger.push(timer);
+                if (soundEnabled) {
+                  soundsToTrigger.push(timer);
+                }
               }
             }
           }
@@ -1118,6 +1129,21 @@ export default function App() {
   const activeGroups = (data.characterGroups ?? []).filter((g) => g.serverId === activeServer.id);
   const activeTimers = data.timers.filter((t) => t.serverId === activeServer.id);
   const activeAlertLogs = data.alertLogs.filter((l) => l.serverId === activeServer.id);
+
+  // Sync UI theme ('l2' default vs 'default' classic slate) onto <html data-ui-theme> and localStorage
+  const activeUiTheme = data.settings.uiTheme === 'default' ? 'default' : 'l2';
+  useEffect(() => {
+    document.documentElement.setAttribute('data-ui-theme', activeUiTheme);
+    try {
+      window.localStorage.setItem('aden_ui_theme', activeUiTheme);
+    } catch {
+      // ignore storage errors
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', activeUiTheme === 'l2' ? '#0B0A08' : '#0C0F14');
+    }
+  }, [activeUiTheme]);
 
   // Rolling 15-second Adena/hour sampler + independent 24-hour Adena ledger across all characters on the active server
   const [adenaRateSamples, setAdenaRateSamples] = useState<AdenaRateSample[]>(() =>
@@ -2402,6 +2428,8 @@ export default function App() {
           }
           onSetCloudPushEnabled={handleSetCloudPushEnabled}
           onChangeTimezone={(tz) => handleUpdateSettings({ displayTimezone: tz })}
+          uiTheme={activeUiTheme}
+          onChangeUiTheme={(theme) => handleUpdateSettings({ uiTheme: theme })}
           onNewTimer={() => openNewTimer()}
           onEditTimer={openEditTimer}
           onResetTimer={handleResetTimer}
@@ -2446,15 +2474,15 @@ export default function App() {
 
       {/* Left Sidebar Rail */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 bg-[#10141C] border-r border-[#202836] flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 shrink-0 ${
+        className={`l2-sidebar fixed inset-y-0 left-0 z-50 w-64 bg-[#10141C] border-r border-[#202836] flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 shrink-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="h-16 px-6 flex items-center justify-between border-b border-[#202836] shrink-0">
+        <div className="l2-brand-bar h-16 px-6 flex items-center justify-between border-b border-[#202836] shrink-0">
           <button
             type="button"
             onClick={() => navigate('overview')}
-            className="text-base font-display font-bold tracking-tight text-[#F1F5F9] whitespace-nowrap shrink-0"
+            className="l2-brand-title text-base font-display font-bold tracking-tight text-[#F1F5F9] whitespace-nowrap shrink-0"
           >
             Хронометр Адена
           </button>
@@ -2512,9 +2540,9 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => navigate(item.id)}
-                className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-md text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`l2-nav-item w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-md text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
                   active
-                    ? 'bg-[#1B222E] text-[#E6B862]'
+                    ? 'l2-nav-active bg-[#1B222E] text-[#E6B862]'
                     : 'text-[#9BA6B8] hover:text-[#F1F5F9] hover:bg-[#161C26]'
                 }`}
               >
@@ -2596,6 +2624,39 @@ export default function App() {
             </button>
           )}
           <div className="space-y-2 text-xs text-[#7E8B9E]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[#7E8B9E]">Стиль</span>
+              <div
+                className="l2-theme-switch inline-flex items-center p-0.5 bg-[#0C0F14] border border-[#283344] rounded"
+                role="group"
+                aria-label="Стиль оформления"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleUpdateSettings({ uiTheme: 'l2' })}
+                  className={`px-2 py-0.5 text-[11px] font-medium rounded-sm transition-colors ${
+                    activeUiTheme === 'l2'
+                      ? 'bg-[#D4A14A] text-[#111317] font-semibold'
+                      : 'text-[#8C98AB] hover:text-[#F1F5F9]'
+                  }`}
+                  title="Оформление в стиле клиента Lineage 2"
+                >
+                  Lineage 2
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleUpdateSettings({ uiTheme: 'default' })}
+                  className={`px-2 py-0.5 text-[11px] font-medium rounded-sm transition-colors ${
+                    activeUiTheme === 'default'
+                      ? 'bg-[#1F2735] text-[#E6B862]'
+                      : 'text-[#8C98AB] hover:text-[#F1F5F9]'
+                  }`}
+                  title="Стандартная тёмная тема"
+                >
+                  Стандарт
+                </button>
+              </div>
+            </div>
             <div>
               <label
                 className="block text-[11px] text-[#7E8B9E] mb-1"
@@ -2641,7 +2702,7 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar Contract */}
-        <header className="h-16 px-4 sm:px-6 lg:px-8 border-b border-[#202836] bg-[#0C0F14]/95 sticky top-0 z-30 flex items-center justify-between gap-4">
+        <header className="l2-header h-16 px-4 sm:px-6 lg:px-8 border-b border-[#202836] bg-[#0C0F14]/95 sticky top-0 z-30 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -2812,6 +2873,14 @@ export default function App() {
               onEditTimer={openEditTimer}
               onDeleteTimer={handleDeleteTimer}
               onTogglePause={handleTogglePause}
+              onToggleSound={(timerId) =>
+                setData((prev) => ({
+                  ...prev,
+                  timers: prev.timers.map((t) =>
+                    t.id === timerId ? { ...t, soundEnabled: t.soundEnabled === false } : t,
+                  ),
+                }))
+              }
               onResetTimer={handleResetTimer}
               onTestSound={(timer) => void triggerTimerAudio(timer, true)}
               onBulkAction={handleBulkTimerAction}

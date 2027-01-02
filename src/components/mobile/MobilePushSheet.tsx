@@ -24,6 +24,7 @@ import {
   sendPushNotification,
 } from '../../lib/pushNotifications';
 import { getLocalTimezoneLabel, SERVER_TIMEZONES } from '../../lib/schedule';
+import type { UiTheme } from '../../types';
 import { PWAInstallButton } from '../PWAInstallButton';
 
 interface MobilePushSheetProps {
@@ -32,6 +33,8 @@ interface MobilePushSheetProps {
   cloudPushEnabled: boolean;
   globalMuted: boolean;
   displayTimezone: string;
+  uiTheme?: UiTheme;
+  onChangeUiTheme?: (theme: UiTheme) => void;
   updateState: MobileUpdateState;
   onCheckUpdates: () => void;
   onChangeUpdateChannel: (channel: MobileUpdateChannel) => void;
@@ -52,6 +55,8 @@ export function MobilePushSheet({
   cloudPushEnabled,
   globalMuted,
   displayTimezone,
+  uiTheme = 'l2',
+  onChangeUiTheme,
   updateState,
   onCheckUpdates,
   onChangeUpdateChannel,
@@ -479,6 +484,37 @@ export function MobilePushSheet({
               </p>
             </div>
           </div>
+
+          {/* UI Theme selector */}
+          {onChangeUiTheme && (
+            <div className="flex items-center justify-between gap-3 bg-[#151B25] border border-[#242F40] rounded-xl px-3.5 py-2.5">
+              <span className="text-xs font-medium text-[#E6E9EF]">Стиль оформления</span>
+              <div className="l2-theme-switch inline-flex items-center p-0.5 bg-[#0C0F14] border border-[#283344] rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => onChangeUiTheme('l2')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                    uiTheme === 'l2'
+                      ? 'bg-[#D4A14A] text-[#111317] font-semibold'
+                      : 'text-[#8C98AB]'
+                  }`}
+                >
+                  Lineage 2
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeUiTheme('default')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                    uiTheme === 'default'
+                      ? 'bg-[#1F2735] text-[#E6B862]'
+                      : 'text-[#8C98AB]'
+                  }`}
+                >
+                  Стандарт
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Install PWA on phone (web only) */}
           {!pushInfo.isNativeApp && (

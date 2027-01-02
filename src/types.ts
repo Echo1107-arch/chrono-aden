@@ -194,7 +194,8 @@ export interface TimerItem {
   weeklySchedule?: WeeklySchedule;
   leadAlertMinutes: number[];
   soundPreset: TimerSoundSetting;
-  alertEnabled: boolean;
+  alertEnabled: boolean; // Popup / overlay / push notifications enabled
+  soundEnabled?: boolean; // Audio chime enabled (default true; can be false while keeping popup notifications)
   status: TimerStatus;
   pausedRemainingSec: number;
   notes: string;
@@ -222,8 +223,10 @@ export interface CustomAudioMeta {
 }
 
 export type OverlayCorner = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
+export type UiTheme = 'l2' | 'default';
 
 export interface AppSettings {
+  uiTheme?: UiTheme; // 'l2' (default) = Lineage 2 client UI style, 'default' = classic flat dark slate
   globalVolume: number; // 0..100
   globalMuted: boolean;
   defaultSound: BuiltInSoundId;

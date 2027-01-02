@@ -98,6 +98,7 @@ export function TimerModal({
   const [customLeadInput, setCustomLeadInput] = useState('');
   const [soundPreset, setSoundPreset] = useState<TimerSoundSetting>('inherit');
   const [alertEnabled, setAlertEnabled] = useState(true);
+  const [soundEnabled, setSoundEnabled] = useState(true);
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
 
@@ -207,6 +208,7 @@ export function TimerModal({
       );
       setSoundPreset(source.soundPreset ?? 'inherit');
       setAlertEnabled(source.alertEnabled ?? true);
+      setSoundEnabled(source.soundEnabled ?? true);
       setNotes(source.notes ?? '');
     } else {
       setTitle('');
@@ -228,6 +230,7 @@ export function TimerModal({
       setLeadMinutes([...defaultLeadMinutesRef.current]);
       setSoundPreset('inherit');
       setAlertEnabled(true);
+      setSoundEnabled(true);
       setNotes('');
     }
   }, [open, editingTimerId, initialDraft]);
@@ -433,6 +436,7 @@ export function TimerModal({
       leadAlertMinutes: [...leadMinutes].sort((a, b) => b - a),
       soundPreset,
       alertEnabled,
+      soundEnabled,
       status: 'active',
       pausedRemainingSec: 0,
       notes: notes.trim().slice(0, 300),
@@ -1003,19 +1007,39 @@ export function TimerModal({
 
           {/* Lead Alert Minutes */}
           <div className="space-y-2.5 pt-2 border-t border-[#202936]">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-xs font-medium text-[#9BA6B8]">
                 Предварительные напоминания
               </label>
-              <label className="flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={alertEnabled}
-                  onChange={(e) => setAlertEnabled(e.target.checked)}
-                  className="accent-[#D4A14A]"
-                />
-                <span>Звуковые оповещения включены</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-4">
+                <label
+                  className="flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer"
+                  title="Показывать всплывающие уведомления в приложении, оверлей поверх игры и Push"
+                >
+                  <input
+                    type="checkbox"
+                    checked={alertEnabled}
+                    onChange={(e) => setAlertEnabled(e.target.checked)}
+                    className="accent-[#D4A14A]"
+                  />
+                  <span>Всплывающие уведомления</span>
+                </label>
+                <label
+                  className={`flex items-center gap-2 text-xs cursor-pointer ${
+                    alertEnabled ? 'text-[#CBD5E1]' : 'text-[#64748B]'
+                  }`}
+                  title="Воспроизводить звуковой сигнал при срабатывании (можно выключить и оставить только всплывающее уведомление)"
+                >
+                  <input
+                    type="checkbox"
+                    checked={soundEnabled}
+                    disabled={!alertEnabled}
+                    onChange={(e) => setSoundEnabled(e.target.checked)}
+                    className="accent-[#D4A14A]"
+                  />
+                  <span>Звук события</span>
+                </label>
+              </div>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {LEAD_TIME_OPTIONS.map((opt) => {

@@ -107,11 +107,12 @@ export function SoundsView({
                   ? 'bg-[#2B171A] border-[#5B252B] text-[#FCA5A5]'
                   : 'bg-[#172420] border-[#25453A] text-[#6EE7B7]'
               }`}
+              title="Отключает только звук всех событий — всплывающие уведомления и оверлей продолжают работать"
             >
               {settings.globalMuted ? (
                 <>
                   <VolumeX className="w-3.5 h-3.5" />
-                  <span>Звук выключен</span>
+                  <span>Звук выключен (уведомления работают)</span>
                 </>
               ) : (
                 <>

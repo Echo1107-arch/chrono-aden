@@ -187,7 +187,7 @@ export function DesktopAuthBridge() {
               </div>
               <p className="text-xs text-[#A7F3D0]/80 leading-relaxed">
                 Если приложение не подхватило вход автоматически, скопируйте код ниже и вставьте
-                его в «Хронометр Адена» → вкладка «Облако (ПК)» → «Войти по коду».
+                его в «Хронометр Адена» → вкладка «Облако» → «Войти по коду».
               </p>
             </div>
             <button
@@ -231,7 +231,7 @@ export function DesktopAuthBridge() {
                   <p>
                     <strong className="text-[#F1F5F9]">Способ 1 (без настройки Firebase):</strong>{' '}
                     откройте веб-версию «Хронометр Адена» в браузере → вкладка{' '}
-                    <strong className="text-[#E6B862]">«Облако (ПК)»</strong> → нажмите{' '}
+                    <strong className="text-[#E6B862]">«Облако»</strong> → нажмите{' '}
                     <strong className="text-[#E6B862]">«Код входа для ПК»</strong> и вставьте его в
                     программе на этом компьютере. Вход сохранится навсегда.
                   </p>

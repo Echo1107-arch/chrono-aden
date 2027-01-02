@@ -109,7 +109,7 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
                   </ol>
                 </div>
                 <p className="text-[#8C98AB] pt-2 border-t border-[#1E2633]">
-                  Чтобы перенести абсолютно всё (персонажей, таймеры, шаблоны и загруженные аудиофайлы) на другой ПК или в другое окно, скачайте полную копию <strong className="text-[#E6E9EF]">.json</strong> в разделе «Данные и копия».
+                  Чтобы перенести абсолютно всё (персонажей, таймеры, шаблоны и загруженные аудиофайлы) на другой ПК или в другое окно, скачайте полную копию <strong className="text-[#E6E9EF]">.json</strong> в разделе «Настройки».
                 </p>
               </div>
             )}

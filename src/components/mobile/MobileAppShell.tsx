@@ -32,6 +32,7 @@ import type {
   CharacterGroup,
   ServerProfile,
   TimerItem,
+  UiTheme,
 } from '../../types';
 import { CloudErrorBoundary } from '../CloudErrorBoundary';
 import { MobileCharactersTab } from './MobileCharactersTab';
@@ -63,6 +64,8 @@ interface MobileAppShellProps {
   onSetBrowserNotifications: (enabled: boolean) => void;
   onSetCloudPushEnabled: (enabled: boolean) => void;
   onChangeTimezone: (tz: string) => void;
+  uiTheme?: UiTheme;
+  onChangeUiTheme?: (theme: UiTheme) => void;
   onNewTimer: () => void;
   onEditTimer: (timer: TimerItem) => void;
   onResetTimer: (timerId: string) => void;
@@ -113,6 +116,8 @@ export function MobileAppShell({
   onSetBrowserNotifications,
   onSetCloudPushEnabled,
   onChangeTimezone,
+  uiTheme = 'l2',
+  onChangeUiTheme,
   onNewTimer,
   onEditTimer,
   onResetTimer,
@@ -369,7 +374,7 @@ export function MobileAppShell({
       {/* Fixed Bottom Tab Bar (Thumb Zone Anchor) */}
       <nav
         aria-label="Мобильная навигация"
-        className="fixed bottom-0 left-0 right-0 z-40 bg-[#0E1219]/95 backdrop-blur-md border-t border-[#202836] pb-[env(safe-area-inset-bottom)]"
+        className="l2-mobile-nav fixed bottom-0 left-0 right-0 z-40 bg-[#0E1219]/95 backdrop-blur-md border-t border-[#202836] pb-[env(safe-area-inset-bottom)]"
       >
         <div className="max-w-2xl mx-auto grid grid-cols-4 h-16">
           {(
@@ -446,6 +451,8 @@ export function MobileAppShell({
         onSetCloudPushEnabled={onSetCloudPushEnabled}
         onToggleMute={onToggleMute}
         onChangeTimezone={onChangeTimezone}
+        uiTheme={uiTheme}
+        onChangeUiTheme={onChangeUiTheme}
         onSwitchToDesktopView={onSwitchToDesktopView}
         onOpenHelp={() => onOpenHelpForView(MOBILE_TAB_TO_HELP_VIEW[tab])}
       />
